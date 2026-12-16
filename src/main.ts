@@ -8,13 +8,13 @@ import { TimelineView, VIEW } from './timeline.ts';
 import type { Range } from './time.ts';
 
 export default class EssorNCalendar extends Plugin {
-  settings = { ...defaults };
+  preferences: Settings = { ...defaults };
   store!: TaskStore;
   private opening?: Promise<TimelineView | undefined>;
 
   async onload() {
     const saved = await this.loadData() as Partial<Settings> | null;
-    this.settings = {
+    this.preferences = {
       range: saneRange(saved?.range) ?? defaults.range,
       usual: saneRange(saved?.usual) ?? defaults.usual,
       heading: typeof saved?.heading === 'string' ? saved.heading : defaults.heading,
@@ -22,7 +22,7 @@ export default class EssorNCalendar extends Plugin {
     this.store = new TaskStore(this.app, () => this.refresh());
     this.registerView(VIEW, (leaf) => new TimelineView(leaf, {
       store: this.store,
-      settings: this.settings,
+      settings: this.preferences,
       setHours: (range, usual) => this.setHours(range, usual),
     }));
     this.addRibbonIcon('calendar-clock', t('Open EssorN Calendar', '打开 EssorN Calendar'), () => this.doOpen());
@@ -46,14 +46,14 @@ export default class EssorNCalendar extends Plugin {
   onunload() { this.store?.clear(); }
 
   private async setHours(range: Range, usual: Range) {
-    await this.saveData({ ...this.settings, range, usual });
-    Object.assign(this.settings, { range, usual });
-    this.refresh();
+    await this.saveData({ ...this.preferences, range, usual });
+    this.preferences.range = range;
+    this.preferences.usual = usual;
   }
 
   async setHeading(heading: string) {
-    await this.saveData({ ...this.settings, heading });
-    this.settings.heading = heading;
+    await this.saveData({ ...this.preferences, heading });
+    this.preferences.heading = heading;
   }
 
   private doOpen(add = false) {
@@ -98,7 +98,7 @@ class CalendarSettings extends PluginSettingTab {
       .setDesc(t('An optional Markdown heading or an existing comment marker. New tasks go beneath it. Leave blank to append to the daily note.',
         '可填写 Markdown 标题或现有的注释标记。新任务写在该章节下，留空则追加到日记末尾。'))
       .addText((text) => {
-        text.setPlaceholder('## Agenda').setValue(this.plugin.settings.heading);
+        text.setPlaceholder('## Agenda').setValue(this.plugin.preferences.heading);
         text.inputEl.addEventListener('change', () => {
           void this.plugin.setHeading(text.getValue().trim()).catch((error: unknown) => {
             new Notice(error instanceof Error ? error.message : String(error));

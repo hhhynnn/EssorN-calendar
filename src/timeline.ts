@@ -142,7 +142,9 @@ export class TimelineView extends ItemView {
     const actions = top.createDiv({ cls: 'ecn-actions' });
     this.iconButton(actions, 'plus', t('Add task', '添加任务'), () => this.addTask()).dataset.ecnFocus = 'add';
     const range = this.iconButton(actions, 'sliders-horizontal', `${t('Timeline hours', '时间线显示范围')} · ${clock(hours.start)}–${clock(hours.end)}`, () => {
-      new RangeDialog(this.app, hours, this.host.settings.usual, this.host.setHours).open();
+      new RangeDialog(this.app, hours, this.host.settings.usual, this.host.setHours, () => {
+        this.root.win.requestAnimationFrame(() => this.refresh());
+      }).open();
     });
     range.setAttribute('aria-haspopup', 'dialog');
     range.dataset.ecnFocus = 'range';

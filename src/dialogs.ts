@@ -149,7 +149,7 @@ export class DeleteDialog extends Modal {
 
 export class RangeDialog extends Modal {
   constructor(app: App, private range: Range, private usual: Range,
-    private save: (range: Range, usual: Range) => Promise<void>) { super(app); }
+    private save: (range: Range, usual: Range) => Promise<void>, private updateView: () => void) { super(app); }
   onOpen() {
     this.modalEl.addClass('ecn-modal');
     this.setTitle(t('Timeline hours', '时间线显示范围'));
@@ -173,16 +173,21 @@ export class RangeDialog extends Modal {
     const checkbox = remember.createEl('input', { type: 'checkbox' });
     remember.appendText(t('Save as usual hours', '设为常用范围'));
     const error = this.contentEl.createDiv({ cls: 'ecn-error', attr: { role: 'alert' } });
-    const commit = (button: ButtonComponent) => {
+    const commit = async (button: ButtonComponent) => {
       const range = saneRange({ start: Number(start.value), end: Number(end.value) });
       if (!range) { error.textContent = t('Choose at least 15 minutes.', '显示范围至少需要 15 分钟。'); return; }
       button.setDisabled(true);
-      void this.save(range, checkbox.checked ? range : this.usual).then(() => this.close()).catch((failure: unknown) => {
+      try {
+        await this.save(range, checkbox.checked ? range : this.usual);
+        this.close();
+        this.updateView();
+      } catch (failure) {
         error.textContent = failure instanceof Error ? failure.message : String(failure);
-      }).finally(() => button.setDisabled(false));
+        button.setDisabled(false);
+      }
     };
     new Setting(this.contentEl).addButton((button) => button.setButtonText(t('Cancel', '取消')).onClick(() => this.close()))
-      .addButton((button) => button.setButtonText(t('Save', '保存')).setCta().onClick(() => commit(button)));
+      .addButton((button) => button.setButtonText(t('Save', '保存')).setCta().onClick(() => { void commit(button); }));
     start.focus();
   }
   onClose() { this.contentEl.empty(); }
