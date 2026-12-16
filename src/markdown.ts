@@ -15,7 +15,7 @@ const dateValue = /^(\d{4}-\d\d-\d\d(?:[ T]\d\d:\d\d)?)(?=\s|$)/;
 const dateFields = new Set<Field>(['created', 'start', 'scheduled', 'due', 'completion', 'cancelled']);
 const linePrefix = /^([\t >]*(?:[-+*]|\d+[.)])[\t ]+\[)([^\]\r\n])(\][\t ]+)(.*)$/u;
 
-interface Token { field: Field; value: string; raw: string }
+interface Token { field: Field; value: string; raw: string; suffix: string }
 export interface Task {
   line: number;
   raw: string;
@@ -61,10 +61,14 @@ export function parseTask(raw: string, line: number): Task | null {
     const field = marker[1] ? markerToField.get(marker[1]) : marker[2] as Field;
     if (!field) continue;
     const remainder = core.slice(marker.index + marker[0].length, markers[index + 1]?.index ?? core.length);
-    const content = marker[2] ? marker[3] : remainder.trim();
-    const value = marker[2] || !dateFields.has(field) ? content : (dateValue.exec(content)?.[1] ?? '');
-    // Keep unfamiliar suffixes byte-for-byte when editing another property.
-    tokens.push({ field, value, raw: core.slice(marker.index, markers[index + 1]?.index ?? core.length).trimEnd() });
+    const trimmed = remainder.trim();
+    const hasDate = dateFields.has(field);
+    const standalone = ['highest', 'high', 'medium', 'low', 'lowest'].includes(field);
+    const value = marker[2] ? marker[3] : hasDate ? (dateValue.exec(trimmed)?.[1] ?? '') : standalone ? '' : trimmed;
+    const consumed = marker[2] || standalone ? 0 : hasDate && value ? remainder.length - remainder.trimStart().length + value.length : remainder.trimEnd().length;
+    const suffix = remainder.slice(consumed).trimEnd();
+    tokens.push({ field, value, raw: `${marker[0]}${remainder.trimEnd()}`, suffix });
+
   }
   const due = tokenStamp(tokens, 'due');
   const scheduled = tokenStamp(tokens, 'scheduled');
@@ -130,12 +134,8 @@ function formatWithUpdates(task: Task, title: string, status: string, next: Map<
   for (const token of task.tokens) {
     if (!next.has(token.field)) { metadata.push(token.raw); continue; }
     const value = next.get(token.field);
-    if (value) {
-      const extra = task.style === 'emoji' && dateFields.has(token.field)
-        ? token.raw.replace(/^[^\s]+\s+/, '').slice(token.value.length)
-        : '';
-      metadata.push(fieldText(task.style, token.field, value) + extra);
-    }
+    if (value) metadata.push(fieldText(task.style, token.field, value) + token.suffix);
+    else if (token.suffix.trim()) metadata.push(token.suffix.trimStart());
     next.delete(token.field);
   }
   for (const [field, value] of next) if (value) metadata.push(fieldText(task.style, field, value));
@@ -190,7 +190,12 @@ export function replaceLine(text: string, task: Task, replacement: string | null
   const newline = /\r?\n$/.exec(segments[line])?.[0] ?? '';
   if (replacement === null) segments.splice(line, 1);
   else {
-    const add = successor && !parseTasks(text).some((candidate) => candidate.raw === successor);
+    const next = successor ? parseTask(successor, 0) : null;
+    const add = next && !parseTasks(text).some((candidate) =>
+      candidate.title === next.title && fieldValue(candidate, 'repeat') === fieldValue(next, 'repeat') &&
+      candidate.start && next.start && compareStamp(candidate.start, next.start) === 0 &&
+      candidate.end && next.end && compareStamp(candidate.end, next.end) === 0,
+    );
     const separator = newline || (text.includes('\r\n') ? '\r\n' : '\n');
     segments[line] = replacement + (add ? separator + successor : '') + newline;
   }

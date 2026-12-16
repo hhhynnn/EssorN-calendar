@@ -32,6 +32,10 @@ test('updates Dataview dates in place and preserves unrelated text', () => {
   const line = `  1. [/] Review [start:: ${date}T09:00] [due:: ${date}T10:00] [workstream:: ABC] ^a`;
   const updated = updateTask(task(line), { ...draft, title: 'Review', status: '/' }, date);
   assert.equal(updated, `  1. [/] Review [start:: ${date} 09:15] [due:: ${date}T10:00] [workstream:: ABC] ^a`);
+  const movedEnd = updateTask(task(line), { ...draft, title: 'Review', status: '/', end: { date, minute: 630 } }, date);
+  assert.equal(movedEnd, `  1. [/] Review [start:: ${date} 09:15] [due:: ${date} 10:30] [workstream:: ABC] ^a`);
+  const checked = task(`- [x] Review [start:: ${date} 09:15] [completion:: ${date}] [workstream:: ABC]`);
+  assert.equal(changeStatus(checked, ' ', date), `- [ ] Review [start:: ${date} 09:15] [workstream:: ABC]`);
 });
 
 test('writes to the requested section of a CRLF daily note', () => {
