@@ -1,0 +1,32 @@
+versions.json
+  s_19b52ac632194d::t_68f4f9eadfe731 3-4
+src/main.ts
+  s_19b52ac632194d::t_354dbbe0964acd 11,17,25,49-51,55-56,101
+manifest.json
+  s_19b52ac632194d::t_68f4f9eadfe731 4
+src/dialogs.ts
+  s_19b52ac632194d::t_354dbbe0964acd 152,182-183
+  s_19b52ac632194d::t_2c8f7d5ec79dd8 176,180-181,184,186-187,190
+src/timeline.ts
+  s_19b52ac632194d::t_354dbbe0964acd 145-147
+package.json
+  s_19b52ac632194d::t_68f4f9eadfe731 3
+package-lock.json
+  s_19b52ac632194d::t_35cf1fe6c62685 3,9
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "c00064d6eabec6df591c359be623a37e66114471",
+  "prompts": {},
+  "sessions": {
+    "s_19b52ac632194d": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a27ce7-999d-72d3-aeda-6c5f3141e5f0",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "hhhynnn <74031205+hhhynnn@users.noreply.github.com>"
+    }
+  }
+}
