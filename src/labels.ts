@@ -1,0 +1,6 @@
+import { getLanguage, Platform } from 'obsidian';
+
+export const language = getLanguage();
+export const chinese = language.startsWith('zh');
+export const t = (english: string, simplified: string): string => chinese ? simplified : english;
+export const commandKey = Platform.isMacOS ? 'Command' : 'Ctrl';
