@@ -3,6 +3,8 @@ export const STEP = 15;
 export type DateKey = string;
 export interface Range { start: number; end: number }
 export interface Stamp { date: DateKey; minute: number | null }
+export interface WeekRule { firstDay: number; januaryDay: number }
+export const ISO_WEEK: WeekRule = { firstDay: 1, januaryDay: 4 };
 
 const pad = (value: number) => String(value).padStart(2, '0');
 
@@ -19,6 +21,38 @@ export function plusDays(day: DateKey, offset: number): DateKey {
   const result = calendarDate(day);
   result.setDate(result.getDate() + offset);
   return dateKey(result);
+}
+
+export function shiftMonth(day: DateKey, offset: number): DateKey {
+  const date = calendarDate(day);
+  date.setDate(1);
+  date.setMonth(date.getMonth() + offset);
+  return dateKey(date);
+}
+
+export function weekStart(day: DateKey, rule: WeekRule): DateKey {
+  return plusDays(day, -((calendarDate(day).getDay() - rule.firstDay + 7) % 7));
+}
+
+export function weekDate(year: number, number: number, rule: WeekRule): DateKey {
+  return plusDays(weekStart(plusDays(`${year}-01-01`, rule.januaryDay - 1), rule), (number - 1) * 7);
+}
+
+export function weekInfo(day: DateKey, rule: WeekRule): { year: number; number: number } {
+  const start = weekStart(day, rule);
+  let year = calendarDate(day).getFullYear();
+  if (start < weekDate(year, 1, rule)) year--;
+  else if (start >= weekDate(year + 1, 1, rule)) year++;
+  const serial = (key: DateKey) => Date.parse(`${key}T00:00:00Z`) / 86_400_000;
+  return { year, number: 1 + (serial(start) - serial(weekDate(year, 1, rule))) / 7 };
+}
+
+export function calendarWeeks(month: DateKey, rule: WeekRule = ISO_WEEK): Array<{ number: number; days: DateKey[] }> {
+  const first = weekStart(shiftMonth(month, 0), rule);
+  return Array.from({ length: 6 }, (_, week) => {
+    const days = Array.from({ length: 7 }, (_, weekday) => plusDays(first, week * 7 + weekday));
+    return { number: weekInfo(days[0], rule).number, days };
+  });
 }
 
 export function parseTime(value: string): number | null {

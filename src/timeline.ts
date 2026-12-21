@@ -1,50 +1,117 @@
 import { ItemView, Menu, Notice, setIcon, setTooltip } from 'obsidian';
-import type { WorkspaceLeaf, ViewStateResult } from 'obsidian';
-import { DeleteDialog, RangeDialog, TaskDialog, gestureHelp, statuses } from './dialogs.ts';
-import { language, t } from './labels.ts';
-import { arrange, onDay } from './layout.ts';
-import type { Block, Entry } from './layout.ts';
-import { isDone } from './markdown.ts';
+import type { HoverPopover, TAbstractFile, TFile, WorkspaceLeaf, ViewStateResult } from 'obsidian';
+import { CreateJournalDialog, DeleteDialog, RangePopover, TaskDialog, TaskNoteNameDialog, TimelineLabelsDialog } from './dialogs.ts';
+import { DRAG_PIXELS, HOLD_MS, TOUCH_HOLD_MS, cardClickMode, cardCreationRange, creationRange, dragPlacement, extendSlot, groupDelta, marqueeBounds, pickGesture, placeTaskInterval, resizeRange, slotAt, touchesCard } from './gestures.ts';
+import type { CardClickMode, Gesture } from './gestures.ts';
+import { chinese, commandKey, language, t, timelineOpenKey } from './labels.ts';
+import { allDayOn, arrange, laneGeometry, onDay, placeAllDay, taskInterval, taskKey, timelineTicks } from './layout.ts';
+import type { Block, DayNoteTask, Entry, TaskInterval } from './layout.ts';
+import { fieldValue, isCancelled, isDone, taskTags, withoutTaskPrefix } from './markdown.ts';
+import { monthModifier, renderMonth, selectMonthNote } from './month.ts';
+import { renderMonthTodos } from './month-todos.ts';
+import { editTodo } from './todos.ts';
+import type { TodoGroup } from './todos.ts';
+import { openTaskMenu, taskMenuBlocksPointer } from './task-menu.ts';
+import type { TaskMenuAction } from './task-menu.ts';
+import { displayTaskTitle } from './task-title.ts';
+import { CardTooltip } from './task-tooltip.ts';
 import type { Draft, Task } from './markdown.ts';
-import type { Settings } from './settings.ts';
-import type { TaskStore } from './store.ts';
-import { DAY_MINUTES, STEP, calendarDate, clamp, clock, dateKey, plusDays, snap } from './time.ts';
+import { applyLabelColor, defaultLabels, findLabel } from './settings.ts';
+import type { Settings, TimelineLabel } from './settings.ts';
+import type { JournalDate, JournalPeriod, TaskStore } from './store.ts';
+import { DAY_MINUTES, ISO_WEEK, STEP, calendarDate, clamp, clock, compareStamp, dateKey, parseStamp, plusDays, shiftMonth, snap, weekStart } from './time.ts';
 import type { DateKey, Range, Stamp } from './time.ts';
 
 export const VIEW = 'essorn-calendar-timeline';
+type SidebarTab = 'timeline' | 'month';
+const allDayTransfer = 'application/x-essorn-calendar-task';
+const minimumGridHeight = 728;
+const minimumSlotHeight = 10.86;
+const cardToggleDelay = 250;
+const cardOpenWindow = 500;
+const cardEdgeSelector = '.ecn-card-edge';
+const titleSegments = typeof Intl.Segmenter === 'function' ? new Intl.Segmenter(undefined, { granularity: 'grapheme' }) : undefined;
 
 interface TimelineHost {
   store: TaskStore;
   settings: Settings;
   setHours: (range: Range, usual: Range) => Promise<void>;
+  setLabels: (labels: TimelineLabel[]) => Promise<void>;
 }
 
-type Operation = 'create' | 'move' | 'start' | 'end' | 'alt' | 'touch';
 interface Pointer {
   id: number;
   x: number;
   y: number;
   at: number;
-  type: Operation;
+  type: Gesture;
   element: HTMLElement;
   block?: Block;
+  anchor?: Range;
+  creationEdge?: number;
   original?: Range;
+  interval?: TaskInterval;
   range?: Range;
+  placement?: Range;
+  group?: Array<{ element: HTMLElement; block: Block; original: Range; preview?: HTMLElement; label?: HTMLElement }>;
+  delta?: number;
   active: boolean;
-  altReady?: boolean;
+  modifier?: 'Meta' | 'Control' | 'Alt';
+  cancelled?: 'wait' | 'hover';
+  held?: boolean;
   hold?: number;
+  resizeTip?: HTMLElement;
+  listeners?: AbortController;
 }
 
 export class TimelineView extends ItemView {
+  hoverPopover: (HoverPopover & { hide?: () => void }) | null = null;
+
   private day = dateKey(new Date());
+  private month = shiftMonth(this.day, 0);
+  private tab: SidebarTab = 'timeline';
   private root!: HTMLElement;
   private scroller!: HTMLElement;
   private plane!: HTMLElement;
+  private gutter!: HTMLElement;
+  private marquee?: HTMLElement;
   private marker?: HTMLElement;
+  private clockLabel?: HTMLTimeElement;
+  private clockHeight = 0;
+  private clockMotion: Animation[] = [];
+  private timelineSize?: ResizeObserver;
   private preview?: HTMLElement;
+  private previewLabel?: HTMLElement;
+  private previewIcon?: HTMLElement;
+  private previewKey?: string;
+  private hoveredSlot?: { range: Range; scrollTop: number };
+  private tooltip = new CardTooltip();
+  private hoverPoint?: { x: number; y: number };
+  private rangePopover?: RangePopover;
+  private closeTaskMenu?: () => void;
+  private noteNameDialog?: TaskNoteNameDialog;
+  private journalDialog?: CreateJournalDialog;
+  private activeJournal?: JournalDate;
+  private activeFileRequest = 0;
+  private journalNavigationRequest = 0;
+  private monthGrid?: ReturnType<typeof renderMonth>;
+  private monthTodos?: ReturnType<typeof renderMonthTodos>;
+  private collapsedTodos = new Set<TodoGroup>();
+  private todoScroll = 0;
+  private monthMarksRequest = 0;
+  private journalPreviewEpoch = 0;
+  private ticks = new Map<number, HTMLElement>();
   private cardMap = new Map<HTMLElement, Block>();
+  private readonly allDayId = `ecn-all-day-${crypto.randomUUID()}`;
+  private expandedAllDay?: DateKey;
+  private allDaySection?: HTMLElement;
+  private allDayDrag?: { entry: DayNoteTask; source: HTMLButtonElement };
+  private dropLine?: HTMLElement;
+  private selected = new Set<string>();
   private pointer?: Pointer;
-  private clickTimer?: number;
+  private moveByClick?: { block: Block; original: TaskInterval; modifiedPress?: boolean };
+  private clicks = new Map<HTMLElement, { timer: number; mode: CardClickMode }>();
+  private heldAltClicks = new WeakSet<HTMLElement>();
   private timer?: number;
   private ignoreUntil = 0;
   private needsRefresh = false;
@@ -56,13 +123,17 @@ export class TimelineView extends ItemView {
   getViewType() { return VIEW; }
   getDisplayText() { return 'EssorN Calendar'; }
   getIcon() { return 'calendar-clock'; }
+  private get labels() { return this.host.settings.labels ?? defaultLabels(chinese); }
 
-  getState() { return { day: this.day }; }
-  async setState(state: { day?: unknown }, result: ViewStateResult) {
-    if (typeof state.day === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(state.day) && dateKey(calendarDate(state.day)) === state.day) {
-      this.day = state.day;
-      this.refresh();
-    }
+  getState() { return { day: this.day, month: this.month, tab: this.tab }; }
+  async setState(state: { day?: unknown; month?: unknown; tab?: unknown }, result: ViewStateResult) {
+    this.journalNavigationRequest++;
+    const validDate = (value: unknown): value is DateKey =>
+      typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value) && dateKey(calendarDate(value)) === value;
+    if (validDate(state.day)) this.day = state.day;
+    this.month = shiftMonth(validDate(state.month) ? state.month : this.day, 0);
+    this.tab = state.tab === 'month' ? 'month' : 'timeline';
+    this.refresh();
     await super.setState(state, result);
   }
 
@@ -72,31 +143,92 @@ export class TimelineView extends ItemView {
     this.root = this.contentEl.createDiv({ cls: 'ecn-sidebar' });
     this.loaded = true;
     this.render();
-    this.timer = this.root.win.setInterval(() => this.tick(), 15_000);
+    this.registerDomEvent(this.root.doc, 'keydown', (event) => {
+      if (event.key === monthModifier) this.monthTodos?.setLinkMode(true);
+      this.cancelOnEscape(event);
+    }, { capture: true });
+    this.registerDomEvent(this.root.doc, 'keyup', (event) => this.releaseModifier(event), { capture: true });
+    this.registerDomEvent(this.root.win, 'blur', () => {
+      this.monthTodos?.setLinkMode(false);
+      this.journalNavigationRequest++;
+      this.journalPreviewEpoch++;
+      this.cancelPointer();
+      this.endAllDayDrag();
+      this.clearClickMove();
+      this.clearHover();
+    });
+    this.registerDomEvent(this.root.win, 'focus', () => this.scheduleClock());
+    this.registerDomEvent(this.root.doc, 'visibilitychange', () => {
+      if (!this.root.doc.hidden) this.scheduleClock();
+    });
+    this.registerEvent(this.app.workspace.on('file-open', (file) => this.followFile(file)));
+    this.registerEvent(this.app.vault.on('rename', (file, previous) => this.followRenamedFile(file, previous)));
+    void this.followFile(this.app.workspace.getActiveFile());
+    this.scheduleClock();
+  }
+
+  private scheduleClock() {
+    if (!this.loaded) return;
+    if (this.timer !== undefined) this.root.win.clearTimeout(this.timer);
+    this.tick();
+    this.timer = this.root.win.setTimeout(() => this.scheduleClock(), 60_000 - Date.now() % 60_000);
   }
 
   private tick() {
     const today = dateKey(new Date());
     if (today !== this.lastToday) {
+      if (this.month === shiftMonth(this.lastToday, 0)) this.month = shiftMonth(today, 0);
       if (this.day === this.lastToday) this.day = today;
       this.lastToday = today;
       this.refresh();
-    } else this.drawClock();
+    } else if (this.tab === 'timeline') this.drawClock();
   }
 
   async onClose() {
     this.loaded = false;
-    this.cancelClick();
+    this.journalNavigationRequest++;
+    this.closeJournalPreview();
+    this.monthGrid = undefined;
+    this.monthTodos?.dispose();
+    this.monthTodos = undefined;
+    this.cancelClicks();
     this.cancelPointer();
-    if (this.timer !== undefined) this.root.win.clearInterval(this.timer);
+    this.endAllDayDrag();
+    this.clearClickMove();
+    this.tooltip.clear();
+    this.stopClockMotion();
+    this.closeTaskMenu?.();
+    this.noteNameDialog?.close();
+    this.rangePopover?.close(false, true);
+    this.journalDialog?.close();
+    this.timelineSize?.disconnect();
+    this.timelineSize = undefined;
+    if (this.timer !== undefined) this.root.win.clearTimeout(this.timer);
+    this.timer = undefined;
     this.cardMap.clear();
+    this.selected.clear();
     this.contentEl.empty();
   }
 
-  refresh() {
+  refresh(reason: 'layout' | 'notes' = 'layout') {
     if (!this.loaded) return;
-    if (this.pointer || this.clickTimer !== undefined) { this.needsRefresh = true; return; }
-    this.render();
+    // Autosaves must leave the grid, scroll position and any open preview in place.
+    if (reason === 'notes' && this.tab === 'month') {
+      this.monthTodos?.update();
+      if (this.monthGrid) void this.refreshMonthMarks(this.monthGrid);
+      return;
+    }
+    if (this.pointer || this.allDayDrag || this.moveByClick || this.rangePopover || this.clicks.size > 0 || this.busy.size > 0) { this.needsRefresh = true; return; }
+    if (this.monthGrid) this.closeJournalPreview();
+    this.render(true, reason === 'notes');
+  }
+
+  refreshJournalSettings() {
+    this.journalNavigationRequest++;
+    this.journalPreviewEpoch++;
+    this.journalDialog?.close();
+    void this.followFile(this.app.workspace.getActiveFile());
+    this.refresh();
   }
 
   addTask() {
@@ -106,15 +238,161 @@ export class TimelineView extends ItemView {
     this.newTask({ start: from, end: Math.min(hours.end, from + 30) });
   }
 
+  showTimeline() { this.switchTab('timeline'); }
+
   private switchDay(day: DateKey) {
-    this.cancelClick();
+    this.journalNavigationRequest++;
+    this.cancelClicks();
     this.cancelPointer();
+    this.clearClickMove();
+    this.selected.clear();
     this.day = day;
+    this.month = shiftMonth(day, 0);
+    this.tab = 'timeline';
     this.app.workspace.requestSaveLayout();
     this.render(false);
   }
 
-  private iconButton(parent: HTMLElement, icon: string, label: string, action: () => void) {
+  private switchTab(tab: SidebarTab) {
+    if (tab === this.tab) return;
+    this.journalNavigationRequest++;
+    this.closeJournalPreview();
+    this.cancelClicks();
+    this.cancelPointer();
+    this.clearClickMove();
+    this.tab = tab;
+    this.app.workspace.requestSaveLayout();
+    this.render();
+  }
+
+  private showMonth(month: DateKey) {
+    this.journalNavigationRequest++;
+    this.closeJournalPreview();
+    this.month = month;
+    this.app.workspace.requestSaveLayout();
+    this.render();
+  }
+
+  private highlightJournal(selection?: JournalDate) {
+    this.activeJournal = selection;
+    if (this.monthGrid) selectMonthNote(this.monthGrid.panel, selection);
+  }
+
+  private async followFile(file: TFile | null) {
+    const request = ++this.activeFileRequest;
+    try {
+      const selection = file ? await this.host.store.journalDate(file) : undefined;
+      if (this.loaded && request === this.activeFileRequest) this.highlightJournal(selection);
+    } catch (error) {
+      console.error('EssorN Calendar could not identify the active journal.', error);
+      if (this.loaded && request === this.activeFileRequest) this.highlightJournal();
+    }
+  }
+
+  private followRenamedFile(renamed: TAbstractFile, previous: string) {
+    const active = this.app.workspace.getActiveFile();
+    if (active && (active === renamed || active.path.startsWith(`${previous}/`) || active.path.startsWith(`${renamed.path}/`))) {
+      return this.followFile(active);
+    }
+  }
+
+  async revealActiveJournal(file = this.app.workspace.getActiveFile()) {
+    if (!this.loaded || !file || file !== this.app.workspace.getActiveFile()) return;
+    const request = ++this.journalNavigationRequest;
+    const selection = await this.host.store.journalDate(file);
+    if (!selection || !this.loaded || request !== this.journalNavigationRequest || file !== this.app.workspace.getActiveFile()) return;
+    this.highlightJournal(selection);
+    this.switchTab('month');
+    this.showMonth(shiftMonth(selection.day, 0));
+  }
+
+  async openCurrentWeek() {
+    const request = ++this.journalNavigationRequest;
+    const origin = this.root.doc;
+    const today = dateKey(new Date());
+    const { rule } = await this.host.store.monthOptions();
+    if (this.loaded && this.root.doc === origin && request === this.journalNavigationRequest) {
+      await this.openJournal(weekStart(today, rule), 'week', false);
+    }
+  }
+
+  private openJournal(day: DateKey, period: JournalPeriod, split: boolean) {
+    const request = ++this.journalNavigationRequest;
+    const origin = this.root.doc;
+    const current = () => this.loaded && request === this.journalNavigationRequest && this.root.doc === origin;
+    this.journalDialog?.close();
+    return this.run(async () => {
+      let dialog: CreateJournalDialog | undefined;
+      try {
+        const opened = await this.host.store.openJournal(day, period, (name) => new Promise((respond) => {
+          if (!current() || activeDocument !== origin) {
+            respond(false);
+            return;
+          }
+          dialog = this.journalDialog = new CreateJournalDialog(this.app, name, period, respond);
+          dialog.open();
+        }), split, current);
+        if (!opened || !current()) return;
+        this.highlightJournal({ day, period });
+        if (period !== 'day') return;
+        if (day !== this.day) this.selected.clear();
+        this.day = day;
+        this.app.workspace.requestSaveLayout();
+      } finally {
+        if (dialog && this.journalDialog === dialog) {
+          this.journalDialog = undefined;
+          if (dialog.containerEl.isConnected) dialog.close();
+        }
+      }
+    });
+  }
+
+  private closeJournalPreview() {
+    this.journalPreviewEpoch++;
+    const popover = this.hoverPopover;
+    // Hiding also cancels the host's pending reveal transition.
+    if (popover?.hide) popover.hide();
+    else popover?.unload();
+  }
+
+  private previewJournal(day: DateKey, period: JournalPeriod, event: PointerEvent, targetEl: HTMLElement, hovering: () => boolean) {
+    const epoch = this.journalPreviewEpoch;
+    void this.host.store.findJournal(day, period).then((file) => {
+      if (file && this.loaded && epoch === this.journalPreviewEpoch && hovering()) this.app.workspace.trigger('hover-link', {
+        event, source: VIEW, hoverParent: this, targetEl, linktext: file.path, sourcePath: '',
+      });
+    }).catch((error: unknown) => console.error('EssorN Calendar could not preview a journal.', error));
+  }
+
+  private async journalMenu(day: DateKey, period: JournalPeriod, event: MouseEvent) {
+    const anchor = event.currentTarget as HTMLElement | null;
+    if (!anchor) return;
+    const doc = anchor.ownerDocument;
+    const position = { x: event.pageX, y: event.pageY };
+    const pending = new AbortController();
+    const cancel = () => pending.abort();
+    const capture = { capture: true, signal: pending.signal };
+    doc.addEventListener('pointerdown', cancel, capture);
+    doc.addEventListener('contextmenu', cancel, capture);
+    doc.addEventListener('keydown', (key) => { if (key.key === 'Escape') cancel(); }, capture);
+    doc.defaultView?.addEventListener('blur', cancel, { signal: pending.signal });
+    try {
+      await this.run(async () => {
+        const file = await this.host.store.findJournal(day, period);
+        if (!file || pending.signal.aborted || !this.loaded || !this.monthGrid?.panel.contains(anchor)) return;
+        const menu = new Menu();
+        menu.addItem((item) => item.setTitle(t('Delete', '删除')).setIcon('trash').onClick(() => {
+          void this.run(async () => { await this.app.fileManager.promptForDeletion(file); });
+        }));
+        this.app.workspace.trigger('file-menu', menu, file, 'calendar-context-menu', null);
+        menu.showAtPosition(position, doc);
+      });
+    } finally {
+      cancel();
+    }
+  }
+
+  private iconButton(parent: HTMLElement, icon: string, label: string, action: (event: MouseEvent) => void) {
     const button = parent.createEl('button', { cls: 'ecn-icon clickable-icon', type: 'button', attr: { 'aria-label': label } });
     setIcon(button, icon);
     setTooltip(button, label);
@@ -122,68 +400,259 @@ export class TimelineView extends ItemView {
     return button;
   }
 
-  private render(preserveScroll = true) {
-    const scroll = preserveScroll ? this.scroller?.scrollTop ?? 0 : 0;
+  private toggleRangePopover(anchor: HTMLElement, actions: HTMLElement, event: MouseEvent) {
+    if (this.rangePopover) { this.rangePopover.close(); return; }
+    this.clearClickMove();
+    this.clearHover();
+    const { range, usual } = this.host.settings;
+    this.rangePopover = new RangePopover(anchor, range, usual, async (next, preferred) => {
+      await this.host.setHours(next, preferred);
+      this.refresh();
+    }, () => {
+      this.rangePopover = undefined;
+      if (this.needsRefresh) this.root.win.requestAnimationFrame(() => { if (this.needsRefresh) this.refresh(); });
+    });
+    const pointerType = (event as PointerEvent).pointerType;
+    this.rangePopover.open(actions, this.scroller, event.detail > 0 && (!pointerType || pointerType === 'mouse'));
+  }
+
+  private render(preserveScroll = true, preserveHover = false) {
+    const anchor = preserveHover && this.tab === 'timeline' ? this.tooltip.target : undefined;
+    const hovered = anchor?.dataset.ecnHoverTask;
+    const hoverBounds = hovered ? anchor?.getBoundingClientRect() : undefined;
+    const pointer = anchor && this.hoverPoint;
+    const scroll = {
+      timeline: preserveScroll ? this.scroller?.scrollTop ?? 0 : 0,
+      allDay: preserveScroll ? this.allDaySection?.querySelector<HTMLElement>('.ecn-all-day-rows')?.scrollTop ?? 0 : 0,
+    };
     const focused = this.root.doc.activeElement?.getAttribute('data-ecn-focus');
+    const previousCards = [...this.cardMap.values()];
     this.needsRefresh = false;
+    this.closeTaskMenu?.();
+    this.closeTaskMenu = undefined;
+    this.endAllDayDrag();
+    this.allDaySection = undefined;
+    this.rangePopover?.close(false, true);
+    if (!hoverBounds) this.tooltip.clear();
+    if (!preserveHover) this.hoverPoint = undefined;
+    this.stopClockMotion();
+    if (this.monthTodos) this.todoScroll = this.monthTodos.list.scrollTop;
+    this.monthTodos?.dispose();
+    this.monthTodos = undefined;
     this.root.empty();
+    this.ticks.clear();
     this.cardMap.clear();
     this.marker = undefined;
+    this.clockLabel = undefined;
+    this.timelineSize?.disconnect();
     this.preview = undefined;
+    this.previewLabel = undefined;
+    this.previewIcon = undefined;
+    this.previewKey = undefined;
+    this.hoveredSlot = undefined;
+    this.monthGrid = undefined;
 
     const hours = this.host.settings.range;
     const date = calendarDate(this.day);
-    const entries = this.host.store.entries().filter((entry) => onDay(entry, this.day));
-    const done = entries.filter((entry) => isDone(entry.task.status)).length;
     const top = this.root.createDiv({ cls: 'ecn-bar' });
-    const eyebrow = top.createDiv({ cls: 'ecn-bar-title' });
-    setIcon(eyebrow.createSpan({ cls: 'ecn-bar-icon' }), 'clock-3');
-    eyebrow.createSpan({ text: t('Timeline', '时间线') });
-    const actions = top.createDiv({ cls: 'ecn-actions' });
-    this.iconButton(actions, 'plus', t('Add task', '添加任务'), () => this.addTask()).dataset.ecnFocus = 'add';
-    const range = this.iconButton(actions, 'sliders-horizontal', `${t('Timeline hours', '时间线显示范围')} · ${clock(hours.start)}–${clock(hours.end)}`, () => {
-      new RangeDialog(this.app, hours, this.host.settings.usual, this.host.setHours, () => {
-        this.root.win.requestAnimationFrame(() => this.refresh());
-      }).open();
-    });
-    range.setAttribute('aria-haspopup', 'dialog');
-    range.dataset.ecnFocus = 'range';
-
-    const header = this.root.createDiv({ cls: 'ecn-header' });
-    const dateRow = header.createDiv({ cls: 'ecn-date-row' });
-    dateRow.createEl('h2', { text: new Intl.DateTimeFormat(language, { month: 'short', day: 'numeric' }).format(date), attr: { title: this.day } });
-    const nav = dateRow.createEl('nav', { cls: 'ecn-nav', attr: { 'aria-label': t('Browse days', '切换日期') } });
-    this.iconButton(nav, 'chevron-left', t('Previous day', '前一天'), () => this.switchDay(plusDays(this.day, -1))).dataset.ecnFocus = 'previous';
-    const today = nav.createEl('button', { text: t('Today', '今天'), cls: 'ecn-today', type: 'button', attr: { 'aria-label': t('Go to today', '回到今天') } });
-    today.dataset.ecnFocus = 'today';
-    today.disabled = this.day === dateKey(new Date());
-    today.addEventListener('click', () => this.switchDay(dateKey(new Date())));
-    this.iconButton(nav, 'chevron-right', t('Next day', '后一天'), () => this.switchDay(plusDays(this.day, 1))).dataset.ecnFocus = 'next';
-    const stats = header.createDiv({ cls: 'ecn-stats', attr: { 'aria-live': 'polite' } });
-    const weekday = new Intl.DateTimeFormat(language, { weekday: 'long' }).format(date);
-    stats.createSpan({ text: `${weekday} · ${t(`${entries.length} planned`, `${entries.length} 项安排`)}` });
-    stats.createSpan({ text: t(`${done} done`, `${done} 项已完成`), cls: 'ecn-done-count' });
-
-    this.scroller = this.root.createDiv({ cls: 'ecn-scroll' });
-    if (entries.length === 0) this.scroller.createDiv({ cls: 'ecn-empty', text: t('No timed tasks. Drag a time slot to add one.', '当天暂无定时任务。拖选时段即可添加。') });
-    const surface = this.scroller.createDiv({ cls: 'ecn-surface' });
-    surface.style.setProperty('--ecn-grid-min', `${(hours.end - hours.start) * 0.89}px`);
-    this.plane = surface.createDiv({ cls: 'ecn-plane', attr: { 'aria-label': t('Task timeline', '任务时间线') } });
-    const ticks = new Set([hours.start, hours.end]);
-    for (let minute = Math.ceil(hours.start / 60) * 60; minute < hours.end; minute += 60) ticks.add(minute);
-    for (const minute of ticks) {
-      const tick = this.plane.createDiv({ cls: 'ecn-tick' });
-      tick.style.top = this.percent(minute);
-      tick.createSpan({ text: clock(minute) });
+    const tabs = top.createDiv({ cls: 'ecn-tabs', attr: { role: 'group', 'aria-label': t('Calendar views', '日历视图') } });
+    const tabButton = (tab: SidebarTab, icon: string, label: string) => {
+      const button = tabs.createEl('button', { type: 'button', cls: 'ecn-bar-title', attr: {
+        'aria-pressed': String(this.tab === tab), 'aria-label': label, 'title': label, 'data-ecn-focus': `tab-${tab}`,
+      } });
+      setIcon(button.createSpan({ cls: 'ecn-bar-icon' }), icon);
+      button.createSpan({ cls: 'ecn-bar-label', text: label });
+      button.addEventListener('click', () => this.switchTab(tab));
+    };
+    tabButton('month', 'calendar-days', t('Month', '月历'));
+    tabButton('timeline', 'clock', t('Timeline', '时间线'));
+    if (this.tab === 'month') {
+      void this.renderMonth(this.root.createDiv({ cls: 'ecn-month-frame' }), this.month, focused);
+      return;
     }
-    for (const block of arrange(entries, this.day, hours)) this.drawCard(block);
+    const actions = top.createDiv({ cls: 'ecn-actions' });
+    const label = `${t('Timeline display range', '时间线显示范围')} · ${clock(hours.start)}–${clock(hours.end)}`;
+    const range = this.iconButton(actions, 'settings', label, (event) => this.toggleRangePopover(range, actions, event));
+    range.setAttribute('aria-haspopup', 'dialog');
+    range.setAttribute('aria-expanded', 'false');
+    range.dataset.ecnFocus = 'range';
+    this.renderTimeline(scroll, focused, hours, date, previousCards);
+    if (hovered && hoverBounds) this.restoreTooltip(hovered, hoverBounds, pointer);
+  }
+
+  private restoreTooltip(previousTask: string, previousBounds: DOMRect, pointer?: { x: number; y: number }) {
+    const hit = pointer && this.root.doc.elementFromPoint(pointer.x, pointer.y);
+    if (hit) {
+      const card = hit.closest<HTMLElement>('[data-ecn-hover-task]');
+      if (card && this.root.contains(card) && !hit.closest(cardEdgeSelector)) {
+        this.tooltip.retarget(card);
+        return;
+      }
+    } else {
+      const previous = [...this.root.querySelectorAll<HTMLElement>('[data-ecn-hover-task]')]
+        .find((card) => card.dataset.ecnHoverTask === previousTask);
+      const bounds = previous?.getBoundingClientRect();
+      if (previous && bounds && bounds.x === previousBounds.x && bounds.y === previousBounds.y &&
+          bounds.width === previousBounds.width && bounds.height === previousBounds.height) {
+        this.tooltip.retarget(previous);
+        return;
+      }
+    }
+    this.tooltip.dismiss(this.root.win);
+  }
+
+  private async renderMonth(frame: HTMLElement, month: DateKey, focused?: string | null) {
+    try {
+      const { store, settings } = this.host;
+      const options = await store.monthOptions().catch((error: unknown) => {
+        console.error('EssorN Calendar could not load month preferences.', error);
+        return { rule: ISO_WEEK, showWeeks: true };
+      });
+      if (!this.loaded || !this.root.contains(frame)) return;
+      this.monthGrid = renderMonth(frame, month, this.activeJournal, options, {
+        browse: (date) => this.showMonth(date),
+        open: (day, period, split) => { void this.openJournal(day, period, split); },
+        menu: (day, period, event) => { void this.journalMenu(day, period, event); },
+        preview: (day, period, event, button, hovering) => this.previewJournal(day, period, event, button, hovering),
+      });
+      const panel = this.monthGrid.panel;
+      this.monthTodos = renderMonthTodos(this.app, panel, {
+        entries: () => store.vaultEntries(),
+        title: ({ task }) => this.taskTitle(task),
+        prefix: settings.taskPrefix,
+        add: (title, date) => this.addMonthTodo(panel, title, date),
+        edit: async (entry, title, date, complete) => {
+          const draft = editTodo(entry.task, title, date);
+          if (complete) draft.status = 'x';
+          await store.edit(entry, draft);
+        },
+        complete: (entry) => this.perform(entry, () => store.status(entry, 'x')),
+        open: (entry) => { void this.run(() => store.open(entry)); },
+        menu: (entry, event) => this.taskMenu(entry, event),
+      }, this.collapsedTodos);
+      this.monthTodos.list.scrollTop = this.todoScroll;
+      this.restoreFocus(focused);
+      await this.refreshMonthMarks(this.monthGrid);
+    } catch (error) {
+      console.error('EssorN Calendar could not render the calendar.', error);
+    }
+  }
+
+  private async addMonthTodo(panel: HTMLElement, title: string, due: DateKey | null) {
+    let dialog: CreateJournalDialog | undefined;
+    try {
+      return await this.host.store.addTodo(title, due, this.host.settings.heading, (name) => new Promise((respond) => {
+        if (!this.loaded || this.monthGrid?.panel !== panel || this.journalDialog) {
+          respond(false);
+          return;
+        }
+        dialog = this.journalDialog = new CreateJournalDialog(this.app, name, 'day', respond);
+        dialog.open();
+      }));
+    } finally {
+      if (dialog && this.journalDialog === dialog) {
+        this.journalDialog = undefined;
+        if (dialog.containerEl.isConnected) dialog.close();
+      }
+    }
+  }
+
+  private async refreshMonthMarks(grid: ReturnType<typeof renderMonth>) {
+    const request = ++this.monthMarksRequest;
+    try {
+      const { days, weeks } = grid;
+      const marks = await this.host.store.monthMarks(days, weeks);
+      if (this.monthGrid === grid && request === this.monthMarksRequest) grid.updateMarks(marks);
+    } catch (error) {
+      console.error('EssorN Calendar could not load journal indicators.', error);
+    }
+  }
+
+  private renderTimeline(scroll: { timeline: number; allDay: number }, focused: string | null | undefined, hours: Range, date: Date, previousCards: Block[]) {
+    const storedEntries = this.host.store.entries().filter(({ task }) => !isCancelled(task));
+    const entries = storedEntries.filter((entry) => onDay(entry, this.day));
+    const allDay = storedEntries.map((entry) => allDayOn(entry, this.day)).filter((entry) => entry !== null);
+    const tasks = [...entries, ...allDay];
+    const done = tasks.filter((entry) => isDone(entry.task.status)).length;
+    this.drawTimelineHeader(date, tasks.length, done, allDay, scroll.allDay);
+
+    const scroller = this.root.createDiv({ cls: 'ecn-scroll' });
+    this.scroller = scroller;
+    const trackHover = (event: PointerEvent) => {
+      if (event.pointerType !== 'touch') this.hoverPoint = { x: event.clientX, y: event.clientY };
+    };
+    for (const area of [scroller, this.allDaySection]) {
+      area?.addEventListener('pointerover', trackHover, { capture: true });
+      area?.addEventListener('pointermove', trackHover, { capture: true });
+      area?.addEventListener('pointerleave', () => { this.hoverPoint = undefined; });
+    }
+    const empty = tasks.length ? undefined : scroller.createDiv({ cls: 'ecn-empty', text: t('No tasks on this day', '这一天没有任务') });
+    const surface = scroller.createDiv({ cls: 'ecn-surface' });
+    const slots = (hours.end - hours.start) / STEP;
+    surface.style.setProperty('--ecn-grid-min', `${Math.max(minimumGridHeight, slots * minimumSlotHeight)}px`);
+    this.plane = surface.createDiv({ cls: 'ecn-plane' });
+    const firstHour = Math.ceil(hours.start / 60) * 60;
+    this.plane.style.setProperty('--ecn-hour-offset', this.percent(firstHour));
+    this.plane.style.setProperty('--ecn-line-step', this.percent(hours.start + 120));
+    this.gutter = this.plane.createDiv({ cls: 'ecn-selection-gutter', attr: {
+      title: t('Drag to select tasks', '拖动框选任务'),
+    } });
+    const fitGrid = () => {
+      const height = Math.min(scroller.clientHeight, scroller.getBoundingClientRect().height);
+      if (!height) return;
+      const padding = scroller.win.getComputedStyle(scroller);
+      const available = height - parseFloat(padding.paddingTop) - parseFloat(padding.paddingBottom) - (empty?.getBoundingClientRect().height ?? 0);
+      surface.style.setProperty('--ecn-grid-fit', `${Math.max(0, Math.floor(available))}px`);
+    };
+    fitGrid();
+    this.timelineSize = new ResizeObserver((entries) => {
+      if (!this.loaded || this.tab !== 'timeline') return;
+      if (entries.some(({ target }) => target === scroller || target === empty)) fitGrid();
+      const cards = new Set<HTMLElement>();
+      for (const { target } of entries) {
+        if (target === this.plane) {
+          this.drawTicks(hours);
+          this.drawClock();
+        }
+        else {
+          const card = target.closest<HTMLElement>('.ecn-card');
+          if (card && this.plane.contains(card)) cards.add(card);
+        }
+      }
+      for (const card of cards) this.fitCardTime(card);
+    });
+    this.timelineSize.observe(scroller);
+    if (empty) this.timelineSize.observe(empty);
+    this.timelineSize.observe(this.plane);
+    this.drawTicks(hours);
+    const blocks = arrange(entries, this.day, hours);
+    for (const block of blocks) this.drawCard(block);
+    const visible = new Set(blocks.map(taskKey));
+    for (const previous of previousCards) {
+      const key = taskKey(previous);
+      if (!this.selected.has(key) || visible.has(key)) continue;
+      const sameTaskText = (block: Block) => block.path === previous.path && block.task.raw === previous.task.raw;
+      const matches = blocks.filter(sameTaskText);
+      if (matches.length === 1 && previousCards.filter(sameTaskText).length === 1) {
+        this.selected.delete(key);
+        this.selected.add(taskKey(matches[0]));
+      }
+    }
+    this.showSelection(this.selected);
     this.drawClock();
     this.plane.addEventListener('pointerdown', (event) => this.startPointer(event));
-    this.plane.addEventListener('pointermove', (event) => this.movePointer(event));
-    this.plane.addEventListener('pointerup', (event) => this.endPointer(event));
-    this.plane.addEventListener('pointercancel', () => this.cancelPointer());
-    this.plane.addEventListener('lostpointercapture', () => this.cancelPointer());
-    this.scroller.scrollTop = scroll;
+    this.plane.addEventListener('pointermove', (event) => { if (!this.pointer) this.showHoverSlot(event); });
+    this.plane.addEventListener('lostpointercapture', (event) => this.cancelIfActive(event));
+    this.plane.addEventListener('click', (event) => this.finishClickMove(event), { capture: true });
+    if (allDay.length) this.bindAllDayTarget(this.plane, false);
+    const clearSlot = () => { if (!this.pointer || this.pointer.cancelled === 'hover') this.drawPreview(); };
+    this.plane.addEventListener('pointerleave', clearSlot);
+    this.plane.addEventListener('mouseleave', clearSlot);
+    scroller.scrollTop = scroll.timeline;
+    this.restoreFocus(focused);
+  }
+
+  private restoreFocus(focused?: string | null) {
     if (focused && /^[a-z0-9-]+$/.test(focused)) this.root.querySelector<HTMLElement>(`[data-ecn-focus="${focused}"]`)?.focus({ preventScroll: true });
   }
 
@@ -192,243 +661,1014 @@ export class TimelineView extends ItemView {
     return `${(minute - start) * 100 / (end - start)}%`;
   }
 
-  private drawClock() {
-    const now = new Date();
+  private drawTicks(range: Range) {
+    const minutes = timelineTicks(range, this.plane.getBoundingClientRect().height);
+    if (minutes.length === this.ticks.size && minutes.every((minute) => this.ticks.has(minute))) return;
+    for (const label of this.ticks.values()) label.parentElement?.remove();
+    this.ticks.clear();
+    for (const minute of minutes) {
+      const tick = this.plane.createDiv({ cls: 'ecn-tick' });
+      tick.style.top = this.percent(minute);
+      this.ticks.set(minute, tick.createSpan({ text: clock(minute) }));
+    }
+  }
+
+  private drawClock(now = new Date()) {
     const minute = now.getHours() * 60 + now.getMinutes();
     const { start, end } = this.host.settings.range;
-    if (this.day !== dateKey(now) || minute < start || minute > end) { this.marker?.remove(); this.marker = undefined; return; }
+    const showingClock = this.day === dateKey(now) && minute >= start && minute < end;
+    const height = showingClock ? this.plane.getBoundingClientRect().height : 0;
+    const toPixel = (time: number) => (time - start) * height / (end - start);
+    const y = toPixel(minute);
+    const inset = Math.min(16, height / 2);
+    const labelY = clamp(y, inset, height - inset);
+    for (const [time, label] of this.ticks) {
+      label.toggleClass('is-covered', height > 0 && time !== start && time !== end && Math.abs(toPixel(time) - labelY) < 16);
+    }
+    for (const [card, block] of this.cardMap) card.toggleClass('is-current',
+      showingClock && !isDone(block.task.status) && minute >= block.start && minute < block.end);
+    if (!showingClock) {
+      this.stopClockMotion();
+      this.marker?.remove();
+      this.clockLabel?.remove();
+      this.marker = undefined;
+      this.clockLabel = undefined;
+      return;
+    }
+    const oldTime = this.marker?.dataset.time;
+    const time = clock(minute);
+    if (oldTime !== time || height !== this.clockHeight) this.stopClockMotion();
     this.marker ??= this.plane.createDiv({ cls: 'ecn-now', attr: { 'aria-hidden': 'true' } });
     this.marker.style.top = this.percent(minute);
-    this.marker.dataset.time = clock(minute);
+    this.marker.dataset.time = time;
+    this.clockLabel ??= this.plane.createEl('time', { cls: 'ecn-now-label' });
+    this.clockLabel.style.top = `${labelY}px`;
+    this.clockLabel.dateTime = time;
+    this.clockLabel.setAttribute('aria-label', t(`Current time ${time}`, `当前时间 ${time}`));
+    const roll = height > 0 && height === this.clockHeight && minute > 0 && oldTime === clock(minute - 1) &&
+      !this.root.win.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    this.clockHeight = height;
+    if (roll) {
+      const options = { duration: 260, easing: 'cubic-bezier(.22,.72,.24,1)', fill: 'backwards' } as const;
+      const slide = [{ translate: `0 ${toPixel(minute - 1) - y}px` }, { translate: '0 0' }];
+      const clock = this.clockLabel.animate(slide, options);
+      this.clockMotion.push(clock, this.marker.animate(slide, options));
+      clock.onfinish = () => this.stopClockMotion();
+    }
+    this.drawClockDigits(this.clockLabel, time, roll);
+  }
+
+  private stopClockMotion() {
+    if (!this.clockMotion.length) return;
+    for (const animation of this.clockMotion) {
+      animation.onfinish = null;
+      animation.cancel();
+    }
+    this.clockMotion.length = 0;
+    this.clockLabel?.querySelectorAll<HTMLElement>('[data-previous-digit]')
+      .forEach((digit) => { delete digit.dataset.previousDigit; });
+  }
+
+  private drawClockDigits(label: HTMLTimeElement, time: string, roll: boolean) {
+    const existing = Array.from(label.querySelectorAll<HTMLElement>('.ecn-clock-track'));
+    for (const [index, digit] of Array.from(time).entries()) {
+      const track = existing[index] ?? label.createSpan({ cls: 'ecn-clock-digit', attr: { 'aria-hidden': 'true' } })
+        .createSpan({ cls: 'ecn-clock-track' });
+      const previous = track.textContent;
+      if (digit === previous) continue;
+      track.textContent = digit;
+      if (roll && previous) {
+        track.dataset.previousDigit = previous;
+        this.clockMotion.push(track.animate([{ transform: 'translateY(100%)' }, { transform: 'translateY(0)' }], {
+          duration: 260, easing: 'ease-out', fill: 'backwards',
+        }));
+      }
+    }
+  }
+
+  private fitCardTime(card: HTMLElement) {
+    const copy = card.querySelector<HTMLElement>('.ecn-card-copy');
+    const content = card.querySelector<HTMLElement>('.ecn-card-content');
+    const heading = card.querySelector<HTMLElement>('.ecn-card-heading');
+    const time = card.querySelector<HTMLElement>('.ecn-card-time');
+    if (!copy || !content || !heading || !time) return;
+    const width = time.getBoundingClientRect().width;
+    const { paddingTop, paddingBottom } = card.win.getComputedStyle(copy);
+    const available = copy.clientHeight - parseFloat(paddingTop) - parseFloat(paddingBottom);
+    const required = heading.offsetHeight + time.offsetHeight + parseFloat(card.win.getComputedStyle(time).marginTop);
+    time.toggleAttribute('data-fits', width > 0 && width <= content.getBoundingClientRect().width && required <= available);
+  }
+
+  private drawTimelineHeader(date: Date, total: number, done: number, allDay: DayNoteTask[], scrollTop: number) {
+    const header = this.root.createDiv({ cls: 'ecn-header' });
+    const dateRow = header.createDiv({ cls: 'ecn-date-row' });
+    const heading = dateRow.createEl('h2', { text: new Intl.DateTimeFormat(language, { month: 'short', day: 'numeric' }).format(date), attr: { title: this.day } });
+    heading.createSpan({ cls: 'ecn-weekday', text: new Intl.DateTimeFormat(language, { weekday: 'short' }).format(date) });
+    const nav = dateRow.createEl('nav', { cls: 'ecn-nav', attr: { 'aria-label': t('Browse days', '切换日期') } });
+    this.iconButton(nav, 'chevron-left', t('Previous day', '前一天'), () => this.switchDay(plusDays(this.day, -1))).dataset.ecnFocus = 'previous';
+    const today = nav.createEl('button', { text: t('Today', '今天'), cls: 'ecn-today', type: 'button', attr: { 'aria-label': t('Go to today', '回到今天') } });
+    today.dataset.ecnFocus = 'today';
+    today.disabled = this.day === dateKey(new Date());
+    today.addEventListener('click', () => this.switchDay(dateKey(new Date())));
+    this.iconButton(nav, 'chevron-right', t('Next day', '后一天'), () => this.switchDay(plusDays(this.day, 1))).dataset.ecnFocus = 'next';
+
+    const stats = header.createDiv({ cls: 'ecn-stats' });
+    const progress = stats.createDiv({ cls: 'ecn-done-count', attr: { 'aria-live': 'polite' } });
+    if (total) {
+      const ring = progress.createSpan({ cls: 'ecn-progress-ring', attr: { 'aria-hidden': 'true' } });
+      ring.style.setProperty('--ecn-progress', `${done / total * 100}%`);
+      const ratio = total < 10 ? `${done} / ${total}` : `${done}/${total}`;
+      progress.createSpan({ text: t(`${ratio} done`, total < 100 ? `已完成 ${ratio} 项` : `已完成 ${ratio}`) });
+    } else {
+      progress.setText(t('No plans', '暂无安排'));
+    }
+    if (allDay.length) this.drawAllDay(stats, allDay, scrollTop);
+    else this.expandedAllDay = undefined;
+  }
+
+  private drawAllDay(stats: HTMLElement, entries: DayNoteTask[], scrollTop: number) {
+    const toggle = stats.createEl('button', { cls: 'ecn-all-day-toggle', attr: {
+      type: 'button', 'aria-controls': this.allDayId, 'data-ecn-focus': 'all-day',
+    } });
+    setIcon(toggle.createSpan({ cls: 'ecn-all-day-sun', attr: { 'aria-hidden': 'true' } }), 'sun');
+    const caption = toggle.createSpan();
+    const count = t(`All day ${entries.length}`, entries.length < 100 ? `全天 ${entries.length} 项` : `全天 ${entries.length}`);
+    setIcon(toggle.createSpan({ cls: 'ecn-all-day-arrow', attr: { 'aria-hidden': 'true' } }), 'chevron-down');
+
+    const label = t('All day', '全天');
+    const section = this.root.createEl('section', { cls: 'ecn-all-day', attr: { id: this.allDayId, 'aria-label': label } });
+    this.allDaySection = section;
+    this.bindAllDayTarget(section, true);
+    const body = section.createDiv({ cls: 'ecn-all-day-body' });
+    body.createDiv({ cls: 'ecn-all-day-label', text: label });
+    const rows = body.createDiv({ cls: 'ecn-all-day-rows' });
+    const setExpanded = (expanded: boolean) => {
+      this.expandedAllDay = expanded ? this.day : undefined;
+      section.inert = !expanded;
+      toggle.setAttribute('aria-expanded', String(expanded));
+      caption.setText(expanded ? t('Collapse', '收起全天') : count);
+      if (expanded && !rows.childElementCount) this.drawAllDayRows(rows, entries);
+    };
+    setExpanded(this.expandedAllDay === this.day);
+    rows.scrollTop = scrollTop;
+    toggle.addEventListener('click', () => {
+      if (this.allDayDrag || this.pointer) return;
+      this.clearHover();
+      setExpanded(section.inert);
+      rows.scrollTop = 0;
+    });
+  }
+
+  private drawAllDayRows(rows: HTMLElement, entries: DayNoteTask[]) {
+    for (const entry of entries) {
+      const { task, timeLabel } = entry;
+      const title = this.taskTitle(task);
+      const button = rows.createEl('button', { cls: 'ecn-all-day-button', attr: {
+        type: 'button', draggable: 'true', 'aria-label': timeLabel ? `${title} · ${timeLabel}` : title,
+      } });
+      button.dataset.ecnHoverTask = JSON.stringify([entry.path, task.line]);
+      button.toggleClass('is-done', isDone(task.status));
+      const tags = taskTags(task, this.host.settings.taskPrefix);
+      const color = findLabel(tags, this.labels);
+      if (color) {
+        button.addClass('is-labeled');
+        applyLabelColor(button, color);
+      }
+      button.createSpan({ cls: 'ecn-all-day-title', text: title });
+      if (fieldValue(task, 'repeat')) setIcon(button.createSpan({ cls: 'ecn-all-day-repeat', attr: { 'aria-hidden': 'true' } }), 'repeat');
+      if (timeLabel) button.createSpan({ cls: 'ecn-all-day-time', text: timeLabel });
+      button.addEventListener('click', () => {
+        if (this.allDayDrag) return;
+        this.tooltip.clear();
+        void this.run(() => this.host.store.open(entry));
+      });
+      button.addEventListener('dragstart', (event) => {
+        if (!event.dataTransfer || this.pointer || this.allDayDrag) { event.preventDefault(); return; }
+        this.clearClickMove();
+        this.clearHover();
+        event.dataTransfer.effectAllowed = 'move';
+        event.dataTransfer.setData(allDayTransfer, taskKey(entry));
+        this.allDayDrag = { entry, source: button };
+        button.addClass('is-drag-source');
+      });
+      button.addEventListener('dragend', () => this.endAllDayDrag());
+      button.addEventListener('pointerenter', (event) => {
+        if (!this.allDayDrag && event.pointerType !== 'touch') {
+          this.tooltip.schedule(button, entry, this.taskTitle(task, false), color?.name ?? tags[0]);
+        }
+      });
+      button.addEventListener('pointerleave', () => this.tooltip.dismiss(button.win));
+      button.addEventListener('contextmenu', (event) => {
+        event.preventDefault();
+        this.taskMenu(entry, event);
+      });
+      button.addEventListener('keydown', (event) => {
+        if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) {
+          event.preventDefault();
+          this.taskMenu(entry, button);
+        }
+      });
+    }
+  }
+
+  private bindAllDayTarget(target: HTMLElement, isStrip: boolean) {
+    const minuteAtDrop = (event: DragEvent) => {
+      const { start, end } = this.host.settings.range;
+      return isStrip ? null : clamp(snap(this.minuteAt(event.clientY)), start, end - STEP);
+    };
+    target.addEventListener('dragover', (event) => {
+      if (!this.allDayDrag || !event.dataTransfer?.types.includes(allDayTransfer)) return;
+      if (event.target === this.gutter) { this.clearDropTarget(); return; }
+      event.preventDefault();
+      event.dataTransfer.dropEffect = 'move';
+      target.addClass('is-drop-target');
+      const minute = minuteAtDrop(event);
+      if (minute === null) return;
+      this.dropLine ??= this.plane.createDiv({ cls: 'ecn-drop-line', attr: { 'aria-hidden': 'true' } });
+      this.dropLine.style.top = this.percent(minute);
+    });
+    target.addEventListener('dragleave', (event) => {
+      const related = event.relatedTarget;
+      if (related && 'nodeType' in related && target.contains(related as Node)) return;
+      if (isStrip) target.removeClass('is-drop-target');
+      else this.clearDropTarget();
+    });
+    target.addEventListener('drop', (event) => {
+      const entry = this.allDayDrag?.entry;
+      if (!entry || event.target === this.gutter || event.dataTransfer?.getData(allDayTransfer) !== taskKey(entry)) return;
+      event.preventDefault();
+      const edit = placeAllDay(entry, this.day, minuteAtDrop(event));
+      this.endAllDayDrag();
+      void this.perform(entry, () => this.host.store.updateAllDay(entry, edit));
+    });
+  }
+
+  private clearDropTarget() {
+    this.plane.removeClass('is-drop-target');
+    this.dropLine?.remove();
+    this.dropLine = undefined;
+  }
+
+  private endAllDayDrag() {
+    if (!this.allDayDrag) return;
+    this.allDayDrag.source.removeClass('is-drag-source');
+    this.allDayDrag = undefined;
+    this.clearDropTarget();
+    this.allDaySection?.removeClass('is-drop-target');
+    if (this.needsRefresh) this.root.win.requestAnimationFrame(() => { if (this.needsRefresh) this.refresh(); });
+  }
+
+  private taskTitle(task: Task, showPrefix = this.host.settings.showTaskPrefix !== false) {
+    const hiddenPrefix = showPrefix ? undefined : this.host.settings.taskPrefix;
+    return displayTaskTitle(task, hiddenPrefix) || t('Untitled task', '无标题任务');
   }
 
   private drawCard(block: Block) {
     const { task } = block;
-    const interval = onDay(block, this.day) ?? block;
+    const interval = onDay(block, this.day);
+    if (!interval) return;
     const done = isDone(task.status);
-    const label = task.title || t('Untitled task', '无标题任务');
-    const times = `${clock(interval.start)}–${clock(interval.end)}`;
+    const label = this.taskTitle(task);
+    const times = interval.point === undefined ? `${clock(interval.start)}–${clock(interval.end)}` : clock(interval.point);
     const card = this.plane.createEl('button', { type: 'button', cls: 'ecn-card', attr: {
       'aria-label': `${label} · ${times} · ${done ? t('Done', '已完成') : t('Open', '未完成')}`,
       'aria-pressed': String(done),
     } });
-    card.style.setProperty('--ecn-top', this.percent(block.start));
-    card.style.setProperty('--ecn-bottom', this.percent(block.end));
-    card.style.setProperty('--ecn-left', `${block.lane * 100 / block.lanes}%`);
-    card.style.setProperty('--ecn-width', `${block.span * 100 / block.lanes}%`);
+    card.dataset.ecnHoverTask = JSON.stringify([block.path, task.line]);
+    this.positionCard(card, block);
+    const lane = laneGeometry(block);
+    card.style.setProperty('--ecn-left', `${lane.left}%`);
+    card.style.setProperty('--ecn-width', `${lane.width}%`);
+    card.style.setProperty('--ecn-lane-shift', `${lane.shift}px`);
+    card.style.setProperty('--ecn-lane-gap', `${lane.gap}px`);
+    const tags = taskTags(task, this.host.settings.taskPrefix);
+    const colored = findLabel(tags, this.labels);
+    if (colored) {
+      card.addClass('is-labeled');
+      applyLabelColor(card, colored);
+    }
     card.toggleClass('is-done', done);
-    card.toggleClass('is-cancelled', task.status === '-');
-    card.toggleClass('is-important', task.status === '!');
-    card.toggleClass('is-short', block.end - block.start < 40);
-    card.toggleClass('is-tiny', block.end - block.start < 20);
-    card.createSpan({ cls: 'ecn-card-title', text: label });
-    card.createSpan({ cls: 'ecn-card-time', text: times });
-    if (block.start === interval.start) card.createSpan({ cls: 'ecn-handle ecn-handle-start', attr: { 'data-edge': 'start', 'aria-hidden': 'true' } });
-    if (block.end === interval.end) card.createSpan({ cls: 'ecn-handle ecn-handle-end', attr: { 'data-edge': 'end', 'aria-hidden': 'true' } });
+    const continuesBefore = interval.continuesBefore || block.start > interval.start;
+    const continuesAfter = interval.continuesAfter || block.end < interval.end;
+    card.toggleClass('continues-before', continuesBefore);
+    card.toggleClass('continues-after', continuesAfter);
+    const copy = card.createSpan({ cls: 'ecn-card-copy' });
+    const content = copy.createSpan({ cls: 'ecn-card-content' });
+    const heading = content.createSpan({ cls: 'ecn-card-heading' });
+    heading.createSpan({ cls: 'ecn-card-title', text: label });
+    const tooltipTitle = this.taskTitle(task, false);
+    const description = tooltipTitle.replace(/^🎯\s+/u, '');
+    const initial = titleSegments?.segment(description)[Symbol.iterator]().next().value?.segment ?? [...description][0] ?? '';
+    heading.createSpan({ cls: 'ecn-card-title-initial', text: initial, attr: { 'aria-hidden': 'true' } });
+    const time = content.createSpan({ cls: 'ecn-card-time', text: times });
+    this.timelineSize?.observe(card);
+    this.timelineSize?.observe(heading);
+    this.timelineSize?.observe(time);
+    const addEdge = (edge: 'start' | 'end') => {
+      const strip = card.createSpan({ cls: `ecn-card-edge ecn-card-edge-${edge}`, attr: {
+        'aria-hidden': 'true', 'data-boundary': edge,
+      } });
+      strip.createSpan({ cls: 'ecn-handle', attr: { 'data-edge': edge } });
+    };
+    if (!continuesBefore) addEdge('start');
+    if (!continuesAfter) addEdge('end');
     this.cardMap.set(card, block);
-    setTooltip(card, `${label}\n${times} · ${block.path.split('/').at(-1)?.replace(/\.md$/, '')}:${task.line + 1}\n\n${gestureHelp(done)}`, { placement: 'left', delay: 420 });
-    card.addEventListener('click', (event) => {
-      if (performance.now() < this.ignoreUntil || event.altKey || event.ctrlKey || event.metaKey || event.detail > 1) return;
-      if (event.detail === 0) { this.editTask(block); return; }
-      this.cancelClick();
-      this.clickTimer = this.root.win.setTimeout(() => {
-        this.clickTimer = undefined;
-        void this.perform(block, () => this.host.store.status(block, done ? ' ' : 'x'));
-      }, 285);
+    let overBody = false;
+    let pressedEdge = false;
+    const hitsEdge = (event: MouseEvent) => Boolean((event.target as Element).closest(cardEdgeSelector));
+    const leaveBody = () => {
+      if (!overBody && this.tooltip.target !== card) return;
+      overBody = false;
+      this.tooltip.dismiss(card.win);
+    };
+    card.addEventListener('pointerover', (event) => {
+      if (this.pointer || this.moveByClick || event.pointerType === 'touch') return;
+      if (hitsEdge(event)) { leaveBody(); return; }
+      if (overBody) return;
+      overBody = true;
+      this.tooltip.schedule(card, block, tooltipTitle, colored?.name ?? tags[0]);
     });
-    card.addEventListener('dblclick', (event) => {
-      if (performance.now() < this.ignoreUntil) return;
-      this.cancelClick();
-      if (event.metaKey || event.ctrlKey) void this.run(() => this.host.store.open(block));
-      else this.editTask(block);
+    card.addEventListener('pointerleave', leaveBody);
+    card.addEventListener('focusin', () => {
+      if (card.matches(':focus-visible')) this.tooltip.schedule(card, block, tooltipTitle, colored?.name ?? tags[0]);
+    });
+    card.addEventListener('focusout', () => this.tooltip.clear());
+    card.addEventListener('pointerdown', (event) => {
+      this.heldAltClicks.delete(card);
+      pressedEdge = hitsEdge(event);
+      const pending = this.clicks.get(card);
+      if (pending && (event.button !== 0 || pending.mode !== cardClickMode(event, timelineOpenKey === 'Alt') ||
+          pressedEdge)) this.cancelClicks(card);
+    });
+    card.addEventListener('click', (event) => {
+      const clickedEdge = pressedEdge || hitsEdge(event);
+      pressedEdge = false;
+      if (event.detail > 0 && this.heldAltClicks.delete(card)) return;
+      if (event.detail > 0 && clickedEdge) return;
+      if (this.moveByClick || performance.now() < this.ignoreUntil) return;
+      const mode = cardClickMode(event, timelineOpenKey === 'Alt');
+      const pending = this.clicks.get(card);
+      this.cancelClicks(card);
+      if (!mode || event.button !== 0) return;
+      if (event.detail === 0 && mode === 'plain') { this.editTask(block); return; }
+      if (event.detail === 2 && pending?.mode === mode) {
+        if (mode === 'plain') this.editTask(block);
+        else void this.run(() => this.host.store.open(block));
+        return;
+      }
+      if (event.detail !== 1) return;
+      if (mode === 'plain') this.tooltip.dismiss(card.win, 0);
+      const timer = card.win.setTimeout(() => {
+        this.cancelClicks(card);
+        if (mode === 'plain' && card.isConnected) void this.perform(block, () => this.host.store.status(block, done ? ' ' : 'x'));
+      }, mode === 'plain' ? cardToggleDelay : cardOpenWindow);
+      this.clicks.set(card, { timer, mode });
     });
     card.addEventListener('contextmenu', (event) => {
+      this.cancelClicks(card);
+      // macOS may emit a context menu from a Control + primary-button press.
+      if (event.button === 0 && event.ctrlKey && this.pointer?.modifier === 'Control' && this.pointer.element === card) this.cancelPointer();
+      if (pressedEdge || hitsEdge(event)) return;
       event.preventDefault();
-      this.cancelClick();
       this.taskMenu(block, event);
     });
     card.addEventListener('keydown', (event) => {
+      if (this.moveByClick) return;
       if (event.key === 'Delete' || event.key === 'Backspace') { event.preventDefault(); this.confirmDelete(block); }
       else if (event.key === ' ') { event.preventDefault(); if (!event.repeat) void this.perform(block, () => this.host.store.status(block, done ? ' ' : 'x')); }
       else if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) { event.preventDefault(); this.taskMenu(block, card); }
     });
   }
 
-  private cancelClick() {
-    if (this.clickTimer !== undefined) this.root.win.clearTimeout(this.clickTimer);
-    this.clickTimer = undefined;
-  }
-
-  private taskMenu(block: Block, anchor: MouseEvent | HTMLElement) {
-    const menu = new Menu();
-    menu.addItem((item) => item.setTitle(t('Edit task', '编辑任务')).setIcon('pencil').onClick(() => this.editTask(block)));
-    menu.addItem((item) => item.setTitle(t('Open source note', '跳转笔记')).setIcon('file-text').onClick(() => this.run(() => this.host.store.open(block))));
-    menu.addItem((item) => item.setTitle(t('Set status', '设置状态')).setIcon('circle-check').onClick(() => {
-      const statusMenu = new Menu();
-      for (const [status, en, zh] of statuses) {
-        statusMenu.addItem((option) => option.setTitle(t(en, zh)).setChecked(block.task.status === status)
-          .onClick(() => this.perform(block, () => this.host.store.status(block, status))));
-      }
-      this.showMenu(statusMenu, anchor);
-    }));
-    menu.addSeparator();
-    menu.addItem((item) => item.setTitle(t('Delete task', '删除任务')).setIcon('trash-2').onClick(() => this.confirmDelete(block)));
-    this.showMenu(menu, anchor);
-  }
-
-  private showMenu(menu: Menu, anchor: MouseEvent | HTMLElement) {
-    if ('clientX' in anchor) menu.showAtMouseEvent(anchor);
-    else {
-      const rect = anchor.getBoundingClientRect();
-      menu.showAtPosition({ x: rect.left, y: rect.bottom });
+  private showSelection(selection: Set<string>) {
+    for (const [card, block] of this.cardMap) {
+      const selected = selection.has(taskKey(block));
+      card.toggleClass('is-selected', selected);
+      if (selected) card.setAttribute('aria-description', t(`Selected. ${commandKey} + drag to move.`, `已选中。按住 ${commandKey} 拖动。`));
+      else card.removeAttribute('aria-description');
     }
   }
 
-  private confirmDelete(block: Block) {
+  private toggleSelection(block: Block) {
+    const key = taskKey(block);
+    if (!this.selected.delete(key)) this.selected.add(key);
+    this.showSelection(this.selected);
+  }
+
+  private cancelClicks(card?: HTMLElement) {
+    if (!this.clicks.size) return;
+    for (const [target, { timer }] of this.clicks) {
+      if (card && target !== card) continue;
+      target.win.clearTimeout(timer);
+      this.clicks.delete(target);
+    }
+    if (this.loaded && this.needsRefresh && !this.clicks.size) {
+      this.root.win.requestAnimationFrame(() => { if (this.needsRefresh) this.refresh(); });
+    }
+  }
+
+  private taskMenu(block: Entry | Block, anchor: MouseEvent | HTMLElement) {
+    this.clearClickMove();
+    this.tooltip.dismiss(this.root.win, 0);
+    this.drawPreview();
+    this.closeTaskMenu?.();
+    const done = isDone(block.task.status);
+    const updateStatus = (status: string) => this.perform(block, () => this.host.store.status(block, status));
+    const main: TaskMenuAction[] = [];
+    if ('lane' in block) {
+      main.push({ title: t('Move task', '移动任务'), icon: 'move', run: () => this.beginClickMove(block) });
+    }
+    main.push({ title: t('Edit Task', '编辑任务'), icon: 'pencil', run: () => this.editTask(block) });
+    const groups: TaskMenuAction[][] = [main, [
+      { title: t('Create Task Note: Same Name', '创建任务笔记:同名'), icon: 'file-plus',
+        run: () => void this.perform(block, () => this.host.store.openTaskNote(block)) },
+      { title: t('Create Task Note: Alias', '创建任务笔记:别名'), icon: 'file-plus',
+        run: () => void this.perform(block, () => this.host.store.openTaskNote(block, () => this.askTaskNoteName())) },
+    ]];
+    if ('clientX' in anchor && (anchor.metaKey || anchor.ctrlKey)) {
+      const selected = findLabel(taskTags(block.task, this.host.settings.taskPrefix), this.labels)?.name;
+      groups.push([
+        ...this.labels.map(({ name }) => ({
+          title: '#' + name, icon: 'tag', checked: selected === name,
+          run: () => void this.perform(block, () => this.host.store.setLabel(block, selected === name ? null : name)),
+        })),
+        { title: t('Edit labels', '编辑标签'), icon: 'tags',
+          run: () => new TimelineLabelsDialog(this.app, this.labels, (labels) => this.host.setLabels(labels)).open() },
+      ], [
+        { title: t('🔴 Important', '🔴 重要'), run: () => void updateStatus('!') },
+        { title: t('🟠 Question', '🟠 有疑问'), run: () => void updateStatus('?') },
+      ], [
+        ...[1, 3, 7].map((days) => ({
+          title: t(`Postpone ${days} ${days === 1 ? 'Day' : 'Days'}`, `延期 ${days} 天`), icon: 'calendar-clock',
+          run: () => void this.perform(block, () => this.host.store.changeDeadline(block, days, false)),
+        })),
+        ...[1, 3, 7].map((days) => ({
+          title: t(days === 1 ? 'Set Due to Tomorrow' : `Set Due to ${days} Days Later`, days === 1 ? '延期到明天' : `延期到${days}天后`),
+          icon: 'calendar-check', run: () => void this.perform(block, () => this.host.store.changeDeadline(block, days, true)),
+        })),
+      ]);
+    }
+    groups.push([
+      { title: done ? t('Mark Incomplete', '标记为未完成') : t('Complete Task', '完成任务'), icon: done ? 'rotate-ccw' : 'check',
+        run: () => void updateStatus(done ? ' ' : 'x') },
+      { title: t('Cancel Task', '取消任务'), icon: 'x', run: () => {
+        if (done) new Notice(t('Completed tasks cannot be cancelled directly. Undo completion first', '已完成任务不能直接取消，请先取消完成状态'));
+        else void updateStatus('-');
+      } },
+      { title: t('Delete Task', '删除任务'), icon: 'trash',
+        run: () => void this.perform(block, () => this.host.store.delete(block)) },
+    ]);
+    this.closeTaskMenu = openTaskMenu(this.root.doc, anchor, groups);
+  }
+
+  private askTaskNoteName() {
+    return new Promise<string | undefined>((respond) => {
+      this.noteNameDialog?.close();
+      const dialog = new TaskNoteNameDialog(this.app, (name) => {
+        if (this.noteNameDialog === dialog) this.noteNameDialog = undefined;
+        respond(name);
+      });
+      this.noteNameDialog = dialog;
+      dialog.open();
+    });
+  }
+
+  private confirmDelete(block: Entry) {
     new DeleteDialog(this.app, block.task.title, () => this.host.store.delete(block)).open();
   }
 
-  private stamp(minute: number): Stamp { return { date: this.day, minute }; }
+  private beginClickMove(block: Block) {
+    this.cancelPointer();
+    this.cancelClicks();
+    this.clearHover();
+    this.moveByClick = { block, original: taskInterval(block, this.day) ?? block };
+    this.plane.addClass('is-picking-move');
+    new Notice(t('Click the new start time. Press Esc to cancel.', '点击新的开始时间，按 Esc 取消。'));
+  }
+
+  private clickMoveRange(clientY: number, original: TaskInterval): Range {
+    const { range: hours } = this.host.settings;
+    const target = slotAt(this.minuteAt(clientY), hours).start;
+    return placeTaskInterval(original, target);
+  }
+
+  private clearClickMove() {
+    if (!this.moveByClick) return;
+    this.moveByClick = undefined;
+    this.plane.removeClass('is-picking-move');
+    this.drawPreview();
+  }
+
+  private finishClickMove(event: MouseEvent) {
+    const move = this.moveByClick;
+    if (!move || event.button !== 0 || event.target === this.gutter || event.detail === 0 || event.altKey || event.metaKey || event.ctrlKey) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (move.modifiedPress || event.detail !== 1) return;
+    this.ignoreUntil = performance.now() + 330;
+    const range = this.clickMoveRange(event.clientY, move.original);
+    this.clearClickMove();
+    const { task } = move.block;
+    if (range.start === move.original.start && move.original.point === undefined && fieldValue(task, 'start') && task.end) {
+      if (this.needsRefresh) this.refresh();
+      return;
+    }
+    const draft = this.draftAt(task, range);
+    void this.perform(move.block, () => this.host.store.update(move.block, draft));
+  }
+
+  private stamp(minute: number): Stamp {
+    const days = Math.floor(minute / DAY_MINUTES);
+    return { date: days ? plusDays(this.day, days) : this.day, minute: minute - days * DAY_MINUTES };
+  }
+
+  private draftAt(task: Task, range: Range): Draft {
+    return { title: task.title, status: task.status, start: this.stamp(range.start), end: this.stamp(range.end) };
+  }
 
   private draft(task: Task, interval: Range): Draft {
-    return { title: task.title, status: task.status, start: task.start?.minute != null ? task.start : this.stamp(interval.start),
-      end: task.end?.minute != null && (task.end.date !== task.start?.date || task.end.minute > (task.start?.minute ?? -1))
-        ? task.end : this.stamp(interval.end) };
+    if ('point' in interval) {
+      return { title: task.title, status: task.status, start: this.stamp(interval.start), end: this.stamp(interval.end) };
+    }
+    const start = task.start?.minute != null ? task.start : this.stamp(interval.start);
+    const end = task.end?.minute != null && compareStamp(task.end, start) > 0 ? task.end : this.stamp(interval.end);
+    return { title: task.title, status: task.status, start, end };
   }
 
   private newTask(interval: Range) {
+    this.clearClickMove();
+    this.clearHover();
     const initial = { title: '', status: ' ', start: this.stamp(interval.start), end: this.stamp(interval.end) };
-    new TaskDialog(this.app, initial, (draft) => this.host.store.add(draft, this.host.settings.heading)).open();
+    new TaskDialog(this.app, initial, (draft) => this.host.store.add(draft, this.host.settings.heading), undefined, undefined, this.labels).open();
   }
 
-  private editTask(block: Block) {
-    const interval = onDay(block, this.day) ?? block;
-    new TaskDialog(this.app, this.draft(block.task, interval), (draft) => this.host.store.update(block, draft),
-      block.task, () => this.host.store.delete(block)).open();
+  private editTask(entry: Entry) {
+    this.clearClickMove();
+    this.clearHover();
+    const task = { ...entry.task, title: withoutTaskPrefix(entry.task.title, this.host.settings.taskPrefix) };
+    const initial = { title: task.title, status: task.status,
+      start: parseStamp(fieldValue(task, 'start')), end: parseStamp(fieldValue(task, 'due')) };
+    new TaskDialog(this.app, initial, (draft) => this.host.store.edit(entry, draft),
+      task, () => this.host.store.delete(entry), this.labels).open();
   }
 
   private async run(operation: () => Promise<void>) {
-    try { await operation(); }
-    catch (error) { new Notice(error instanceof Error ? error.message : String(error)); }
+    try {
+      await operation();
+      return true;
+    } catch (error) {
+      new Notice(error instanceof Error ? error.message : String(error));
+      return false;
+    }
   }
 
-  private async perform(block: Block, operation: () => Promise<void>) {
-    const key = `${block.path}:${block.task.line}`;
-    if (this.busy.has(key)) return;
-    this.busy.add(key);
-    try { await this.run(operation); }
-    finally { this.busy.delete(key); if (this.needsRefresh) this.refresh(); }
+  private async perform(block: Entry | Entry[], operation: () => Promise<void>) {
+    const keys = [block].flat().map((item) => `${item.path}:${item.task.line}`);
+    if (keys.some((key) => this.busy.has(key))) return false;
+    for (const key of keys) this.busy.add(key);
+    try { return await this.run(operation); }
+    finally {
+      for (const key of keys) this.busy.delete(key);
+      if (this.needsRefresh) this.refresh();
+    }
   }
 
   private minuteAt(clientY: number): number {
     const rect = this.plane.getBoundingClientRect();
     const { start, end } = this.host.settings.range;
-    return start + (clientY - rect.top) * (end - start) / rect.height;
+    return start + (clientY - rect.top) * (end - start) / Math.max(1, rect.height);
+  }
+
+  private positionCard(card: HTMLElement, range: Range) {
+    const { start, end } = this.host.settings.range;
+    card.style.setProperty('--ecn-top', this.percent(Math.max(start, range.start)));
+    card.style.setProperty('--ecn-bottom', this.percent(Math.min(end, range.end)));
   }
 
   private startPointer(event: PointerEvent) {
     const target = event.target as HTMLElement | null;
-    if (event.button !== 0 || !event.isPrimary || this.pointer || !target?.closest) return;
+    if (event.button !== 0 || !event.isPrimary || this.pointer || this.allDayDrag || !target?.closest) return;
+    if (taskMenuBlocksPointer(this.plane.doc, event)) return;
+    if (this.moveByClick) {
+      this.moveByClick.modifiedPress = event.altKey || event.metaKey || event.ctrlKey;
+      return;
+    }
     const card = target.closest<HTMLElement>('.ecn-card');
-    const block = card && this.cardMap.get(card);
-    const edge = target.dataset.edge;
-    const operation = !block ? 'create' : event.metaKey || event.ctrlKey ? 'move' : event.altKey ? 'alt' : edge === 'start' || edge === 'end' ? edge : event.pointerType === 'touch' ? 'touch' : null;
-    if (!operation) return;
+    const block = card ? this.cardMap.get(card) : undefined;
+    const inGutter = target === this.gutter;
+    if (inGutter && event.pointerType === 'touch') return;
+    const gesture = inGutter ? 'marquee' : pickGesture(Boolean(block), target.dataset.edge, event);
+    if (!gesture) return;
+    const resizing = gesture === 'start' || gesture === 'end';
+    if (resizing && block && this.busy.has(`${block.path}:${block.task.line}`)) return;
+    const at = this.minuteAt(event.clientY);
+    const original = block ? onDay(block, this.day) ?? block : undefined;
+    const interval = block && (gesture === 'move' || gesture === 'alt-move') ? taskInterval(block, this.day) ?? original : undefined;
     const pointer: Pointer = {
-      id: event.pointerId, x: event.clientX, y: event.clientY, at: this.minuteAt(event.clientY),
-      type: operation, element: card ?? this.plane, block: block || undefined,
-      original: block ? onDay(block, this.day) ?? block : undefined, active: false,
+      id: event.pointerId, x: event.clientX, y: event.clientY, at,
+      type: gesture, element: card ?? this.plane, block, original, interval, active: false,
     };
+    if (gesture === 'move') pointer.modifier = event.metaKey ? 'Meta' : 'Control';
+    else if (gesture === 'alt-move') pointer.modifier = 'Alt';
+    if (gesture === 'create') {
+      const hours = this.host.settings.range;
+      if (original) {
+        const boundary = target.closest<HTMLElement>(cardEdgeSelector)?.dataset.boundary;
+        if (boundary === 'start' || boundary === 'end') pointer.creationEdge = original[boundary];
+        pointer.anchor = cardCreationRange(at, hours, pointer.creationEdge);
+      } else {
+        const highlighted = event.pointerType === 'touch' ? undefined : this.hoveredSlot;
+        // A layout change can move the visible slot away from the pointer before the next move event.
+        const onHighlightedSlot = highlighted && highlighted.scrollTop === this.scroller.scrollTop &&
+          at >= highlighted.range.start && at <= highlighted.range.end;
+        pointer.anchor = onHighlightedSlot ? highlighted.range : slotAt(at, hours);
+      }
+    }
+    this.drawPreview(!block && event.pointerType !== 'touch' ? pointer.anchor : undefined, 'create');
+    if (gesture === 'move' && block && this.selected.has(taskKey(block))) {
+      pointer.group = [...this.cardMap].filter(([, item]) => this.selected.has(taskKey(item)))
+        .map(([element, item]) => ({ element, block: item, original: onDay(item, this.day) ?? item }));
+    }
     this.pointer = pointer;
-    if (operation === 'touch' && block && card) {
-      pointer.hold = this.root.win.setTimeout(() => {
-        this.ignoreUntil = performance.now() + 650;
-        this.cancelPointer();
-        this.taskMenu(block, card);
-      }, 500);
+    if (resizing || pointer.modifier || (gesture === 'create' && !block && event.pointerType !== 'touch')) event.preventDefault();
+    if (resizing) {
+      this.plane.addClass('is-resizing');
+      pointer.resizeTip = this.root.doc.body.createDiv({ cls: 'ecn-resize-tip', attr: { 'aria-hidden': 'true' } });
     }
-    if (operation === 'alt') {
+    if (card && block && (gesture === 'touch' || gesture === 'create' || gesture === 'alt-move')) {
       pointer.hold = this.root.win.setTimeout(() => {
-        pointer.altReady = true;
-        pointer.element.addClass('is-armed');
-      }, 330);
+        pointer.held = true;
+        if (gesture === 'alt-move') {
+          this.cancelClicks(card);
+          this.heldAltClicks.add(card);
+          this.tooltip.dismiss(card.win, 0);
+          this.showMoveSource(pointer);
+        } else if (gesture === 'touch') {
+          this.ignoreUntil = performance.now() + 650;
+          this.cancelPointer();
+          this.taskMenu(block, card);
+        } else {
+          this.drawPreview(pointer.anchor, 'create');
+        }
+      }, gesture === 'touch' ? TOUCH_HOLD_MS : HOLD_MS);
     }
-    pointer.element.setPointerCapture(event.pointerId);
+    const listeners = pointer.listeners = new AbortController();
+    const capture = { capture: true, signal: listeners.signal };
+    // Keep receiving mouse drag events outside the timeline.
+    const doc = this.plane.doc;
+    doc.addEventListener('pointermove', (next) => this.movePointer(next), capture);
+    doc.addEventListener('pointerup', (next) => this.endPointer(next), capture);
+    doc.addEventListener('pointercancel', (next) => this.cancelIfActive(next), capture);
+    if (event.pointerType !== 'mouse') pointer.element.setPointerCapture(event.pointerId);
+  }
+
+  private showHoverSlot(event: PointerEvent) {
+    if (this.allDayDrag || taskMenuBlocksPointer(this.plane.doc)) { this.drawPreview(); return; }
+    const hit = this.plane.doc.elementFromPoint(event.clientX, event.clientY);
+    if (this.moveByClick) {
+      if (hit && hit !== this.gutter && this.plane.contains(hit)) {
+        const range = this.clickMoveRange(event.clientY, this.moveByClick.original);
+        this.drawPreview({ start: range.start, end: Math.min(range.end, DAY_MINUTES) }, 'adjust');
+      } else this.drawPreview();
+      return;
+    }
+    const blank = event.pointerType !== 'touch' &&
+      hit && hit !== this.gutter && this.plane.contains(hit) && !hit.closest('.ecn-card');
+    this.drawPreview(blank ? slotAt(this.minuteAt(event.clientY), this.host.settings.range) : undefined, 'hover');
   }
 
   private movePointer(event: PointerEvent) {
     const pointer = this.pointer;
-    if (!pointer || pointer.id !== event.pointerId) return;
-    const distance = Math.hypot(event.clientX - pointer.x, event.clientY - pointer.y);
-    if (distance < 5 && !pointer.active) return;
-    if (pointer.type === 'touch' || (pointer.type === 'alt' && !pointer.altReady)) { this.cancelPointer(); return; }
-    event.preventDefault();
-    this.cancelClick();
-    pointer.active = true;
-    this.plane.addClass('is-dragging');
-    const hours = this.host.settings.range;
-    const minute = this.minuteAt(event.clientY);
-    const original = pointer.original;
-    const limit = (value: number) => clamp(snap(value), hours.start, hours.end);
-    if (!original) {
-      const start = Math.min(limit(pointer.at), limit(minute));
-      const end = Math.max(limit(pointer.at), limit(minute));
-      pointer.range = end > start ? { start, end } : undefined;
-    } else if (pointer.type === 'start') {
-      const start = Math.min(limit(minute), original.end - STEP);
-      pointer.range = { start, end: original.end };
-    } else if (pointer.type === 'end') {
-      const end = Math.max(limit(minute), original.start + STEP);
-      pointer.range = { start: original.start, end };
-    } else {
-      const length = original.end - original.start;
-      const start = clamp(original.start + snap(minute - pointer.at), Math.min(hours.start, original.start), Math.max(hours.end, original.end) - length);
-      pointer.range = { start, end: start + length };
+    if (!pointer) { this.showHoverSlot(event); return; }
+    if (pointer.id !== event.pointerId) return;
+    if (pointer.cancelled) {
+      if (pointer.cancelled === 'hover') this.showHoverSlot(event);
+      return;
     }
-    this.drawPreview(pointer.range);
+    if (pointer.modifier && (event.buttons & 1) === 0) {
+      if (pointer.type === 'move') this.finishModifiedMove(pointer);
+      this.ignoreUntil = performance.now() + 330;
+      this.cancelPointer();
+      return;
+    }
+    if (pointer.modifier && !this.holdsMoveModifier(pointer, event)) {
+      if (pointer.type === 'move') {
+        this.finishModifiedMove(pointer);
+        this.showHoverSlot(event);
+        return;
+      }
+      if (!pointer.held) { this.cancelPointer({ waitForRelease: 'wait' }); return; }
+    }
+    const moved = Math.hypot(event.clientX - pointer.x, event.clientY - pointer.y) > DRAG_PIXELS;
+    const edge = pointer.type === 'start' || pointer.type === 'end' ? pointer.type : undefined;
+    if (!edge && !moved && !pointer.active) return;
+    if (pointer.type === 'touch') { this.cancelPointer(); return; }
+    if (pointer.type === 'alt-move' && !pointer.held) { this.cancelPointer({ waitForRelease: 'wait' }); return; }
+    event.preventDefault();
+    if (pointer.modifier) event.stopPropagation();
+    if (pointer.hold !== undefined) this.root.win.clearTimeout(pointer.hold);
+    if (!pointer.active) {
+      if (pointer.block) this.cancelClicks(pointer.element);
+      for (const { element } of pointer.group ?? []) {
+        const mode = this.clicks.get(element)?.mode;
+        if (mode === 'command' || mode === 'control') this.cancelClicks(element);
+      }
+      this.tooltip.dismiss(pointer.element.win, 0);
+      if (pointer.type === 'move') this.showMoveSource(pointer);
+    }
+    pointer.active = true;
+    if (pointer.type === 'marquee') {
+      this.showSelection(this.drawMarquee(pointer, event));
+      return;
+    }
+    if (pointer.modifier && !this.overMoveGrid(event)) {
+      pointer.range = undefined;
+      pointer.placement = undefined;
+      pointer.delta = undefined;
+      for (const { preview } of pointer.group ?? []) if (preview) preview.hidden = true;
+      this.drawPreview();
+      return;
+    }
+    if (pointer.group) {
+      this.previewGroup(pointer.group, pointer, event.clientY);
+      return;
+    }
+    const minute = this.minuteAt(event.clientY);
+    if (pointer.anchor) {
+      const hours = this.host.settings.range;
+      pointer.range = pointer.block ? cardCreationRange(pointer.at, hours, pointer.creationEdge, moved ? minute : undefined)
+        : extendSlot(pointer.anchor, minute, hours);
+      this.drawPreview(pointer.range, 'create');
+    } else if (pointer.original && edge && pointer.resizeTip) {
+      pointer.range = resizeRange(edge, minute, this.host.settings.range, pointer.original, event.altKey);
+      this.positionCard(pointer.element, pointer.range);
+      this.drawResizeTip(pointer.resizeTip, pointer.range, event);
+    } else if (pointer.modifier) {
+      this.updateDragPlacement(pointer, minute);
+      this.drawPreview(pointer.range, 'adjust');
+    }
   }
 
-  private drawPreview(range?: Range) {
-    if (!range) { this.preview?.remove(); this.preview = undefined; return; }
-    this.preview ??= this.plane.createDiv({ cls: 'ecn-preview', attr: { 'aria-hidden': 'true' } });
-    this.preview.style.top = this.percent(Math.max(range.start, this.host.settings.range.start));
-    this.preview.style.bottom = `calc(100% - ${this.percent(Math.min(range.end, this.host.settings.range.end))})`;
-    this.preview.textContent = `${clock(range.start)}–${clock(range.end)}`;
+  private updateDragPlacement(pointer: Pointer, minute: number) {
+    if (!pointer.original || !pointer.interval) return;
+    const { preview, placement } = dragPlacement(pointer.interval, pointer.original, pointer.at, minute);
+    pointer.range = preview;
+    pointer.placement = placement;
+  }
+
+  private drawResizeTip(tip: HTMLElement, range: Range, event: PointerEvent) {
+    tip.textContent = `${clock(range.start)}–${clock(range.end)}`;
+    tip.style.left = `${event.clientX + 12}px`;
+    tip.style.top = `${event.clientY - 28}px`;
+  }
+
+  private showMoveSource(pointer: Pointer) {
+    this.plane.addClass('is-moving');
+    pointer.element.addClass('is-move-source');
+    for (const { element } of pointer.group ?? []) element.addClass('is-move-source');
+  }
+
+  private overMoveGrid(event: MouseEvent): boolean {
+    const target = this.plane.doc.elementFromPoint(event.clientX, event.clientY);
+    return Boolean(target && target !== this.gutter && this.plane.contains(target));
+  }
+
+  private holdsMoveModifier(pointer: Pointer, event: MouseEvent): boolean {
+    if (pointer.modifier === 'Meta') return event.metaKey;
+    if (pointer.modifier === 'Control') return event.ctrlKey;
+    return event.altKey;
+  }
+
+  private releaseModifier(event: KeyboardEvent) {
+    if (event.key === monthModifier) {
+      this.monthTodos?.setLinkMode(false);
+      this.journalPreviewEpoch++;
+    }
+    const pointer = this.pointer;
+    if (!pointer || pointer.cancelled || event.key !== pointer.modifier) return;
+    if (pointer.type === 'move') this.finishModifiedMove(pointer);
+    else if (!pointer.held) this.cancelPointer({ waitForRelease: 'wait' });
+  }
+
+  private finishModifiedMove(pointer: Pointer) {
+    this.cancelPointer({ waitForRelease: 'hover' });
+    this.commitPointerEdit(pointer);
+  }
+
+  private drawMarquee(pointer: Pointer, event: PointerEvent): Set<string> {
+    const plane = this.plane.getBoundingClientRect();
+    const bounds = { left: this.gutter.getBoundingClientRect().left, right: plane.right, top: plane.top, bottom: plane.bottom };
+    const selectionArea = marqueeBounds(bounds, pointer.x, pointer.y, event.clientX, event.clientY);
+    const { left, right, top, bottom } = selectionArea;
+    this.marquee ??= this.plane.createDiv({ cls: 'ecn-marquee', attr: { 'aria-hidden': 'true' } });
+    Object.assign(this.marquee.style, {
+      left: `${left - plane.left - this.plane.clientLeft}px`, top: `${top - plane.top}px`,
+      width: `${right - left}px`, height: `${bottom - top}px`,
+    });
+    const selection = new Set<string>();
+    for (const [card, block] of this.cardMap) {
+      if (touchesCard(selectionArea, card.getBoundingClientRect())) selection.add(taskKey(block));
+    }
+    return selection;
+  }
+
+  private previewGroup(group: NonNullable<Pointer['group']>, pointer: Pointer, clientY: number) {
+    const delta = groupDelta(group.map(({ original }) => original), pointer.at, this.minuteAt(clientY), this.host.settings.range);
+    if (delta === pointer.delta) return;
+    pointer.delta = delta;
+    for (const item of group) {
+      const { block, original } = item;
+      if (!item.preview) {
+        item.preview = this.plane.createDiv({ cls: 'ecn-preview', attr: { 'aria-hidden': 'true', 'data-mode': 'adjust' } });
+        item.label = item.preview.createSpan({ cls: 'ecn-preview-label' });
+      }
+      item.preview.hidden = false;
+      const range = { start: original.start + delta, end: original.end + delta };
+      this.positionPreview(item.preview, range, block);
+      item.label!.textContent = `${clock(range.start)} – ${clock(range.end)}`;
+    }
+  }
+
+  private drawPreview(range?: Range, mode = 'hover') {
+    this.hoveredSlot = mode === 'hover' && range ? { range, scrollTop: this.scroller.scrollTop } : undefined;
+    if (!range) {
+      if (this.preview) this.preview.hidden = true;
+      this.previewKey = undefined;
+      return;
+    }
+    const key = `${mode}:${range.start}:${range.end}`;
+    if (this.previewKey === key) return;
+    this.previewKey = key;
+    if (!this.preview) {
+      this.preview = this.plane.createDiv({ cls: 'ecn-preview', attr: { 'aria-hidden': 'true' } });
+      this.previewLabel = this.preview.createSpan({ cls: 'ecn-preview-label' });
+      this.previewIcon = this.preview.createSpan({ cls: 'ecn-preview-icon' });
+      setIcon(this.previewIcon.createSpan(), 'plus');
+    }
+    this.preview.hidden = false;
+    this.positionPreview(this.preview, range);
+    this.preview.dataset.mode = mode;
+    this.previewLabel!.textContent = `${clock(range.start)} – ${clock(range.end)}`;
+    this.previewIcon!.hidden = mode !== 'hover';
+  }
+
+  private positionPreview(preview: HTMLElement, range: Range, block?: Block) {
+    const { start, end } = this.host.settings.range;
+    preview.style.top = this.percent(Math.max(range.start, start));
+    preview.style.bottom = `calc(100% - ${this.percent(Math.min(range.end, end))})`;
+    const lane = block ? laneGeometry(block) : { left: 0, width: 100, shift: 0, gap: 0 };
+    preview.style.setProperty('--ecn-preview-left', `${lane.left}%`);
+    preview.style.setProperty('--ecn-preview-width', `${lane.width}%`);
+    preview.style.setProperty('--ecn-preview-shift', `${lane.shift}px`);
+    preview.style.setProperty('--ecn-preview-gap', `${lane.gap}px`);
+  }
+
+  private clearHover() {
+    this.tooltip.clear();
+    this.drawPreview();
   }
 
   private endPointer(event: PointerEvent) {
     const pointer = this.pointer;
     if (!pointer || pointer.id !== event.pointerId) return;
-    this.cancelPointer();
-    if (!pointer.active) return;
+    if (pointer.cancelled) {
+      this.ignoreUntil = performance.now() + 330;
+      this.cancelPointer({ keepHover: pointer.cancelled === 'hover' && this.overMoveGrid(event) });
+      if (this.needsRefresh) this.refresh();
+      return;
+    }
+    if (pointer.modifier && (pointer.active || pointer.held)) {
+      event.preventDefault();
+      event.stopPropagation();
+    }
+    if (pointer.type === 'marquee') {
+      this.selected = pointer.active ? this.drawMarquee(pointer, event) : new Set();
+      this.cancelPointer();
+      return;
+    }
+    this.cancelPointer({ keepResizePreview: true });
+    if (pointer.type === 'create') {
+      const selection = creationRange(pointer);
+      if (!selection) return;
+      this.ignoreUntil = performance.now() + 330;
+      this.newTask(selection);
+      return;
+    }
+    if (pointer.type === 'move' && pointer.block && !pointer.active) {
+      if (this.holdsMoveModifier(pointer, event)) this.toggleSelection(pointer.block);
+      else this.ignoreUntil = performance.now() + 330;
+      return;
+    }
+    if (pointer.type === 'alt-move') {
+      if (!event.altKey) this.ignoreUntil = performance.now() + 330;
+      if (!this.overMoveGrid(event)) {
+        this.ignoreUntil = performance.now() + 330;
+        return;
+      }
+      if (pointer.active) this.updateDragPlacement(pointer, this.minuteAt(event.clientY));
+    }
+    this.commitPointerEdit(pointer);
+  }
+
+  private commitPointerEdit(pointer: Pointer) {
+    if (!pointer.active || !pointer.block) return;
     this.ignoreUntil = performance.now() + 330;
+    if (pointer.group) {
+      if (pointer.delta) this.moveGroup(pointer.group, pointer.delta);
+      return;
+    }
     const range = pointer.range;
-    if (!range) return;
-    if (!pointer.block) { this.newTask(range); return; }
     const { block, original } = pointer;
-    if (!original || (original.start === range.start && original.end === range.end)) return;
+    if (!range || !original || (original.start === range.start && original.end === range.end)) return;
+    const edge = pointer.type === 'start' || pointer.type === 'end' ? pointer.type : undefined;
+    let saving: Promise<boolean>;
+    if (edge && onDay(block, this.day)?.point === undefined) {
+      saving = this.perform(block, () => this.host.store.resize(block, edge, this.stamp(range[edge])));
+    } else {
+      const draft = pointer.placement ? this.draftAt(block.task, pointer.placement)
+        : this.adjustedDraft(block, original, range.start - original.start, range.end - original.end);
+      saving = this.perform(block, () => this.host.store.update(block, draft));
+    }
+    if (edge) void saving.then((saved) => {
+      if (!saved && pointer.element.isConnected) this.positionCard(pointer.element, original);
+    });
+  }
+
+  private adjustedDraft(block: Block, original: Range, startDelta: number, endDelta: number): Draft {
     const draft = this.draft(block.task, original);
     const update = (stamp: Stamp, delta: number): Stamp => {
+      if (delta === 0) return stamp;
       let minute = (stamp.minute ?? 0) + delta;
       let date = stamp.date;
       while (minute < 0) { date = plusDays(date, -1); minute += DAY_MINUTES; }
-      while (minute > DAY_MINUTES) { date = plusDays(date, 1); minute -= DAY_MINUTES; }
+      while (minute >= DAY_MINUTES) { date = plusDays(date, 1); minute -= DAY_MINUTES; }
       return { date, minute };
     };
-    draft.start = update(draft.start, range.start - original.start);
-    draft.end = update(draft.end, range.end - original.end);
-    void this.perform(block, () => this.host.store.update(block, draft));
+    draft.start = update(draft.start, startDelta);
+    draft.end = update(draft.end, endDelta);
+    return draft;
   }
 
-  private cancelPointer() {
+  private moveGroup(group: NonNullable<Pointer['group']>, delta: number) {
+    const updates = group.map(({ block, original }) => ({ entry: block, draft: this.adjustedDraft(block, original, delta, delta) }));
+    void this.perform(group.map(({ block }) => block), async () => {
+      const moved = await this.host.store.moveTogether(updates);
+      const selection = new Set<string>();
+      for (const key of this.selected) {
+        selection.add(moved.get(key) ?? key);
+      }
+      this.selected = selection;
+    });
+  }
+
+  private cancelIfActive(event: PointerEvent) {
+    if (this.pointer?.id === event.pointerId) this.cancelPointer();
+  }
+
+  private cancelOnEscape(event: KeyboardEvent) {
+    if (event.key !== 'Escape' || event.defaultPrevented) return;
+    this.journalNavigationRequest++;
+    if (!this.pointer && !this.moveByClick && !this.allDayDrag) return;
+    event.preventDefault();
+    event.stopPropagation();
+    this.cancelPointer({ waitForRelease: 'wait' });
+    this.endAllDayDrag();
+    if (this.moveByClick) {
+      this.clearClickMove();
+      if (this.needsRefresh) this.refresh();
+    }
+  }
+
+  private cancelPointer({ waitForRelease, keepHover = false, keepResizePreview = false }: {
+    waitForRelease?: Pointer['cancelled']; keepHover?: boolean; keepResizePreview?: boolean;
+  } = {}) {
     const pointer = this.pointer;
     if (!pointer) return;
-    this.pointer = undefined;
+    if (waitForRelease) pointer.cancelled = waitForRelease;
+    else {
+      this.pointer = undefined;
+      pointer.listeners?.abort();
+      if (pointer.element.hasPointerCapture(pointer.id)) pointer.element.releasePointerCapture(pointer.id);
+    }
     if (pointer.hold !== undefined) this.root.win.clearTimeout(pointer.hold);
-    if (pointer.element.hasPointerCapture(pointer.id)) pointer.element.releasePointerCapture(pointer.id);
-    pointer.element.removeClass('is-armed');
-    this.plane.removeClass('is-dragging');
-    this.drawPreview();
-    if (this.needsRefresh) this.refresh();
+    pointer.element.removeClass('is-move-source');
+    this.plane.removeClass('is-moving');
+    this.plane.removeClass('is-resizing');
+    pointer.resizeTip?.remove();
+    pointer.resizeTip = undefined;
+    if (!keepResizePreview && pointer.original && pointer.range && (pointer.type === 'start' || pointer.type === 'end')) {
+      this.positionCard(pointer.element, pointer.original);
+    }
+    if (!keepHover) this.drawPreview();
+    for (const item of pointer.group ?? []) {
+      item.element.removeClass('is-move-source');
+      item.preview?.remove();
+    }
+    if (pointer.type === 'marquee') {
+      this.marquee?.remove();
+      this.marquee = undefined;
+      this.showSelection(this.selected);
+    }
+    if (!waitForRelease && this.needsRefresh) this.root.win.requestAnimationFrame(() => { if (this.needsRefresh) this.refresh(); });
   }
 }
