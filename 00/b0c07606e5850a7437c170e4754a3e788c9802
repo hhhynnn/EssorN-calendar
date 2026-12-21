@@ -1,0 +1,44 @@
+src/sidebar.ts
+  s_1bebf224dcee68::t_a44ad556d99573 1-8,10-40,47-48,51-52,54-55
+  s_1bebf224dcee68::t_cf6139c70bfd1c 9,41-46,49-50,53
+README.md
+  s_1bebf224dcee68::t_25e02911c219a9 7,9
+src/main.ts
+  s_1bebf224dcee68::t_529cf2e7db45eb 7-9,14,40-57,61,76-78,122-132,135-138,141,144-151,156-161,166-167
+  s_1bebf224dcee68::t_ee9f0413477c96 142-143
+  s_1bebf224dcee68::t_afc512d723a646 168-169
+package.json
+  s_1bebf224dcee68::t_c108552526f119 3
+styles.css
+  s_1bebf224dcee68::t_cf6139c70bfd1c 58,565,1175
+  s_1bebf224dcee68::t_529cf2e7db45eb 63,67-68,515
+tests/timeline-pointer.test.ts
+  s_1bebf224dcee68::t_cf6139c70bfd1c 14,25,59,515-518,605,612,650,674,682,700,703,713,718,721,732,737,763,790,826,865-866,872,885,962,996,1001,1050,1249,1261
+  s_1bebf224dcee68::t_25e02911c219a9 519-601
+versions.json
+  s_1bebf224dcee68::t_c108552526f119 5-6
+src/timeline.ts
+  s_1bebf224dcee68::t_a44ad556d99573 24,34-35,67,72,122-125,128,135,164-168,178-186,201,233,247,259-270,277,352,375,433,468,472,602,781-782,784-788
+  s_1bebf224dcee68::t_cf6139c70bfd1c 778-779,783,791-792
+  s_1bebf224dcee68::t_ee9f0413477c96 169-174
+manifest.json
+  s_1bebf224dcee68::t_c108552526f119 4
+package-lock.json
+  s_1bebf224dcee68::t_00959893d46339 3,9
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.9",
+  "base_commit_sha": "00b0c07606e5850a7437c170e4754a3e788c9802",
+  "prompts": {},
+  "sessions": {
+    "s_1bebf224dcee68": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a29749-c6d4-7b82-800a-f1fcc962212c",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "hhhynnn <74031205+hhhynnn@users.noreply.github.com>"
+    }
+  }
+}
