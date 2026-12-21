@@ -4,9 +4,9 @@ EssorN Calendar puts a daily task timeline and a month calendar in Obsidian’s 
 
 ## Get started
 
-1. Open **EssorN Calendar** from the ribbon, or run **EssorN Calendar: Open timeline**.
+1. Click **EssorN Calendar** in the left ribbon to open **Month** and **Timeline** as separate tabs in the right sidebar. Click the calendar or clock icon at the top to switch. If you close either tab, click the ribbon icon again to restore any missing tabs. You can also run **EssorN Calendar: Open month calendar** or **EssorN Calendar: Open timeline** individually.
 2. Hover over open time and click its 15-minute preview. Drag to select a longer range, or run **EssorN Calendar: Add a timeline task**.
-3. Use the arrow buttons to browse dates and the gear to set visible hours. Saving a custom range updates the **Usual** preset. Choosing **All day** keeps the previous **Usual** preset available.
+3. Use the arrow buttons to browse dates and the gear beside the progress count to set visible hours. Saving a custom range updates the **Usual** preset. Choosing **All day** keeps the previous **Usual** preset available.
 4. In **Month**, click a date to open its daily note, or click a week number to open its weekly note. If the note is missing, choose **Create** to create and open it. Opening a daily note also selects that date in **Timeline**.
 
 In **Month**, Command-click on macOS or Ctrl-click elsewhere opens the note in a split pane. Hold the same key while hovering for Obsidian’s Page preview. Right-click a date or week with an existing note for its file menu. Solid dots follow the Calendar plugin’s words-per-dot setting when available. A hollow dot mirrors the `- [ ]` and `* [ ]` markers in the journal. Use **EssorN Calendar: Open this week’s note** from the command palette to open the current weekly note, or **EssorN Calendar: Reveal the active note in the month calendar** to locate the open journal.

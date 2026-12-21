@@ -11,7 +11,7 @@ import type { Range, Stamp } from '../src/time.ts';
 
 const directory = fileURLToPath(new URL('../', import.meta.url));
 const [bundle] = (await build({
-  stdin: { contents: "export { TimelineView } from './src/timeline.ts'; export { legacyTaskMarker, TaskStore } from './src/store.ts'; export { CreateJournalDialog, TaskDialog } from './src/dialogs.ts'; export { renderMonth } from './src/month.ts'; export { parseDateInput } from './src/task-date-picker.ts'; export { CardTooltip } from './src/task-tooltip.ts'; export { MarkdownView } from 'obsidian';", resolveDir: directory },
+  stdin: { contents: "export { CalendarView } from './src/timeline.ts'; export { CalendarSidebar, viewTypes } from './src/sidebar.ts'; export { legacyTaskMarker, TaskStore } from './src/store.ts'; export { CreateJournalDialog, TaskDialog } from './src/dialogs.ts'; export { renderMonth } from './src/month.ts'; export { parseDateInput } from './src/task-date-picker.ts'; export { CardTooltip } from './src/task-tooltip.ts'; export { MarkdownView } from 'obsidian';", resolveDir: directory },
   bundle: true,
   format: 'esm',
   platform: 'node',
@@ -22,7 +22,7 @@ const [bundle] = (await build({
     setup(builder) {
       builder.onResolve({ filter: /^obsidian$/ }, () => ({ path: 'obsidian', namespace: 'test' }));
       builder.onLoad({ filter: /.*/, namespace: 'test' }, () => ({ resolveDir: directory, contents: String.raw`
-        export class ItemView {}
+        export class ItemView { async setState() {} }
         export class Menu {
           addItem() {}
           showAtPosition(position) { this.position = position; }
@@ -56,7 +56,7 @@ const [bundle] = (await build({
     },
   }],
 })).outputFiles;
-const { TimelineView, legacyTaskMarker, TaskStore, CreateJournalDialog, TaskDialog, renderMonth, parseDateInput, CardTooltip, MarkdownView } = await import(`data:text/javascript;base64,${Buffer.from(bundle.contents).toString('base64')}`);
+const { CalendarView, CalendarSidebar, viewTypes, legacyTaskMarker, TaskStore, CreateJournalDialog, TaskDialog, renderMonth, parseDateInput, CardTooltip, MarkdownView } = await import(`data:text/javascript;base64,${Buffer.from(bundle.contents).toString('base64')}`);
 
 test('reads a saved legacy task marker, including an explicitly empty marker', async () => {
   const files = new Map<string, string>();
@@ -512,17 +512,104 @@ test('creating a task note links the source once and cleans up a newly created n
   assert.equal(source.text, expected);
 });
 
+function monthView(host: object = {}) {
+  return new CalendarView({}, { syncDay() {}, ...host }, 'month');
+}
+
+test('native calendar tabs keep their identity when restoring a combined calendar state', async () => {
+  const month = monthView();
+  const timeline = new CalendarView({}, {}, 'timeline');
+  const dates = { day: '2026-12-17', month: '2027-01-01' };
+  await timeline.setState({ ...dates, tab: 'month' }, {});
+  await month.setState({ ...dates, tab: 'timeline' }, {});
+  assert.deepEqual([month.getViewType(), month.getIcon(), month.getDisplayText()], [viewTypes.month, 'calendar-days', 'Month']);
+  assert.deepEqual([timeline.getViewType(), timeline.getIcon(), timeline.getDisplayText()], [viewTypes.timeline, 'clock', 'Timeline']);
+  assert.equal(timeline.legacyTab, 'month');
+  assert.deepEqual(timeline.getState(), dates);
+  assert.deepEqual(month.getState(), dates);
+  await timeline.setState(timeline.getState(), {});
+  assert.equal(timeline.legacyTab, undefined);
+});
+
+test('the single ribbon action restores only missing right sidebar tabs even with overlapping clicks', async () => {
+  const rightSplit = {};
+  type State = { type: string; state?: { day?: string; month?: string } };
+  class Leaf {
+    root = rightSplit;
+    state: State = { type: 'empty' };
+    view = { containerEl: { isShown: () => active === this } };
+    getRoot() { return this.root; }
+    getViewState() { return this.state; }
+    async setViewState(state: State) { await Promise.resolve(); this.state = state; }
+    detach() { leaves.splice(leaves.indexOf(this), 1); }
+  }
+  let active: Leaf | undefined;
+  const leaves: Leaf[] = [];
+  const sidebar = new CalendarSidebar({
+    rightSplit,
+    getLeavesOfType: (type: string) => leaves.filter(leaf => leaf.state.type === type),
+    getRightLeaf(split: boolean) {
+      assert.equal(split, false);
+      const leaf = new Leaf();
+      leaves.push(leaf);
+      return leaf;
+    },
+    async revealLeaf(leaf: Leaf) { active = leaf; },
+  });
+  const repeat = () => Promise.all([sidebar.openBoth(), sidebar.openBoth(), sidebar.openBoth()]);
+  await repeat();
+  const [month, timeline] = leaves;
+  assert.deepEqual(leaves.map(leaf => leaf.state.type), [viewTypes.month, viewTypes.timeline]);
+  assert.equal(active, month);
+  active = timeline;
+  await repeat();
+  assert.equal(active, timeline);
+  assert.deepEqual(leaves, [month, timeline]);
+
+  const dates = { day: '2026-12-25', month: '2026-12-01' };
+  timeline.state.state = dates;
+  month.detach();
+  await repeat();
+  const restored = sidebar.right('month');
+  assert.equal(active, restored);
+  assert.deepEqual(restored.getViewState().state, dates);
+  assert.deepEqual(leaves, [timeline, restored]);
+
+  timeline.root = {}; // A view dragged to the editor does not fill the right sidebar slot.
+  await repeat();
+  assert.equal(leaves.length, 3);
+  assert.equal(sidebar.right('month'), restored);
+  assert.equal(sidebar.right('timeline'), leaves[2]);
+  assert.equal(active, leaves[2]);
+  assert.deepEqual(leaves[2].state, { type: viewTypes.timeline, state: dates });
+});
+
+test('opening a daily note syncs the timeline and browsing across a month updates the calendar', async () => {
+  const app = { workspace: { requestSaveLayout() {} } };
+  const timeline = new CalendarView({}, { syncDay: (day: string) => month.selectDay(day) }, 'timeline');
+  const month = monthView({ store: { async openJournal() { return true; } }, syncDay: (day: string) => timeline.selectDay(day) });
+  for (const view of [month, timeline]) {
+    Object.assign(view, { app, loaded: true, root: { doc: {} }, day: '2026-12-20', month: '2026-12-01', render() {} });
+  }
+  await month.openJournal('2026-12-31', 'day', false);
+  assert.equal(timeline.getState().day, '2026-12-31');
+  timeline.switchDay('2027-01-01');
+  assert.deepEqual(month.getState(), { day: '2027-01-01', month: '2027-01-01' });
+  await month.openJournal('2027-01-11', 'week', false);
+  assert.equal(timeline.getState().day, '2027-01-01');
+});
+
 test('the current weekly note command follows the configured week without navigating the sidebar', async (context) => {
   context.mock.timers.enable({ apis: ['Date'], now: new Date(2027, 0, 2, 12) });
   const openings: Array<{ day: string; period: string; split: boolean }> = [];
-  const view = new TimelineView({}, { store: {
+  const view = monthView({ store: {
     monthOptions: async () => ({ rule: { firstDay: 0, januaryDay: 1 }, showWeeks: false }),
     async openJournal(day: string, period: string, _confirm: unknown, split: boolean) {
       openings.push({ day, period, split });
       return true;
     },
   } });
-  Object.assign(view, { loaded: true, root: { doc: {} }, day: '2026-10-08', month: '2026-11-01', tab: 'month' });
+  Object.assign(view, { loaded: true, root: { doc: {} }, day: '2026-10-08', month: '2026-11-01' });
   const before = view.getState();
   await view.openCurrentWeek();
   assert.deepEqual(openings, [{ day: '2026-12-27', period: 'week', split: false }]);
@@ -560,7 +647,7 @@ test('journal settings changes stop an existing-note lookup before it can open t
 test('changing journal settings drops pending weekly commands and refreshes selection', async () => {
   const requests: string[] = [];
   let readWeek!: (value: { rule: { firstDay: number; januaryDay: number }; showWeeks: boolean }) => void;
-  const view = new TimelineView({}, { store: {
+  const view = monthView({ store: {
     monthOptions: () => new Promise((resolve) => { readWeek = resolve; }),
     async openJournal() { requests.push('opened'); return true; },
     async journalDate() { return undefined; },
@@ -584,7 +671,7 @@ test('changing journal settings drops pending weekly commands and refreshes sele
 test('renaming the active journal or its folder updates the highlight without changing the sidebar dates', async () => {
   const file = { path: 'Journal/2026-12-17.md' };
   const reads: string[] = [];
-  const view = new TimelineView({}, { store: {
+  const view = monthView({ store: {
     async journalDate(active: typeof file) {
       reads.push(active.path);
       const match = /^Journal\/(2026-12-\d\d)\.md$/.exec(active.path);
@@ -592,7 +679,7 @@ test('renaming the active journal or its folder updates the highlight without ch
     },
   } });
   Object.assign(view, {
-    loaded: true, day: '2026-12-10', month: '2026-12-01', tab: 'month',
+    loaded: true, day: '2026-12-10', month: '2026-12-01',
     activeJournal: { day: '2026-12-16', period: 'day' },
     app: { workspace: { getActiveFile: () => file } },
   });
@@ -610,10 +697,10 @@ test('renaming the active journal or its folder updates the highlight without ch
 });
 
 test('month navigation and switching to the timeline close an open journal preview', () => {
-  const view = new TimelineView({}, {});
+  const view = monthView();
   let closed = 0;
   Object.assign(view, {
-    loaded: true, tab: 'month', month: '2026-12-01',
+    loaded: true, month: '2026-12-01',
     app: { workspace: { requestSaveLayout() {} } },
     hoverPopover: { hide() { closed++; } },
     render() {},
@@ -623,15 +710,15 @@ test('month navigation and switching to the timeline close an open journal previ
   view.showMonth('2027-01-01');
   assert.equal(closed, 1);
   view.hoverPopover = { unload() { closed++; } };
-  view.showTimeline();
+  view.onHidden();
   assert.equal(closed, 2);
 });
 
 test('a layout refresh closes the month preview before replacing calendar cells', () => {
-  const view = new TimelineView({}, {});
+  const view = monthView();
   const actions: string[] = [];
   Object.assign(view, {
-    loaded: true, tab: 'month', monthGrid: {},
+    loaded: true, monthGrid: {},
     hoverPopover: { hide() { actions.push('hide'); } },
     render() { actions.push('render'); },
   });
@@ -642,12 +729,12 @@ test('a layout refresh closes the month preview before replacing calendar cells'
 test('note refreshes keep month cells and previews and only apply the latest visible result', async () => {
   const reads: Array<(value: string) => void> = [];
   const actions: string[] = [];
-  const view = new TimelineView({}, { store: {
+  const view = monthView({ store: {
     monthMarks: () => new Promise((resolve) => reads.push(resolve)),
   } });
   const grid = { updateMarks: (value: string) => actions.push(value) };
   Object.assign(view, {
-    loaded: true, tab: 'month',
+    loaded: true,
     hoverPopover: { hide() { actions.push('hide'); } },
     render() { actions.push('render'); },
   });
@@ -673,7 +760,7 @@ test('a delayed reveal does not undo newer month navigation or a different activ
   const weekly = { path: 'Journal/2027-W01.md' };
   let active = daily;
   const reads: Array<(selection: { day: string; period: 'day' | 'week' }) => void> = [];
-  const view = new TimelineView({}, { store: {
+  const view = monthView({ store: {
     journalDate: () => new Promise((resolve) => reads.push(resolve)),
   } });
   Object.assign(view, {
@@ -681,7 +768,6 @@ test('a delayed reveal does not undo newer month navigation or a different activ
     root: { doc: {} },
     day: '2026-12-15',
     month: '2026-12-01',
-    tab: 'month',
     render() {},
     app: { workspace: { getActiveFile: () => active, requestSaveLayout() {} } },
   });
@@ -701,7 +787,7 @@ test('a delayed reveal does not undo newer month navigation or a different activ
   const revealWeek = view.revealActiveJournal();
   reads.shift()!({ day: '2027-01-04', period: 'week' });
   await revealWeek;
-  assert.deepEqual(view.getState(), { day: '2026-12-15', month: '2027-01-01', tab: 'month' });
+  assert.deepEqual(view.getState(), { day: '2026-12-15', month: '2027-01-01' });
   assert.deepEqual(view.activeJournal, { day: '2027-01-04', period: 'week' });
 });
 
@@ -737,7 +823,7 @@ test('changing months cancels a journal creation prompt still resolving the note
   let resolvePath!: () => void;
   const findingPath = new Promise<void>((resolve) => { resolvePath = resolve; });
   let accepted: boolean | undefined;
-  const view = new TimelineView({}, { store: {
+  const view = monthView({ store: {
     async openJournal(_day: string, _period: string, confirm: (name: string) => Promise<boolean>) {
       await findingPath;
       accepted = await confirm('2026-12-16');
@@ -776,14 +862,14 @@ test('changing months cancels a pending open of an existing journal', async () =
       getLeaf: () => ({ async openFile(note: typeof file) { opened.push(note.path); } }),
     },
   };
-  const view = new TimelineView({}, { store: new TaskStore(app, () => {}) });
-  Object.assign(view, { app, loaded: true, root: { doc: {} }, day: '2026-12-17', tab: 'month', render() {} });
+  const view = monthView({ store: new TaskStore(app, () => {}) });
+  Object.assign(view, { app, loaded: true, root: { doc: {} }, day: '2026-12-17', render() {} });
   const delayed = view.openJournal('2026-12-18', 'day', false);
   view.showMonth('2027-01-01');
   releaseSettings();
   await delayed;
   assert.deepEqual(opened, []);
-  assert.deepEqual(view.getState(), { day: '2026-12-17', month: '2027-01-01', tab: 'month' });
+  assert.deepEqual(view.getState(), { day: '2026-12-17', month: '2027-01-01' });
   assert.equal(view.activeJournal, undefined);
 
   await view.openJournal('2026-12-18', 'day', false);
@@ -796,12 +882,11 @@ test('a month file menu belongs to the latest click on a visible cell', async ()
   const anchor = { ownerDocument: doc };
   const pending = new Map<string, (file: { path: string }) => void>();
   const menus: unknown[][] = [];
-  const view = new TimelineView({}, { store: {
+  const view = monthView({ store: {
     findJournal: (date: string) => new Promise((resolve) => pending.set(date, resolve)),
   } });
   Object.assign(view, {
     loaded: true,
-    tab: 'month',
     monthGrid: { panel: { contains: () => true } },
     app: { workspace: { trigger: (...args: unknown[]) => menus.push(args) } },
   });
@@ -874,7 +959,7 @@ class MonthElement extends EventTarget {
 }
 
 test('all-day tasks expand in place, survive note refreshes, and collapse for another date', () => {
-  const view = new TimelineView({}, { settings: {} });
+  const view = new CalendarView({}, { settings: { range: { start: 510, end: 1320 } } }, 'timeline');
   const entries = ['- [ ] Report', '- [x] Review'].map((line, i) => ({
     path: 'Journal.md', task: parseTask(line + ' 📅 2026-12-17', i)!,
   }));
@@ -908,11 +993,12 @@ test('all-day tasks expand in place, survive note refreshes, and collapse for an
 });
 
 test('the timeline omits the all-day toggle without entries and the progress ring without tasks', () => {
-  const view = new TimelineView({}, { settings: {} });
+  const view = new CalendarView({}, { settings: { range: { start: 510, end: 1320 } } }, 'timeline');
   for (const count of [0, 3]) {
     const root = new MonthElement();
     view.root = root;
     view.drawTimelineHeader(new Date(), count, 0, [], 0);
+    assert.equal(root.findClass('ecn-stats')?.findClass('ecn-actions')?.children[0].dataset.ecnFocus, 'range');
     assert.equal(root.cells.has('all-day'), false);
     assert.equal(root.findClass('ecn-all-day'), undefined);
     assert.equal(!!root.findClass('ecn-progress-ring'), count > 0);
@@ -961,7 +1047,7 @@ test('a delayed month preview belongs to the pointer visit that requested it', a
   const cells = frame.cells;
   const lookups: Array<(value?: { path: string }) => void> = [];
   const previews: Array<{ linktext: string; targetEl: MonthElement }> = [];
-  const view = new TimelineView({}, { store: { findJournal: () => new Promise((resolve) => lookups.push(resolve)) } });
+  const view = monthView({ store: { findJournal: () => new Promise((resolve) => lookups.push(resolve)) } });
   Object.assign(view, { loaded: true, app: { workspace: { trigger(event: string, payload: (typeof previews)[number]) {
     assert.equal(event, 'hover-link');
     previews.push(payload);
@@ -1160,7 +1246,7 @@ function fixture() {
     contains: (node: typeof card | typeof grid) => node === card || node === grid,
     doc,
   };
-  const timeline = new TimelineView({}, {
+  const timeline = new CalendarView({}, {
     settings: { range: { start: 510, end: 1320 } },
     store: {
       async update(_entry: typeof entry, draft: Draft) { writes.push(draft); },
@@ -1172,7 +1258,7 @@ function fixture() {
         return new Map<string, string>();
       },
     },
-  });
+  }, 'timeline');
   const body = { createDiv() {
     const tip = { textContent: '', style: {}, removed: false, remove() { this.removed = true; } };
     resizeTips.push(tip);

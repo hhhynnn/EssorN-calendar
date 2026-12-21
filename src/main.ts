@@ -4,13 +4,14 @@ import { chinese, t } from './labels.ts';
 import { defaultLabels, defaults, formatLabels, normalizeLabels, normalizeMonthSettings, normalizeTaskPrefix, normalizeWeeklyNotes, parseLabelText, saneRange, usualRange, weekdays } from './settings.ts';
 import type { MonthSettings, Settings, TimelineLabel, WeekStart, WeeklyNoteSettings } from './settings.ts';
 import { legacyTaskMarker, TaskStore } from './store.ts';
-import { TimelineView, VIEW } from './timeline.ts';
-import type { Range } from './time.ts';
+import { CalendarView } from './timeline.ts';
+import { calendarKinds, CalendarSidebar, viewTypes, type CalendarKind } from './sidebar.ts';
+import type { DateKey, Range } from './time.ts';
 
 export default class EssorNCalendar extends Plugin {
   preferences: Settings = { ...defaults };
   store!: TaskStore;
-  private opening?: Promise<TimelineView | undefined>;
+  private sidebar!: CalendarSidebar;
   private settingsWrite = Promise.resolve();
 
   async onload() {
@@ -36,24 +37,28 @@ export default class EssorNCalendar extends Plugin {
     this.store = new TaskStore(this.app, () => this.refresh('notes'), () => this.preferences);
     const workspaceEvents: Events = this.app.workspace;
     this.registerEvent(workspaceEvents.on('periodic-notes:settings-updated', () => this.refresh('journal-settings')));
-    this.registerView(VIEW, (leaf) => new TimelineView(leaf, {
-      store: this.store,
-      settings: this.preferences,
-      setHours: (range, usual) => this.setHours(range, usual),
-      setLabels: (labels) => this.setLabels(labels),
-    }));
-    this.registerHoverLinkSource(VIEW, { display: 'EssorN Calendar', defaultMod: true });
-    this.addRibbonIcon('calendar-clock', t('Open EssorN Calendar', '打开 EssorN Calendar'), () => this.doOpen());
-    this.addCommand({ id: 'open-timeline', name: t('Open timeline', '打开时间线'), callback: () => this.doOpen('timeline') });
-    this.addCommand({ id: 'add-task', name: t('Add a timeline task', '添加时间线任务'), callback: () => this.doOpen('add') });
-    this.addCommand({ id: 'open-current-week', name: t('Open this week’s note', '打开本周周记'), callback: () => this.doOpen('week') });
+    this.sidebar = new CalendarSidebar(this.app.workspace);
+    for (const kind of calendarKinds) {
+      this.registerView(viewTypes[kind], (leaf) => new CalendarView(leaf, {
+        store: this.store,
+        settings: this.preferences,
+        setHours: (range, usual) => this.setHours(range, usual),
+        setLabels: (labels) => this.setLabels(labels),
+        syncDay: day => { void this.syncDay(kind, day).catch(showError); },
+      }, kind));
+    }
+    this.registerHoverLinkSource(viewTypes.month, { display: 'EssorN Calendar', defaultMod: true });
+    this.addRibbonIcon('calendar-clock', t('Open EssorN Calendar', '打开 EssorN Calendar'), () => this.sidebar.openBoth().catch(showError));
+    this.addCommand({ id: 'open-month', name: t('Open month calendar', '打开月历'), callback: () => this.reveal('month').catch(showError) });
+    this.addCommand({ id: 'open-timeline', name: t('Open timeline', '打开时间线'), callback: () => this.reveal('timeline').catch(showError) });
+    this.addCommand({ id: 'add-task', name: t('Add a timeline task', '添加时间线任务'),
+      callback: () => this.reveal('timeline').then(view => view?.addTask()).catch(showError) });
+    this.addCommand({ id: 'open-current-week', name: t('Open this week’s note', '打开本周周记'),
+      callback: () => this.openCurrentWeek().catch(showError) });
     this.addCommand({ id: 'reveal-journal', name: t('Reveal the active note in the month calendar', '在月历定位当前笔记'),
       callback: () => {
         const file = this.app.workspace.getActiveFile();
-        if (!file) return;
-        void this.reveal().then((view) => view?.revealActiveJournal(file)).catch((error: unknown) => {
-          new Notice(error instanceof Error ? error.message : String(error));
-        });
+        if (file) void this.reveal('month').then(view => view?.revealActiveJournal(file)).catch(showError);
       },
     });
     this.addSettingTab(new CalendarSettings(this.app, this));
@@ -68,6 +73,9 @@ export default class EssorNCalendar extends Plugin {
         else void this.store.load();
       }));
       void this.store.load();
+      // A hot reload may still be restoring the old leaf when the layout is already ready.
+      const frame = window.requestAnimationFrame(() => { void this.splitLegacyView().catch(showError); });
+      this.register(() => window.cancelAnimationFrame(frame));
     });
   }
 
@@ -111,45 +119,52 @@ export default class EssorNCalendar extends Plugin {
     return write;
   }
 
-  private doOpen(action: 'reveal' | 'timeline' | 'add' | 'week' = 'reveal') {
-    const current = action === 'week' ? this.app.workspace.getLeavesOfType(VIEW)[0]?.view : undefined;
-    const view = current instanceof TimelineView ? Promise.resolve(current) : this.reveal();
-    void view.then((calendar) => {
-      if (action === 'week') return calendar?.openCurrentWeek();
-      if (action !== 'reveal') calendar?.showTimeline();
-      if (action === 'add') calendar?.addTask();
-    }).catch((error: unknown) => {
-      new Notice(error instanceof Error ? error.message : String(error));
-    });
+  private async splitLegacyView() {
+    const timeline = this.sidebar.right('timeline');
+    if (!timeline || this.sidebar.right('month')) return;
+    const tab = timeline.view instanceof CalendarView ? timeline.view.legacyTab : timeline.getViewState().state?.tab;
+    if (tab !== 'month' && tab !== 'timeline') return;
+    const showMonth = tab === 'month' && timeline.view.containerEl.isShown();
+    const month = await this.sidebar.ensure('month');
+    // Drop the old combined view's saved tab even when its contents were deferred.
+    await timeline.loadIfDeferred();
+    if (showMonth) await this.app.workspace.revealLeaf(month);
+    this.app.workspace.requestSaveLayout();
   }
 
-  private async reveal() {
-    this.opening ??= this.openTimeline();
-    try { return await this.opening; }
-    finally { this.opening = undefined; }
+  private async reveal(kind: CalendarKind) {
+    const leaf = await this.sidebar.ensure(kind);
+    await this.app.workspace.revealLeaf(leaf);
+    return leaf.view instanceof CalendarView ? leaf.view : undefined;
   }
 
-  private async openTimeline() {
-    const { workspace } = this.app;
-    let leaf = workspace.getLeavesOfType(VIEW)[0];
-    if (!leaf) {
-      const right = workspace.getRightLeaf(false);
-      if (!right) { new Notice(t('The right sidebar is unavailable.', '当前无法打开右侧栏。')); return; }
-      leaf = right;
-      await leaf.setViewState({ type: VIEW, active: true });
-    }
-    await workspace.revealLeaf(leaf);
-    return leaf.view instanceof TimelineView ? leaf.view : undefined;
+  private async openCurrentWeek() {
+    const current = calendarKinds.map(kind => this.sidebar.right(kind)?.view).find(view => view instanceof CalendarView);
+    const calendar = current ?? await this.reveal('month');
+    await calendar?.openCurrentWeek();
+  }
+
+  private async syncDay(from: CalendarKind, day: DateKey) {
+    const other = this.sidebar.right(from === 'month' ? 'timeline' : 'month');
+    if (!other) return;
+    if (other.isDeferred) await other.loadIfDeferred();
+    if (other.view instanceof CalendarView) other.view.selectDay(day);
   }
 
   private refresh(reason: 'layout' | 'notes' | 'journal-settings' = 'layout') {
     if (reason === 'journal-settings') this.store.cancelJournalOpen();
-    for (const leaf of this.app.workspace.getLeavesOfType(VIEW)) {
-      if (!(leaf.view instanceof TimelineView)) continue;
-      if (reason === 'journal-settings') leaf.view.refreshJournalSettings();
-      else leaf.view.refresh(reason);
+    for (const kind of calendarKinds) {
+      for (const leaf of this.app.workspace.getLeavesOfType(viewTypes[kind])) {
+        if (!(leaf.view instanceof CalendarView)) continue;
+        if (reason === 'journal-settings') leaf.view.refreshJournalSettings();
+        else leaf.view.refresh(reason);
+      }
     }
   }
+}
+
+function showError(error: unknown) {
+  new Notice(error instanceof Error ? error.message : String(error));
 }
 
 class CalendarSettings extends PluginSettingTab {

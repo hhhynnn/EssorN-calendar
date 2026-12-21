@@ -21,9 +21,8 @@ import type { Settings, TimelineLabel } from './settings.ts';
 import type { JournalDate, JournalPeriod, TaskStore } from './store.ts';
 import { DAY_MINUTES, ISO_WEEK, STEP, calendarDate, clamp, clock, compareStamp, dateKey, parseStamp, plusDays, shiftMonth, snap, weekStart } from './time.ts';
 import type { DateKey, Range, Stamp } from './time.ts';
+import { viewTypes, type CalendarKind } from './sidebar.ts';
 
-export const VIEW = 'essorn-calendar-timeline';
-type SidebarTab = 'timeline' | 'month';
 const allDayTransfer = 'application/x-essorn-calendar-task';
 const minimumGridHeight = 728;
 const minimumSlotHeight = 10.86;
@@ -32,7 +31,8 @@ const cardOpenWindow = 500;
 const cardEdgeSelector = '.ecn-card-edge';
 const titleSegments = typeof Intl.Segmenter === 'function' ? new Intl.Segmenter(undefined, { granularity: 'grapheme' }) : undefined;
 
-interface TimelineHost {
+interface CalendarHost {
+  syncDay: (day: DateKey) => void;
   store: TaskStore;
   settings: Settings;
   setHours: (range: Range, usual: Range) => Promise<void>;
@@ -64,12 +64,12 @@ interface Pointer {
   listeners?: AbortController;
 }
 
-export class TimelineView extends ItemView {
+export class CalendarView extends ItemView {
   hoverPopover: (HoverPopover & { hide?: () => void }) | null = null;
 
   private day = dateKey(new Date());
   private month = shiftMonth(this.day, 0);
-  private tab: SidebarTab = 'timeline';
+  legacyTab?: CalendarKind;
   private root!: HTMLElement;
   private scroller!: HTMLElement;
   private plane!: HTMLElement;
@@ -119,20 +119,20 @@ export class TimelineView extends ItemView {
   private busy = new Set<string>();
   private lastToday = dateKey(new Date());
 
-  constructor(leaf: WorkspaceLeaf, private host: TimelineHost) { super(leaf); }
-  getViewType() { return VIEW; }
-  getDisplayText() { return 'EssorN Calendar'; }
-  getIcon() { return 'calendar-clock'; }
+  constructor(leaf: WorkspaceLeaf, private host: CalendarHost, private readonly kind: CalendarKind) { super(leaf); }
+  getViewType() { return viewTypes[this.kind]; }
+  getDisplayText() { return this.kind === 'month' ? t('Month', '月历') : t('Timeline', '时间线'); }
+  getIcon() { return this.kind === 'month' ? 'calendar-days' : 'clock'; }
   private get labels() { return this.host.settings.labels ?? defaultLabels(chinese); }
 
-  getState() { return { day: this.day, month: this.month, tab: this.tab }; }
+  getState() { return { day: this.day, month: this.month }; }
   async setState(state: { day?: unknown; month?: unknown; tab?: unknown }, result: ViewStateResult) {
     this.journalNavigationRequest++;
     const validDate = (value: unknown): value is DateKey =>
       typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value) && dateKey(calendarDate(value)) === value;
     if (validDate(state.day)) this.day = state.day;
     this.month = shiftMonth(validDate(state.month) ? state.month : this.day, 0);
-    this.tab = state.tab === 'month' ? 'month' : 'timeline';
+    this.legacyTab = state.tab === 'month' || state.tab === 'timeline' ? state.tab : undefined;
     this.refresh();
     await super.setState(state, result);
   }
@@ -161,10 +161,27 @@ export class TimelineView extends ItemView {
     this.registerDomEvent(this.root.doc, 'visibilitychange', () => {
       if (!this.root.doc.hidden) this.scheduleClock();
     });
-    this.registerEvent(this.app.workspace.on('file-open', (file) => this.followFile(file)));
-    this.registerEvent(this.app.vault.on('rename', (file, previous) => this.followRenamedFile(file, previous)));
-    void this.followFile(this.app.workspace.getActiveFile());
+    if (this.kind === 'month') {
+      this.registerEvent(this.app.workspace.on('file-open', (file) => this.followFile(file)));
+      this.registerEvent(this.app.vault.on('rename', (file, previous) => this.followRenamedFile(file, previous)));
+      void this.followFile(this.app.workspace.getActiveFile());
+    }
+    // Revealing a sidebar tab can hide its sibling without changing the active editor.
+    const visibility = new ResizeObserver(() => {
+      if (this.loaded && !this.root.isShown()) this.onHidden();
+    });
+    visibility.observe(this.root);
+    this.register(() => visibility.disconnect());
     this.scheduleClock();
+  }
+
+  private onHidden() {
+    this.closeJournalPreview();
+    this.cancelPointer();
+    this.endAllDayDrag();
+    this.clearClickMove();
+    this.clearHover();
+    this.rangePopover?.close(false);
   }
 
   private scheduleClock() {
@@ -181,7 +198,7 @@ export class TimelineView extends ItemView {
       if (this.day === this.lastToday) this.day = today;
       this.lastToday = today;
       this.refresh();
-    } else if (this.tab === 'timeline') this.drawClock();
+    } else if (this.kind === 'timeline') this.drawClock();
   }
 
   async onClose() {
@@ -213,7 +230,7 @@ export class TimelineView extends ItemView {
   refresh(reason: 'layout' | 'notes' = 'layout') {
     if (!this.loaded) return;
     // Autosaves must leave the grid, scroll position and any open preview in place.
-    if (reason === 'notes' && this.tab === 'month') {
+    if (reason === 'notes' && this.kind === 'month') {
       this.monthTodos?.update();
       if (this.monthGrid) void this.refreshMonthMarks(this.monthGrid);
       return;
@@ -227,7 +244,7 @@ export class TimelineView extends ItemView {
     this.journalNavigationRequest++;
     this.journalPreviewEpoch++;
     this.journalDialog?.close();
-    void this.followFile(this.app.workspace.getActiveFile());
+    if (this.kind === 'month') void this.followFile(this.app.workspace.getActiveFile());
     this.refresh();
   }
 
@@ -238,31 +255,28 @@ export class TimelineView extends ItemView {
     this.newTask({ start: from, end: Math.min(hours.end, from + 30) });
   }
 
-  showTimeline() { this.switchTab('timeline'); }
-
   private switchDay(day: DateKey) {
+    this.selectDay(day);
+    this.host.syncDay(day);
+  }
+
+  selectDay(day: DateKey) {
+    const month = shiftMonth(day, 0);
+    if (this.kind === 'month') {
+      this.day = day;
+      if (month !== this.month) this.showMonth(month);
+      return;
+    }
+    if (day === this.day) return;
     this.journalNavigationRequest++;
     this.cancelClicks();
     this.cancelPointer();
     this.clearClickMove();
     this.selected.clear();
     this.day = day;
-    this.month = shiftMonth(day, 0);
-    this.tab = 'timeline';
+    this.month = month;
     this.app.workspace.requestSaveLayout();
     this.render(false);
-  }
-
-  private switchTab(tab: SidebarTab) {
-    if (tab === this.tab) return;
-    this.journalNavigationRequest++;
-    this.closeJournalPreview();
-    this.cancelClicks();
-    this.cancelPointer();
-    this.clearClickMove();
-    this.tab = tab;
-    this.app.workspace.requestSaveLayout();
-    this.render();
   }
 
   private showMonth(month: DateKey) {
@@ -302,7 +316,6 @@ export class TimelineView extends ItemView {
     const selection = await this.host.store.journalDate(file);
     if (!selection || !this.loaded || request !== this.journalNavigationRequest || file !== this.app.workspace.getActiveFile()) return;
     this.highlightJournal(selection);
-    this.switchTab('month');
     this.showMonth(shiftMonth(selection.day, 0));
   }
 
@@ -335,8 +348,8 @@ export class TimelineView extends ItemView {
         if (!opened || !current()) return;
         this.highlightJournal({ day, period });
         if (period !== 'day') return;
-        if (day !== this.day) this.selected.clear();
         this.day = day;
+        this.host.syncDay(day);
         this.app.workspace.requestSaveLayout();
       } finally {
         if (dialog && this.journalDialog === dialog) {
@@ -359,7 +372,7 @@ export class TimelineView extends ItemView {
     const epoch = this.journalPreviewEpoch;
     void this.host.store.findJournal(day, period).then((file) => {
       if (file && this.loaded && epoch === this.journalPreviewEpoch && hovering()) this.app.workspace.trigger('hover-link', {
-        event, source: VIEW, hoverParent: this, targetEl, linktext: file.path, sourcePath: '',
+        event, source: this.getViewType(), hoverParent: this, targetEl, linktext: file.path, sourcePath: '',
       });
     }).catch((error: unknown) => console.error('EssorN Calendar could not preview a journal.', error));
   }
@@ -417,7 +430,7 @@ export class TimelineView extends ItemView {
   }
 
   private render(preserveScroll = true, preserveHover = false) {
-    const anchor = preserveHover && this.tab === 'timeline' ? this.tooltip.target : undefined;
+    const anchor = preserveHover && this.kind === 'timeline' ? this.tooltip.target : undefined;
     const hovered = anchor?.dataset.ecnHoverTask;
     const hoverBounds = hovered ? anchor?.getBoundingClientRect() : undefined;
     const pointer = anchor && this.hoverPoint;
@@ -452,31 +465,11 @@ export class TimelineView extends ItemView {
     this.hoveredSlot = undefined;
     this.monthGrid = undefined;
 
-    const hours = this.host.settings.range;
-    const date = calendarDate(this.day);
-    const top = this.root.createDiv({ cls: 'ecn-bar' });
-    const tabs = top.createDiv({ cls: 'ecn-tabs', attr: { role: 'group', 'aria-label': t('Calendar views', '日历视图') } });
-    const tabButton = (tab: SidebarTab, icon: string, label: string) => {
-      const button = tabs.createEl('button', { type: 'button', cls: 'ecn-bar-title', attr: {
-        'aria-pressed': String(this.tab === tab), 'aria-label': label, 'title': label, 'data-ecn-focus': `tab-${tab}`,
-      } });
-      setIcon(button.createSpan({ cls: 'ecn-bar-icon' }), icon);
-      button.createSpan({ cls: 'ecn-bar-label', text: label });
-      button.addEventListener('click', () => this.switchTab(tab));
-    };
-    tabButton('month', 'calendar-days', t('Month', '月历'));
-    tabButton('timeline', 'clock', t('Timeline', '时间线'));
-    if (this.tab === 'month') {
+    if (this.kind === 'month') {
       void this.renderMonth(this.root.createDiv({ cls: 'ecn-month-frame' }), this.month, focused);
       return;
     }
-    const actions = top.createDiv({ cls: 'ecn-actions' });
-    const label = `${t('Timeline display range', '时间线显示范围')} · ${clock(hours.start)}–${clock(hours.end)}`;
-    const range = this.iconButton(actions, 'settings', label, (event) => this.toggleRangePopover(range, actions, event));
-    range.setAttribute('aria-haspopup', 'dialog');
-    range.setAttribute('aria-expanded', 'false');
-    range.dataset.ecnFocus = 'range';
-    this.renderTimeline(scroll, focused, hours, date, previousCards);
+    this.renderTimeline(scroll, focused, this.host.settings.range, calendarDate(this.day), previousCards);
     if (hovered && hoverBounds) this.restoreTooltip(hovered, hoverBounds, pointer);
   }
 
@@ -606,7 +599,7 @@ export class TimelineView extends ItemView {
     };
     fitGrid();
     this.timelineSize = new ResizeObserver((entries) => {
-      if (!this.loaded || this.tab !== 'timeline') return;
+      if (!this.loaded || this.kind !== 'timeline') return;
       if (entries.some(({ target }) => target === scroller || target === empty)) fitGrid();
       const cards = new Set<HTMLElement>();
       for (const { target } of entries) {
@@ -782,12 +775,21 @@ export class TimelineView extends ItemView {
     } else {
       progress.setText(t('No plans', '暂无安排'));
     }
-    if (allDay.length) this.drawAllDay(stats, allDay, scrollTop);
+    const tools = stats.createDiv({ cls: 'ecn-stats-tools' });
+    if (allDay.length) this.drawAllDay(tools, allDay, scrollTop);
     else this.expandedAllDay = undefined;
+
+    const hours = this.host.settings.range;
+    const actions = tools.createDiv({ cls: 'ecn-actions' });
+    const label = `${t('Timeline display range', '时间线显示范围')} · ${clock(hours.start)}–${clock(hours.end)}`;
+    const range = this.iconButton(actions, 'settings', label, (event) => this.toggleRangePopover(range, actions, event));
+    range.setAttribute('aria-haspopup', 'dialog');
+    range.setAttribute('aria-expanded', 'false');
+    range.dataset.ecnFocus = 'range';
   }
 
-  private drawAllDay(stats: HTMLElement, entries: DayNoteTask[], scrollTop: number) {
-    const toggle = stats.createEl('button', { cls: 'ecn-all-day-toggle', attr: {
+  private drawAllDay(tools: HTMLElement, entries: DayNoteTask[], scrollTop: number) {
+    const toggle = tools.createEl('button', { cls: 'ecn-all-day-toggle', attr: {
       type: 'button', 'aria-controls': this.allDayId, 'data-ecn-focus': 'all-day',
     } });
     setIcon(toggle.createSpan({ cls: 'ecn-all-day-sun', attr: { 'aria-hidden': 'true' } }), 'sun');

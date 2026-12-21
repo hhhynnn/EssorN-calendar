@@ -25,7 +25,6 @@
   --ecn-preview-accent: var(--interactive-accent);
   --ecn-selection: #6379fc;
   --ecn-gutter: 42px;
-  --ecn-nav-hover: rgb(0 0 0 / 4%);
   container: ecn / inline-size;
   display: flex;
   flex-direction: column;
@@ -38,7 +37,6 @@
 }
 
 .theme-dark .ecn-sidebar {
-  --ecn-nav-hover: rgb(255 255 255 / 5%);
   --ecn-surface: #252834;
   --ecn-heading: #bdc6d9;
   --ecn-strong: #e0e6fc;
@@ -57,66 +55,17 @@
   --ecn-selection: #9aabf8;
 }
 
-.ecn-bar, .ecn-date-row, .ecn-stats, .ecn-done-count, .ecn-nav, .ecn-actions, .ecn-tabs {
+.ecn-date-row, .ecn-stats, .ecn-stats-tools, .ecn-done-count, .ecn-nav, .ecn-actions {
   display: flex;
   align-items: center;
 }
 
-.ecn-bar {
-  justify-content: space-between;
-  flex: 0 0 44px;
-  gap: 10px;
-  padding-inline: 17px;
-  border-bottom: 1px solid var(--ecn-rule);
-}
-
-.ecn-tabs { height: 100%; min-width: 0; gap: 10px; }
-
-.ecn-sidebar button.ecn-bar-title {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  position: relative;
-  align-self: stretch;
-  gap: 7px;
-  width: 72px;
-  height: auto;
-  min-width: 0;
-  padding-inline: 5px 6px;
-  font-size: 12px;
-  font-weight: 650;
-  color: var(--ecn-muted);
-  line-height: 1.2;
-  white-space: nowrap;
-  border: 0;
-  border-radius: 0;
-  background: transparent;
-  box-shadow: none;
-}
-
-.ecn-sidebar button.ecn-bar-title:hover {
-  background: var(--ecn-nav-hover);
-  color: var(--ecn-accent-text);
-}
-.ecn-sidebar button.ecn-bar-title[aria-pressed="true"] {
-  background: transparent;
-  color: var(--ecn-accent-text);
-}
-.ecn-sidebar button.ecn-bar-title[aria-pressed="true"]::after {
-  content: '';
-  position: absolute;
-  inset: auto 0 -1px;
-  height: 2px;
-  border-radius: 2px 2px 0 0;
-  background: var(--ecn-accent);
-}
-
-.ecn-bar-icon { display: inline-flex; flex: 0 0 auto; }
-.ecn-bar-icon .svg-icon, .ecn-actions .ecn-icon .svg-icon { width: 16px; height: 16px; }
+.ecn-actions .ecn-icon .svg-icon { width: 16px; height: 16px; }
 .ecn-nav .ecn-icon .svg-icon { width: 15px; height: 15px; }
 .ecn-actions {
   position: relative;
-  gap: 4px;
+  flex: none;
+  margin-inline-end: -5px;
   --ecn-range-surface: var(--ecn-nav);
   --ecn-range-title: var(--ecn-heading);
   --ecn-range-muted: var(--ecn-muted);
@@ -563,7 +512,7 @@ button.ecn-range-save {
 
 .ecn-sidebar .ecn-nav button.ecn-icon { min-width: 25px; }
 .ecn-sidebar button.ecn-today { min-width: 40px; padding-inline: 5px; font-size: 12px; font-weight: 650; }
-.ecn-sidebar .ecn-actions button.ecn-icon { width: 28px; min-width: 0; height: 28px; }
+.ecn-sidebar .ecn-actions button.ecn-icon { width: 26px; min-width: 0; height: 24px; }
 .ecn-sidebar button.ecn-icon:hover, .ecn-sidebar button.ecn-today:hover:not(:disabled) { background: color-mix(in srgb, var(--ecn-accent) 12%, transparent); color: var(--ecn-accent-text); }
 .ecn-sidebar button.ecn-today:disabled { opacity: .7; cursor: default; }
 .ecn-header { flex: none; padding: 10px 16px 8px; }
@@ -613,6 +562,7 @@ button.ecn-range-save {
   line-height: 16px;
   color: var(--ecn-muted);
 }
+.ecn-stats-tools { gap: 6px; margin-inline-start: auto; }
 .ecn-done-count { gap: 6px; white-space: nowrap; }
 .ecn-progress-ring {
   width: 13px;
@@ -627,7 +577,6 @@ button.ecn-range-save {
   align-items: center;
   justify-content: center;
   gap: 4px;
-  margin-inline-start: auto;
   width: 94px;
   height: 24px;
   padding: 2px 4px;
@@ -1213,9 +1162,6 @@ body:has(> .ecn-resize-tip) {
 }
 
 @container ecn (max-width: 230px) {
-  .ecn-bar { padding-inline: 12px; }
-  .ecn-bar, .ecn-tabs { gap: 4px; }
-  .ecn-sidebar button.ecn-bar-title { width: 64px; gap: 5px; padding-inline: 0; }
   .ecn-sidebar .ecn-actions button.ecn-icon { width: 24px; }
 }
 @container ecn (max-width: 245px) {
@@ -1226,7 +1172,7 @@ body:has(> .ecn-resize-tip) {
   .ecn-header { padding-inline: 10px; }
   .ecn-date-row h2 { font-size: 16px; gap: 4px; }
   .ecn-weekday, .ecn-stats { font-size: 11px; }
-  .ecn-done-count, .ecn-stats { gap: 3px; }
+  .ecn-done-count, .ecn-stats, .ecn-stats-tools { gap: 3px; }
   .ecn-sidebar .ecn-date-row .ecn-nav button.ecn-icon { min-width: 24px; }
   .ecn-sidebar .ecn-date-row button.ecn-today { min-width: 32px; padding-inline: 3px; }
   .ecn-sidebar button.ecn-all-day-toggle { width: 84px; gap: 3px; }
@@ -1253,11 +1199,6 @@ body:has(> .ecn-resize-tip) {
 
 @container ecn (max-width: 148px) {
   .ecn-tick span { font-size: 10px; padding-inline-end: 2px; }
-}
-
-@container ecn (max-width: 128px) {
-  .ecn-sidebar button.ecn-bar-title { width: 24px; padding-inline: 4px; }
-  .ecn-bar-label { display: none; }
 }
 
 .modal-content form .ecn-dialog-input { width: 100%; }
