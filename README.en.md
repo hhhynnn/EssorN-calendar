@@ -6,7 +6,7 @@ EssorN Calendar shows **Week view**, **Month view** and **All-day timeline** in 
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/week-dark.png">
-  <img src="docs/screenshots/week.png" alt="Week view with multiday events and color-coded time blocks">
+  <img src="docs/screenshots/week.png" alt="Week view with multiday events and three simultaneous tasks side by side on Tuesday and Wednesday">
 </picture>
 
 *These screenshots use a fictional community book festival and the Chinese interface. The five-day preparation bar and the Tuesday 14:00–15:00 block belong to the same Markdown task.*
@@ -80,7 +80,15 @@ When today leaves the visible range, **Return to today** appears on the edge poi
 
 Week view and the sidebar timeline share the same task colors. The default labels use blue for tasks, purple for meetings, teal for study and orange for daily activities. Unlabeled tasks use blue. Custom label colors apply to both views. Completed tasks fade and show a check mark where space permits. Hover over a day to reveal half-hour guides, or hover over a completed task to read it at full contrast.
 
-Double-click a date header to give that day two or three columns of space. Other days keep their width. Double-click the same header again or press **Esc** to restore the full week. The wider column is temporary.
+### Overlapping tasks
+
+Week view places overlapping tasks side by side within the same day. The top and bottom of each card line up with its own start and end times. Double-click a date header to give that day two or three columns of space. Other days keep their width. Double-click the same header again or press **Esc** to restore the full week.
+
+![Wednesday expanded to show three simultaneous morning tasks and two partially overlapping afternoon tasks](docs/screenshots/week-overlap.png)
+
+On **Wednesday, December 23**, the 08:45 registration task fills the column. Three activities run from 10:00 to 11:30 and share the row equally. In the afternoon, the book list check runs from 13:45 to 15:00 and print pickup runs from 14:30 to 16:00. Their cards overlap vertically for just 30 minutes.
+
+### Navigation and scheduling
 
 **Escape** dismisses the current calendar overlay or cancels the active gesture. With nothing left to dismiss, the calendar tab stays in front, including when a calendar sidebar has focus. Use the tab’s close button or the ribbon to close it.
 
@@ -102,7 +110,9 @@ Press and hold **Return to today** to drag it vertically, including onto the dat
 
 ## Timeline gestures
 
-<img src="docs/screenshots/batch.png" width="728" alt="Three selected tasks and their batch actions in the sidebar timeline">
+<img src="docs/screenshots/batch.png" width="806" alt="Three side-by-side tasks selected in the 13:00 row with the batch action menu open">
+
+Each card in a shared row can be selected independently. To move all three activities from 13:00–13:45 to 13:30–14:15, select them together and drag any one of the selected cards down by 30 minutes.
 
 | Gesture | Action |
 | --- | --- |
@@ -163,7 +173,9 @@ Standard recurrence patterns keep their existing Markdown format. EssorN extensi
 
 ## All tasks in Month
 
-<img src="docs/screenshots/sidebar.png" width="728" alt="Sidebar journal calendar and task list alongside the daily timeline">
+<img src="docs/screenshots/sidebar.png" width="806" alt="Three 13:00 tasks listed on the left and displayed side by side in the sidebar timeline on the right">
+
+The three tasks that start at 13:00 appear on separate lines in the list and share one row on the timeline. Each card keeps its label color and time. The 14:00 task has the full width to itself.
 
 Below the month calendar, **All tasks** lists open Markdown tasks across the vault, including tasks without the timeline prefix. The collapsible groups are **Overdue**, **Today**, **Later**, and **No date**. They use the deadline, falling back to the scheduled date and then the start date. Browsing other months leaves these groups relative to today.
 
