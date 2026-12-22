@@ -1,0 +1,36 @@
+src/planner-filter.ts
+  s_0bcbb7e4978c78::t_f2d3d13c1081d6 1-91
+src/parallel.ts
+  s_0bcbb7e4978c78::t_468f9454621ca2 17,65
+  s_0bcbb7e4978c78::t_32940ec10e3a81 14,254,257-268,301,841-842,847,853,874,901
+src/task-menu.ts
+  s_0bcbb7e4978c78::t_7af89ccc79f198 50-61,68,91
+  s_0bcbb7e4978c78::t_744a8cfa9ee23e 47-48,93
+tests/planner-filter.test.ts
+  s_0bcbb7e4978c78::t_c9f0853a5c1fac 1-85
+README.md
+  s_0bcbb7e4978c78::t_91d262df4e7656 30-31
+styles.css
+  s_0bcbb7e4978c78::t_1476115b913400 2119-2203
+src/planner-filter-menu.ts
+  s_0bcbb7e4978c78::t_91d262df4e7656 108-109,115,188
+  s_0bcbb7e4978c78::t_b0406a7b609f5b 1-107,110-114,116-187,189-192
+src/planner-tools.ts
+  s_0bcbb7e4978c78::t_99abb3a38574f3 4-5,24-26,28,32,48-49,52,66,88-90,93-94
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.9",
+  "base_commit_sha": "ad4dfc508a564d88873a63ff2ffd016afc924425",
+  "prompts": {},
+  "sessions": {
+    "s_0bcbb7e4978c78": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a29b61-7f03-7b13-b6d7-3dd58eba9db1",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "hhhynnn <74031205+hhhynnn@users.noreply.github.com>"
+    }
+  }
+}
