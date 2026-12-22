@@ -44,26 +44,35 @@ export function taskMenuBlocksPointer(doc: Document, event?: PointerEvent): bool
   return openMenus.has(doc) || (event !== undefined && dismissedByPress.has(event));
 }
 
-export function openTaskMenu(doc: Document, anchor: MouseEvent | HTMLElement, groups: TaskMenuAction[][],
-  labels?: { title: string; headings: string[] }) {
+// A press that dismisses either menu must not also create a task underneath it.
+export function trackTaskMenu(doc: Document, menu: HTMLElement, close: () => void, signal: AbortSignal, trigger?: HTMLElement) {
   openMenus.get(doc)?.();
+  openMenus.set(doc, close);
+  signal.addEventListener('abort', () => openMenus.delete(doc), { once: true });
+  doc.addEventListener('pointerdown', event => {
+    const target = event.target as Node;
+    if (menu.contains(target) || trigger?.contains(target)) return;
+    dismissedByPress.add(event);
+    close();
+  }, { signal, capture: true });
+  doc.defaultView!.addEventListener('blur', () => close(), { signal });
+}
+
+export function openTaskMenu(doc: Document, anchor: MouseEvent | HTMLElement, groups: TaskMenuAction[][]) {
   const byMouse = 'clientX' in anchor;
   const win = doc.defaultView!;
   const listeners = new AbortController();
   const options = { signal: listeners.signal };
   const sheet = Platform.isPhone;
   const backdrop = sheet ? doc.body.createDiv({ cls: 'ecn-task-menu-backdrop' }) : undefined;
-  const menu = doc.body.createDiv({ cls: 'ecn-task-menu', attr: { role: 'menu', 'aria-label': labels?.title ?? t('Task actions', '任务操作') } });
-  if (labels && !byMouse) anchor.setAttribute('aria-expanded', 'true');
+  const menu = doc.body.createDiv({ cls: 'ecn-task-menu', attr: { role: 'menu', 'aria-label': t('Task actions', '任务操作') } });
   if (sheet) {
     menu.addClass('is-sheet');
     menu.createDiv({ cls: 'ecn-task-menu-grabber', attr: { 'aria-hidden': 'true' } });
   }
   const close = (restoreFocus = false) => {
     if (listeners.signal.aborted) return;
-    if (labels && !byMouse) anchor.setAttribute('aria-expanded', 'false');
     listeners.abort();
-    openMenus.delete(doc);
     backdrop?.remove();
     if (restoreFocus && !byMouse && anchor.isConnected) anchor.focus({ preventScroll: true });
     if (sheet || win.matchMedia('(prefers-reduced-motion: reduce)').matches) {
@@ -79,16 +88,11 @@ export function openTaskMenu(doc: Document, anchor: MouseEvent | HTMLElement, gr
     const remove = () => menu.remove();
     void animation.finished.then(remove, remove);
   };
-  openMenus.set(doc, close);
+  trackTaskMenu(doc, menu, close, listeners.signal);
   const items: HTMLButtonElement[] = [];
-  for (const [index, group] of groups.entries()) {
+  for (const group of groups) {
     if (!group.length) continue;
     const section = menu.createDiv({ cls: 'ecn-task-menu-group', attr: { role: 'group' } });
-    const heading = labels?.headings[index];
-    if (heading) {
-      section.setAttribute('aria-label', heading);
-      section.createDiv({ cls: 'ecn-task-menu-heading', text: heading });
-    }
     for (const action of group) {
       const button = section.createEl('button', { type: 'button', cls: 'ecn-task-menu-item', attr: {
         role: action.checked === undefined ? 'menuitem' : 'menuitemcheckbox',
@@ -112,12 +116,6 @@ export function openTaskMenu(doc: Document, anchor: MouseEvent | HTMLElement, gr
     menu.style.top = `${y + height > win.innerHeight - padding ? Math.max(padding, y - height) : y}px`;
   }
   if (!byMouse) items[0]?.focus();
-  doc.addEventListener('pointerdown', (event) => {
-    if (menu.contains(event.target as Node)) return;
-    if (labels && !byMouse && anchor.contains(event.target as Node)) return;
-    dismissedByPress.add(event);
-    close();
-  }, { ...options, capture: true });
   doc.addEventListener('keydown', (event) => {
     const key = event.key;
     if (key === 'Escape' || key === 'Tab') {
@@ -134,6 +132,5 @@ export function openTaskMenu(doc: Document, anchor: MouseEvent | HTMLElement, gr
     else if (key === 'ArrowDown') next = (current + 1) % items.length;
     items[next]?.focus();
   }, options);
-  win.addEventListener('blur', () => close(), options);
   return () => close();
 }

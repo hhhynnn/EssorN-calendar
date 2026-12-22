@@ -1,10 +1,8 @@
 import { setIcon } from 'obsidian';
 import { chinese, language, t } from './labels.ts';
 import { chineseMonthRange } from './month-date.ts';
-import { statuses, type Completion } from './month-layout.ts';
-import { statusNames } from './planner-month.ts';
-import { paletteFor, type TimelineLabel } from './settings.ts';
-import { openTaskMenu } from './task-menu.ts';
+import { filterText, openPlannerFilter } from './planner-filter-menu.ts';
+import type { PlannerFilter } from './planner-filter.ts';
 import { calendarDate, type DateKey } from './time.ts';
 
 const monthTitle = new Intl.DateTimeFormat(language, { year: 'numeric', month: 'long' });
@@ -23,15 +21,15 @@ export class PlannerTools {
   private week: HTMLElement;
   private month: HTMLElement;
   private timeline: HTMLElement;
-  private close?: () => void;
-  status: Completion = 'all';
-  category = '';
+  private menu?: ReturnType<typeof openPlannerFilter>;
+  private first!: DateKey;
+  private last!: DateKey;
 
-  constructor(parent: HTMLElement, actions: {
+  constructor(parent: HTMLElement, private filters: PlannerFilter, actions: {
     switch: (mode: Mode) => void;
     step: (n: number) => void;
     filter: () => void;
-    labels: () => TimelineLabel[];
+    counts: (first: DateKey, last: DateKey) => Map<string, number>;
   }) {
     const tools = parent.createDiv({ cls: 'ep-tools' });
     this.title = tools.createDiv({ cls: 'ep-period' });
@@ -47,20 +45,11 @@ export class PlannerTools {
     this.today = button(tools, () => actions.step(0), undefined, t('Today', '今天'));
     this.today.addClass('ep-today-link');
     this.filter = button(tools, () => {
-      if (this.filter.getAttribute('aria-expanded') === 'true') { this.close?.(); return; }
-      const labels = actions.labels();
-      const categories = ['', ...labels.map(label => label.name), '#'];
-      const colors = new Map(labels.map(label => [label.name, paletteFor(label)?.light.stripe ?? label.color]));
-      this.close = openTaskMenu(parent.doc, this.filter, [
-        statuses.map(status => ({ title: statusNames[status], checked: this.status === status, icon: this.status === status ? 'check' : undefined,
-          run: () => { this.status = status; actions.filter(); } })),
-        categories.map(category => ({ title: this.categoryName(category), checked: this.category === category, icon: this.category === category ? 'check' : undefined,
-          color: colors.get(category),
-          run: () => { this.category = category; actions.filter(); } })),
-      ], { title: t('Filter tasks', '筛选任务'), headings: [t('Task status', '任务状态'), t('Category', '分类')] });
+      if (this.filter.getAttribute('aria-expanded') === 'true') { this.menu?.close(); return; }
+      this.menu = openPlannerFilter(this.filter, filters, () => actions.counts(this.first, this.last), actions.filter);
     }, 'list-filter');
     this.filter.addClass('ep-filter');
-    this.filter.setAttribute('aria-haspopup', 'menu');
+    this.filter.setAttribute('aria-haspopup', 'dialog');
     this.filter.setAttribute('aria-expanded', 'false');
     this.filterText = this.filter.createSpan();
     setIcon(this.filter.createSpan(), 'chevron-down');
@@ -74,11 +63,7 @@ export class PlannerTools {
     }
   }
 
-  private categoryName(name: string) {
-    return name === '#' ? t('Uncategorized', '未分类') : name || t('All categories', '所有分类');
-  }
-
-  destroy() { this.close?.(); }
+  destroy() { this.menu?.close(); }
 
   update(mode: Mode, first: DateKey, last: DateKey, today: DateKey) {
     const month = mode === 'month';
@@ -100,11 +85,13 @@ export class PlannerTools {
     this.next.title = month ? t('Next month', '下个月') : t('Next day', '后一天');
     for (const btn of [this.prev, this.next]) btn.setAttribute('aria-label', btn.title);
     this.today.hidden = week || (month && first <= today && today <= last);
-    const name = this.category ? this.categoryName(this.category) : '';
-    const text = name && this.status === 'all' ? name : (name ? name + ' · ' : '') + statusNames[this.status];
+    this.first = first;
+    this.last = last;
+    const text = filterText(this.filters);
     this.filterText.setText(text);
     this.filter.setAttribute('aria-label', t('Filter', '筛选') + ' · ' + text);
-    this.filter.toggleClass('is-active', !!name || this.status !== 'all');
+    this.filter.toggleClass('is-active', this.filters.size !== undefined || this.filters.status !== 'all');
+    this.menu?.refresh();
     this.week.setAttribute('aria-pressed', String(mode === 'week'));
     this.month.setAttribute('aria-pressed', String(month));
     this.timeline.setAttribute('aria-pressed', String(mode === 'timeline'));

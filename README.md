@@ -27,6 +27,8 @@ Choose **All-day timeline** in the main calendar or run **Open all-day timeline*
 
 Use **Open month view** or **Open week view** in the command palette to select a view in the same tab. The **Open month calendar** command still opens the sidebar calendar. All three workspace views share task status and category filters. Returning to the week restores its scroll position and keeps the selected date in view.
 
+Open the task filter and choose **Category**. All categories, including **Uncategorized**, start selected. Tick any combination or hover over a row and choose **Only** to start with just that category. Results update immediately and the menu stays open. When searching, **Select all** affects only the matching categories. Counts reflect the visible dates and selected task status. A task spanning multiple dates counts once. The all-day timeline counts only all-day bars.
+
 Click the arrows beside the month or press **Left** or **Right** to change months. Scrolling and trackpad swipes leave the month in place. With the day list open, the arrow keys step between days. While editing a task they move the text cursor.
 
 In Chinese, the date header shows the lunar day or a festival or solar term. Hover over it for the full lunar date. The 休 and 班 badges mark days off and make-up workdays in the bundled mainland China holiday schedule. Unlisted dates have no badge. The plugin uses [lunar-typescript](https://github.com/6tail/lunar-typescript) offline.

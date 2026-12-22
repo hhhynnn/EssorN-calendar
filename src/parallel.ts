@@ -11,9 +11,10 @@ import { arrangeBars, bandHeight, bandRow, cardDrop, dayCount, indexTasks, maxBa
   selectionDraft, visibleBandRows, visibleBarRows, WeekColumns, weekInset as inset, weekZoom, zoomHour, zoomScroll,
   type Bar, type DaySpan, type CardAction, type CardDrop, type GridPoint } from './parallel-layout.ts';
 import { drawLunarDate } from './month-date.ts';
-import { matchesStatus, moveMonth } from './month-layout.ts';
+import { matchesStatus, monthRows, moveMonth } from './month-layout.ts';
 import { PlannerTimeline } from './planner-timeline.ts';
 import { PlannerMonth } from './planner-month.ts';
+import { PlannerFilter } from './planner-filter.ts';
 import { PlannerTools, viewName, type Mode } from './planner-tools.ts';
 import { DayScroll, overscan } from './parallel-scroll.ts';
 import { daysBetween } from './recurrence.ts';
@@ -61,6 +62,7 @@ export class ParallelView extends ItemView {
   private mode: Mode = 'week';
   private selected = dateKey(new Date());
   private tools!: PlannerTools;
+  private filters = new PlannerFilter();
   private month!: PlannerMonth;
   private timeline!: PlannerTimeline;
   private timelineFirst?: DateKey;
@@ -249,11 +251,21 @@ export class ParallelView extends ItemView {
       else if (this.mode === 'timeline') this.timeline.step(n);
       else this.navigate(n ? moveMonth(this.selected, n) : dateKey(new Date()));
     };
-    this.tools = new PlannerTools(this.contentEl, {
+    this.tools = new PlannerTools(this.contentEl, this.filters, {
       switch: mode => this.showMode(mode),
       step,
-      filter: () => { this.month.reset(); this.refresh(); },
-      labels: () => this.labels,
+      filter: () => {
+        this.month.reset();
+        this.tasks = this.filters.filtered();
+        this.render();
+      },
+      counts: (first, last) => {
+        if (this.mode === 'month') {
+          const rows = monthRows(first, this.month.rule);
+          return this.filters.counts(rows[0][0], rows[rows.length - 1][6], false);
+        }
+        return this.filters.counts(first, last, this.mode === 'timeline');
+      },
     });
     const settings = this.host.settings;
     this.hourHeight = settings.weekHourHeight;
@@ -286,7 +298,7 @@ export class ParallelView extends ItemView {
         this.host.store.mutate(entry, (task, today) => moveAllDayTask(task, delta, today))),
       create: (first, last, label) => {
         const draft = selectionDraft({ date: first, minute: 0 }, { date: last, minute: 0 }, this.hours, true);
-        const category = label ?? this.labels.find(item => item.name === this.tools.category);
+        const category = label ?? this.labels.find(item => item.name === this.filters.single);
         if (category) draft.title = '#' + category.name;
         this.createTask(draft);
       },
@@ -826,23 +838,19 @@ export class ParallelView extends ItemView {
     this.allDayDrag.cancel();
     this.tooltip.clear();
     if (this.dirty) {
-      const entries = this.host.store.entries();
-      const labels = this.labels;
-      const category = this.tools.category;
-      if (category && category !== '#' && !labels.some(label => label.name === category)) this.tools.category = '';
-      this.tasks = indexTasks(!this.tools.category ? entries : entries.filter(({ task }) =>
-        (findLabel(taskTags(task, this.host.settings.taskPrefix), labels)?.name ?? '#') === category));
+      this.filters.load(this.host.store.entries(), this.labels, this.host.settings.taskPrefix);
+      this.tasks = this.filters.filtered();
       this.dirty = false;
     }
     this.today = dateKey(new Date());
     if (this.mode === 'timeline') {
-      this.timeline.render(this.tasks.spans, this.tools.status, this.selected);
+      this.timeline.render(this.tasks.spans, this.filters.status, this.selected);
       return;
     }
     if (isMonth) {
       const first = shiftMonth(this.selected, 0);
       this.tools.update('month', first, plusDays(shiftMonth(first, 1), -1), this.today);
-      this.month.render(this.tasks, first, this.tools.status);
+      this.month.render(this.tasks, first, this.filters.status);
       return;
     }
     const full = dayCount(available);
@@ -863,7 +871,7 @@ export class ParallelView extends ItemView {
     const first = this.first, last = this.last;
     this.todayIndex = daysBetween(first, this.today);
     this.tools.update('week', first, last, this.today);
-    const matches = (entry: Entry) => matchesStatus(entry, this.tools.status);
+    const matches = (entry: Entry) => matchesStatus(entry, this.filters.status);
 
     const bars = arrangeBars(this.tasks.spans.filter(span => matches(span.entry)), plusDays(first, -overscan), plusDays(last, overscan));
     const shown = visibleBarRows(bars, first, last);
@@ -890,7 +898,7 @@ export class ParallelView extends ItemView {
       const entries = this.tasks.timed.get(date) ?? [];
       const allDay = bars.filter(bar => bar.first <= date && bar.last >= date).map(bar => bar.entry);
       const tasks = [...entries, ...allDay];
-      this.drawDay(i, date, this.tools.status === 'all' ? tasks :
+      this.drawDay(i, date, this.filters.status === 'all' ? tasks :
         [...entries, ...this.tasks.spans.filter(span => span.first <= date && date <= span.last).map(span => span.entry)]);
       this.cell(this.bands, i, date);
       const plane = this.cell(this.grid, i, date);
