@@ -66,6 +66,14 @@ Hover over an all-day bar and drag its left or right edge to adjust the start or
 
 ## Week view
 
+**Light mode**
+
+![Week view with multi-day tasks above the hourly schedule](docs/screenshots/week.png)
+
+**Dark mode**
+
+![The same week in dark mode with color-coded tasks and daily progress rings](docs/screenshots/week-dark.png)
+
 Drag the date header, swipe horizontally, or hold Shift while scrolling. Press **Left** or **Right** to move one day at a time. The upper left shows the visible month or months, including both years when the dates cross New Year. Each column shows the date on the left, the weekday in the center and a completion ring on the right. In Chinese, the header also shows the same lunar dates, festivals, solar terms and 休 or 班 badges as Month view.
 
 When today leaves the visible range, **Return to today** appears on the edge pointing toward it. Click to scroll back to today. Each day is at least 180 px wide, with up to seven consecutive days visible. The visible hours follow the sidebar timeline. The current time appears as a red line in today's column and a faint guide across the other days.
