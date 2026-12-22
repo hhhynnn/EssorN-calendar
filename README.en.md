@@ -1,0 +1,219 @@
+# EssorN Calendar
+
+[简体中文](README.md) · [Download](https://github.com/hhhynnn/EssorN-calendar/releases/latest) · [Installation](#manual-installation) · [Week](#week-view) · [Month](#month-view) · [All-day timeline](#all-day-timeline) · [Sidebar](#timeline-gestures) · [Editor](#task-editor)
+
+EssorN Calendar shows **Week view**, **Month view** and **All-day timeline** in one workspace tab. A daily task timeline and a smaller month calendar live in Obsidian’s right sidebar. The plugin reads Markdown checkboxes from your vault. New tasks go into your daily notes, where you can also edit them by hand.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/week-dark.png">
+  <img src="docs/screenshots/week.png" alt="Week view with multiday events and color-coded time blocks">
+</picture>
+
+*These screenshots use a fictional community book festival and the Chinese interface. The five-day preparation bar and the Tuesday 14:00–15:00 block belong to the same Markdown task.*
+
+## Get started
+
+1. Click **EssorN Calendar** in the left ribbon to open **Month** and **Timeline** in the right sidebar and **Week view** in a main tab. Switch between **Week view**, **Month view** and **All-day timeline** at the top right. Click the ribbon again to close the main calendar tab and return to the previous tab. Both sidebar views stay open. If you switch to another tab first, the ribbon brings the existing calendar tab forward.
+2. Hover over open time and click its 15-minute preview. Drag to select a longer range, or run **EssorN Calendar: Add a timeline task**.
+3. Use the arrow buttons to browse dates and the gear beside the progress count to set visible hours. Saving a custom range updates the **Usual** preset. Choosing **All day** keeps the previous **Usual** preset available.
+4. In **Month**, click a date to open its daily note, or click a week number to open its weekly note. If the note is missing, choose **Create** to create and open it. Opening a daily note also selects that date in **Timeline**.
+
+In **Month**, Command-click on macOS or Ctrl-click elsewhere opens the note in a split pane. Hold the same key while hovering for Obsidian’s Page preview. Right-click a date or week with an existing note for its file menu. Solid dots follow the Calendar plugin’s words-per-dot setting when available. A hollow dot mirrors the `- [ ]` and `* [ ]` markers in the journal. Use **EssorN Calendar: Open this week’s note** from the command palette to open the current weekly note, or **EssorN Calendar: Reveal the active note in the month calendar** to locate the open journal.
+
+## All-day timeline
+
+![Label lanes with overlapping preparation tasks](docs/screenshots/lanes.png)
+
+Choose **All-day timeline** in the main calendar or run **Open all-day timeline**. The view uses the same all-day tasks as Week view. A date-only deadline occupies its entire last day. Timed spans of at least 24 hours keep their exact times. Individual time allocations do not add extra rows.
+
+- **List** pins the task names on the left. Choose multi-day first, start date or due date to sort them.
+- **Label lanes** groups tasks by label and stacks overlapping bars. Click a label to fold or expand it. Folded labels keep the height of a single task row.
+- In Chinese, both layouts use the same green 休 and red 班 badges as Week and Month views. Today keeps its blue highlight. Hover over a date to see the full lunar date, holidays and make-up workdays.
+- Pinch or use Ctrl + scroll over the dates to change the width of a day around the pointer. Each day is at least 60 px wide. Double-click the date header to restore the default width. The vault remembers the layout and day width. Drag the date header, scroll horizontally or use the arrow keys to browse.
+- Click a task once to complete or reopen it. Double-click to edit. Press Space to toggle or Enter to edit a focused task.
+- Drag a task horizontally with the left mouse button, with or without Alt, to move its dates and allocated time blocks together in the original note. Drag an edge to adjust that endpoint. Escape cancels a drag.
+- Click empty space to start a single-day task or drag across dates to create a multi-day task. Starting inside a label lane preselects that label.
+
+In **Label lanes**, the chevron and task rows move together. Click again during the animation to reverse it. The header control folds or expands all visible labels. The system’s reduced motion preference skips the animation.
+
+![List layout with names, labels and date spans](docs/screenshots/list.png)
+
+## Month view
+
+![December with timed tasks and all-day bars spanning week boundaries](docs/screenshots/month.png)
+
+Use **Open month view** or **Open week view** in the command palette to select a view in the same tab. The **Open month calendar** command still opens the sidebar calendar. All three workspace views share task status and category filters. Returning to the week restores its scroll position and keeps the selected date in view.
+
+Open the task filter and choose **Category**. All categories, including **Uncategorized**, start selected. Tick any combination or hover over a row and choose **Only** to start with just that category. Results update immediately and the menu stays open. When searching, **Select all** affects only the matching categories. Counts reflect the visible dates and selected task status. A task spanning multiple dates counts once. The all-day timeline counts only all-day bars.
+
+<img src="docs/screenshots/filter.png" width="453" alt="Three selected categories with counts and the Only shortcut">
+
+Click the arrows beside the month or press **Left** or **Right** to change months. Scrolling and trackpad swipes leave the month in place. With the day list open, the arrow keys step between days. While editing a task they move the text cursor.
+
+In Chinese, the date header shows the lunar day or a festival or solar term. Hover over it for the full lunar date. The 休 and 班 badges mark days off and make-up workdays in the bundled mainland China holiday schedule. Unlisted dates have no badge. The plugin uses [lunar-typescript](https://github.com/6tail/lunar-typescript) offline.
+
+Each day shows all-day bars and as many appointments as fit. A multi-day task continues on the next week’s row and counts once per day, even if it also has a time slot. Incomplete appointments appear first.
+
+Click a date to open its task list. Click the same date again to close it, even in quick succession. Clicking a task opens the list at that task. You can also open the list with **+ N more** and dismiss it by clicking the same task, clicking empty space, or pressing Escape. Use the list tabs to filter that day, its arrows to step between days, or **View week** to see that date on the timeline.
+
+![Day list grouped by time of day and completion status](docs/screenshots/day.png)
+
+Click a title in the list to edit it. Enter inserts a line break. Click away or press Command+Enter on macOS or Ctrl+Enter elsewhere to save. Escape cancels the edit and a second Escape closes the list. Click the time or all-day label to change the schedule. Only the checkbox toggles completion on click. Right-click a task for more actions.
+
+Choose **New all-day task** in the list to create a task for that day. Drag across dates in either direction to create a task spanning the whole selection.
+
+Hover over an all-day bar and drag its left or right edge to adjust the start or end date. For tasks spanning multiple weeks, use the first or last segment. The preview shows the inclusive date range and day count. Release to save, or press Escape to cancel. Date-only tasks can shrink to one day. Bars with explicit times keep their times and at least 24 hours of duration.
+
+## Week view
+
+Drag the date header, swipe horizontally, or hold Shift while scrolling. Press **Left** or **Right** to move one day at a time. The upper left shows the visible month or months, including both years when the dates cross New Year. Each column shows the date on the left, the weekday in the center and a completion ring on the right. In Chinese, the header also shows the same lunar dates, festivals, solar terms and 休 or 班 badges as Month view.
+
+When today leaves the visible range, **Return to today** appears on the edge pointing toward it. Click to scroll back to today. Each day is at least 180 px wide, with up to seven consecutive days visible. The visible hours follow the sidebar timeline. The current time appears as a red line in today's column and a faint guide across the other days.
+
+Week view and the sidebar timeline share the same task colors. The default labels use blue for tasks, purple for meetings, teal for study and orange for daily activities. Unlabeled tasks use blue. Custom label colors apply to both views. Completed tasks fade and show a check mark where space permits. Hover over a day to reveal half-hour guides, or hover over a completed task to read it at full contrast.
+
+Double-click a date header to give that day two or three columns of space. Other days keep their width. Double-click the same header again or press **Esc** to restore the full week. The wider column is temporary.
+
+**Escape** dismisses the current calendar overlay or cancels the active gesture. With nothing left to dismiss, the calendar tab stays in front, including when a calendar sidebar has focus. Use the tab’s close button or the ribbon to close it.
+
+Pinch on a trackpad or hold **Ctrl** and scroll to zoom the week around the pointer. Zoom all the way out to fit the displayed hours exactly in the space below the all-day rows. This setting follows changes to the pane and the all-day area. Double-click the time scale on the left to restore automatic sizing.
+
+Drag the bottom edge of the all-day area to choose how many rows to show. It uses up to 30% of the pane. Scroll inside it to see additional tasks. Double-click the divider to restore automatic sizing. The vault remembers both the row limit and the zoom level.
+
+Hover over an empty time slot to preview the next 15-minute block. Click or drag within a day to create a timed task. Drag across columns in either direction to create one all-day task covering both endpoints. A horizontal ruler stays at the time you pressed and shows the selected dates and day count. Drag back into the original column to resume time selection.
+
+You can also click or drag in the shaded all-day section to create a single-day or multi-day task. The task is saved in the first day's note with dates only. Double-click a bar to edit it. Collapsing the section keeps the first row available.
+
+Hover over a timed task and drag the top or bottom grip to adjust its start or end. Press Alt after you start resizing to switch to five-minute steps. Hold Alt and drag the body of the card to move it. Drag horizontally to keep the exact times on another day, or diagonally to change the time as well. Drop on the all-day row to turn the task into an all-day task for that date.
+
+Drag a left or right grip across columns to preview an all-day span. Without releasing the mouse, turn upward to extend the original task's start or downward to extend its end. You can do this even in a neighboring column while the original day is visible. Drag horizontally again to bring back the date ruler. Only the final preview is saved when you release.
+
+An allocated time block of a multi-day task can move to a free day within the same span. Drag it back to the all-day row to remove just that allocation. Other days and the original dates stay unchanged.
+
+Press and hold **Return to today** to drag it vertically, including onto the date header. The calendar remembers its position in this vault.
+
+## Timeline gestures
+
+<img src="docs/screenshots/batch.png" width="728" alt="Three selected tasks and their batch actions in the sidebar timeline">
+
+| Gesture | Action |
+| --- | --- |
+| Click a task | Toggle completion |
+| Double-click a task | Edit its description, tags, dates, or status |
+| Command + double-click on macOS, or Alt/Ctrl + double-click on Windows and Linux | Open the source note at the task, reusing its open tab when possible |
+| Click an open time slot | Clear the current selection. With nothing selected, start a task in that 15-minute range |
+| Drag from open time or an unselected card | Select a range and start a task |
+| Hold an unselected card or open time and release | Start a task at that time |
+| Alt, Command or Ctrl + click | Add or remove a task from the selection |
+| Alt + drag from empty space, or drag from the time labels on the left | Select every task the rectangle touches. Press Escape before releasing to restore the previous selection |
+| Drag a selected task | Move the selection together, keeping the gaps between tasks. You can release Alt before or during the drag |
+| Command or Ctrl + drag an unselected task | Move that task |
+| Hold Alt, pause briefly, then drag an unselected task | Move that task |
+| Drag the top or bottom edge | Adjust the task’s start or end |
+| Hold Alt after starting an edge drag | Resize in five-minute steps |
+| Right-click a task | Complete or undo completion, cancel, delete with confirmation, or edit |
+| Right-click one of several selected tasks | Complete or undo completion for the selection, cancel open tasks, or review and confirm deletion of all selected tasks |
+| Command or Ctrl + right-click in the sidebar | Open additional tools for moving tasks, linked notes, labels, status and due dates |
+
+Tasks with a date-only deadline and timed spans of 24 hours or more count toward the daily progress ring. Click **All day** next to the progress ring to show these tasks above the grid. Click the same button to collapse the list. Each new day starts collapsed. Each row uses a single line. Click an all-day task to toggle completion, double-click to edit it, or Alt-double-click to open its source. Drag within the sidebar list to reorder tasks for the selected day. The plugin saves that order in its settings.
+
+Drag an all-day row or bar to a time in either grid, or Alt-click and then click the destination. A single-day task becomes a timed task. A multi-day task keeps its dates and top bar. Drop it on a day within its span to allocate time for that day only. A new block defaults to 30 minutes within the visible hours. Dropping again on the same day moves the block. Double-click a block to edit its time or remove that day's allocation. Completion applies to the whole task, counted once per day. Allocations live on the original checkbox as hidden comments such as `%%ecn-slot 2026-12-22 09:07-10:23%%`.
+
+The task-note actions create a Markdown note in `Tasks` and link it from the task. If the task already links to an existing note, the action opens it.
+
+With a card focused, press Enter to edit, Space to toggle completion, or Delete to remove the task after confirmation. In the task editor, press Command+Enter, Ctrl+Enter, or Alt+Enter to save. On a touch screen, tap an open time slot to add a task or long-press a card to open its menu.
+
+Open time still shows the 15-minute preview while tasks are selected. A short click there clears the selection. Hold or drag to create a task.
+
+Press Escape before releasing the mouse to cancel the current drag.
+When moving with Command or Ctrl, releasing the mouse or key applies the last preview. Moving outside the grid clears the preview. When moving with Alt, you can release Alt after the card enters move mode. The mouse position on release determines the destination, with drops accepted inside the grid.
+
+To move a sidebar task from the extended menu, hold Command or Ctrl and right-click the card, choose **Move task** and click its new start time. Press Escape to leave it in place.
+
+## Task editor
+
+<img src="docs/screenshots/editor.png" width="510" alt="A reading session set to repeat every Tuesday">
+
+The colored card combines the task description, date and time. Choose one label, or click the selected label again to clear it. Choose **Custom** to enter a name in the same row. Enter or moving focus saves the label to the picker, assigns a preset color, and selects it. Escape cancels the input. A matching name or alias reuses the existing label. Hover or focus a custom label to reveal **×**. You can undo removal. Picker changes persist independently of saving the task.
+
+Open **Edit labels** in the task editor. **Label settings** is also available from the sidebar’s extended menu, plugin settings, or the command palette. Add or rename labels, or choose one of 12 colors. The preview shows incomplete, hovered and completed cards in both themes. **All colors** compares the palettes and shows a sample week. Existing custom colors stay available until replaced. Saving applies label changes across views without submitting the task. Renaming retains earlier names as aliases for existing notes. Removing a label leaves the Markdown intact.
+
+<img src="docs/screenshots/labels.png" width="796" alt="Label color settings with previews for three task states">
+
+Select the date on the card. Click a single day or drag across days in either direction to select an inclusive all-day range. The picker stays open so you can drag either end to resize, drag the middle to shift the whole range, or start a new range outside it. Clicking a day adjusts the nearer end. Choose **Confirm** or press Enter to apply the dates to the card. Choose **Cancel** or press Escape to discard the changes.
+
+<img src="docs/screenshots/dates.png" width="320" alt="Selecting a five-day range">
+<img src="docs/screenshots/time.png" width="340" alt="Choosing a 45-minute reading slot among existing appointments">
+
+Time editing is disabled for multi-day tasks. Return to one day and click the time or **All day** to open the time picker. The existing tasks in its lane stay fixed. Save writes the task to the note. Task status, completion, cancellation, creation and scheduled fields are preserved. Use the calendar controls to complete or cancel a task. Multiple existing tags remain untouched until you change the task label.
+
+<img src="docs/screenshots/repeat.png" width="410" alt="Weekly repeat rule with its next occurrence">
+
+**Repeat** opens presets, a next-date preview, and options to end on a date or after a total number of occurrences including this one. Custom rules use the due date, completion date or a list of future dates. Choose **×** beside the summary to clear a rule. Completing a task in EssorN Calendar generates its next occurrence in the source note. Each occurrence inherits the previous start, scheduled and end times, even if you complete it early or late. Multi-day tasks keep their span and any time blocks on the corresponding days.
+
+Standard recurrence patterns keep their existing Markdown format. EssorN extensions include selected dates, lunar dates, Chinese holiday schedules, spaced review and end conditions. Other plugins may not interpret these patterns. Statutory schedules use the holiday and make-up day data bundled with the calendar. For years without data, working days follow Monday through Friday and holiday dates cannot be predicted.
+
+## All tasks in Month
+
+<img src="docs/screenshots/sidebar.png" width="728" alt="Sidebar journal calendar and task list alongside the daily timeline">
+
+Below the month calendar, **All tasks** lists open Markdown tasks across the vault, including tasks without the timeline prefix. The collapsible groups are **Overdue**, **Today**, **Later**, and **No date**. They use the deadline, falling back to the scheduled date and then the start date. Browsing other months leaves these groups relative to today.
+
+Click the title to type in place. Enter inserts a line break. Press Command+Enter on macOS or Ctrl+Enter elsewhere, or click away to write the task to the note. Escape discards the edit. Additional lines use Markdown hard breaks and list indentation so the text stays under one checkbox.
+
+Click a checkbox to complete a task in its source note. Click the date, time, or calendar icon at the right of the row to choose or clear a date. Drag between two dates in either direction to set an inclusive multi-day span. Hold Command on macOS or Ctrl elsewhere to underline the title under the pointer, then click it to open the task’s original line. Right-click for the full task menu.
+
+Click a single date to open the time picker or choose **All day**. The picker displays the day's other tasks as a read-only background, including time allocated to multi-day tasks. Each card uses the full lane unless it overlaps another task. Drawing over a card changes only the selection. Choose a duration and hover to preview a matching block. Click to place it or drag vertically to draw a new range in five-minute steps. Hold Alt for one-minute steps. Drag the block to move it or its upper and lower edges to resize it. Pinch or use Ctrl + scroll to zoom around the pointer.
+
+Click either clock to open hour and minute wheels. Scroll over a number to adjust it directly, or type `09:07` or `0907` and use the arrow keys for one-minute adjustments. Changing the start shifts the end by the same amount, up to midnight. Choose **Apply** to save.
+
+Right-click the **All tasks** heading and choose **Add task**. The date defaults to today. A multi-day task goes in the first day’s note. Clear the date to put an undated task in today’s note. If the daily note is missing, confirm creation to use your configured template.
+
+## Daily notes
+
+Opening a daily note from the month calendar and creating a task in the timeline use the same folder, filename format, and template. The plugin uses Periodic Notes' daily settings when enabled there, or the Daily Notes core plugin settings otherwise. The **Daily note task section** setting can point to a heading such as `## Agenda` or to an existing Markdown comment marker. Leave it blank to append tasks. Previously written tasks stay in their source notes when you edit or move them.
+
+**Timeline task prefix** limits the timeline to checkboxes that begin with that text. A new timeline task gets the same prefix in Markdown. You can also choose whether the prefix appears on the cards. EssorN imports these choices from Wunderland Calendar if you haven't saved a prefix setting. Clear the prefix to show every scheduled task.
+
+Daily templates support `{{title}}`, `{{date}}`, `{{time}}`, `{{yesterday}}`, and `{{tomorrow}}`. Formatted and relative dates such as `{{date+1d:YYYY-MM-DD}}` use the day selected in the calendar. Templater expressions run when Templater is enabled with **Trigger Templater on new file creation**.
+
+By default, weekly notes use the settings from Periodic Notes or Calendar when available. Without either configuration, Month uses one Markdown file per ISO week in your daily note folder, such as `2026-W53.md`.
+Enable **Configure weekly notes in EssorN Calendar** in the plugin settings to set the folder, filename format, template, and week-number visibility directly. The first time you enable it, the fields start with the settings Month is currently using.
+In **Month calendar** settings, save your own words-per-dot threshold, first weekday, and display language. Inherited fields use the existing Calendar settings when available. Set the word threshold to 0 to hide solid dots. The first weekday and language also apply to localized week numbering in filenames and weekly templates. Moment’s ISO week tokens (`GGGG` and `W` or `WW`) retain ISO numbering.
+
+Weekly templates support Calendar’s weekday fields such as `{{monday:YYYY-MM-DD}}` and relative fields such as `{{date+1w:gggg-[W]ww}}`. The date and time fields use the selected week’s first day and the current clock time. With no explicit format, `{{title}}`, `{{date}}`, and `{{time}}` use the weekly filename format, including any folder segments in that format. Use `{{time:HH:mm}}` for the clock time alone.
+
+New daily and weekly notes inherit collapsed sections saved in their templates when Obsidian provides fold state.
+
+If the configured file is missing and there is exactly one matching filename below its folder, the sidebar opens that archived note. The timeline writes to that same file when adding a task for the date.
+
+An example timed task looks like this:
+
+```markdown
+- [ ] Sketch homepage #design 🛫 2026-12-16 09:30 📅 2026-12-16 10:15
+```
+
+The timeline also reads Dataview-style `[start:: 2026-12-16 09:30]` and `[due:: 2026-12-16 10:15]` fields. It preserves Markdown links, block IDs, and existing recurrence rules. Completing a recurring task in the timeline adds the next occurrence in its source note for common rules such as `every day`, `every weekend`, `every week on Monday, Wednesday`, and `every month on the last`. The task editor lets you choose a frequency, interval, weekdays or day of the month, and whether to advance from completion. Other recurrence rules stay in the note as Markdown metadata.
+
+Task processing stays inside the open vault. The plugin works offline and has no account requirement.
+
+Cancelled tasks remain in their Markdown notes and are excluded from the timeline and month totals.
+
+## Manual installation
+
+Use Obsidian 1.13.0 or later. Download `main.js`, `manifest.json`, and `styles.css` from the same [GitHub release](https://github.com/hhhynnn/EssorN-calendar/releases/latest). Put them in `.obsidian/plugins/essorn-calendar/` inside the vault where you want the plugin, then enable it under **Settings → Community plugins**.
+
+## Build
+
+Use Node.js 22.18 or newer.
+
+```sh
+npm ci
+npm run verify
+```
+
+The installable files are in `dist/`.
+
+## License
+
+[MIT](LICENSE). EssorN Calendar has its own source, styles, and assets. The earlier calendar workflow inspired the pointer shortcuts and Markdown compatibility.
