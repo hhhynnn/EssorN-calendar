@@ -1,167 +1,273 @@
-import { setIcon } from 'obsidian';
-import { t } from './labels.ts';
-import { parseRepeatSchedule, recurrenceDays, writeRepeatSchedule } from './recurrence.ts';
-import type { RepeatUnit } from './recurrence.ts';
+import { Modal, setIcon, type App } from 'obsidian';
+import { language, t } from './labels.ts';
+import { renderDateCalendar } from './task-date-picker.ts';
+import { calendarDate, dateKey, parseStamp, plusDays, type DateKey } from './time.ts';
+import { joinRule, lunarPattern, nextOccurrence, parseRepeatSchedule, pickedDates, recurrenceDays,
+  reviewStep, splitRule, writeRepeatSchedule, type RepeatRule, type RepeatSchedule, type RepeatUnit } from './recurrence.ts';
 
-const choices = [
-  ['day', 'Day', '天', 'Daily', '每天'],
-  ['week', 'Week', '周', 'Weekly', '每周'],
-  ['month', 'Month', '月', 'Monthly', '每月'],
-  ['year', 'Year', '年', 'Yearly', '每年'],
-  ['custom', 'Custom', '自定义', 'Custom', '自定义'],
-] as const;
+const units = ['day', 'week', 'month', 'year'] as const;
+const names = [t('Day', '天'), t('Week', '周'), t('Month', '月'), t('Year', '年')];
+const weekdays = [1, 2, 3, 4, 5, 6, 0];
+const weekName = (i: number) => t(recurrenceDays[i], '周' + '日一二三四五六'[i]);
+const none = t('Does not repeat', '不重复');
+const custom = t('Custom', '自定义重复');
+const shortDate = (day: DateKey) => new Intl.DateTimeFormat(language, { month: 'short', day: 'numeric' }).format(calendarDate(day));
 
-let editorCount = 0;
-
-function validCustomRule(value: string): boolean {
-  if (parseRepeatSchedule(value)) return true;
-  const base = value.toLowerCase().replace(/\s+when\s+done$/, '');
-  return /^every (?:weekday|weekend)$/.test(base) ||
-    recurrenceDays.some((day) => base === 'every ' + day.toLowerCase()) ||
-    customCalendarPattern(base);
+function presets(day: DateKey) {
+  const value = calendarDate(day);
+  const monthly = writeRepeatSchedule({ unit: 'month', interval: 1, weekdays: [], monthDay: value.getDate(), whenDone: false });
+  return [
+    ['', none, ''],
+    ['every day', t('Daily', '每天'), ''],
+    ['every week', t('Weekly', '每周'), weekName(value.getDay())],
+    [monthly, t('Monthly', '每月'), t('Day ', '') + value.getDate() + t('', ' 日')],
+    ['every year', t('Yearly', '每年'), shortDate(day)],
+    ['every weekday', t('Weekdays', '每周工作日'), t('Mon–Fri', '周一至周五')],
+    ['every weekend', t('Weekends', '每周末'), t('Sat–Sun', '周六、周日')],
+    ['every workday', t('Working days', '法定工作日'), t('China', '含调休上班日')],
+    ['every holiday', t('Public holidays', '法定节假日'), t('China', '按放假安排')],
+    [lunarPattern(day, false), t('Lunar monthly', '农历每月'), ''],
+    [lunarPattern(day, true), t('Lunar yearly', '农历每年'), ''],
+    ['ebbinghaus 0', t('Spaced review', '艾宾浩斯记忆法'), '1 · 2 · 4 · 7 · 15'],
+  ];
 }
 
-function customCalendarPattern(value: string): boolean {
-  const match = /^every\s+(?:(?:[1-9]\d*\s+)?months?|january|february|march|april|may|june|july|august|september|october|november|december)\s+on\s+(?:the\s+)?(.+)$/.exec(value);
-  if (!match) return false;
-  return /^(?:[1-9]|[12]\d|3[01])(?:st|nd|rd|th)?$/.test(match[1]) ||
-    match[1].split(' ').length === 2 && recurrenceDays.some((day) => match[1].endsWith(' ' + day.toLowerCase())) &&
-    /^(?:[1-5](?:st|nd|rd|th)?|first|second|third|fourth|fifth|last) /.test(match[1]);
+function caption(pattern: string, day: DateKey) {
+  if (!pattern) return none;
+  const preset = presets(day).find(([rule]) => rule === pattern);
+  if (preset) return [preset[1], preset[2]].filter(Boolean).join(' · ');
+  if (reviewStep(pattern) !== null) return t('Spaced review', '艾宾浩斯记忆法');
+  if (pattern.startsWith('every lunar ')) return pattern.includes('year') ? t('Lunar yearly', '农历每年') : t('Lunar monthly', '农历每月');
+  const dates = pickedDates(pattern);
+  if (dates.length) {
+    const upcoming = dates.filter(d => d > day);
+    return t('Selected dates', '自选日期') + ' · ' + (upcoming.length ?
+      upcoming.map(d => d.slice(0, 4) === day.slice(0, 4) ? shortDate(d) : d).join('、') : t('Last occurrence', '最后一次'));
+  }
+  const schedule = parseRepeatSchedule(pattern);
+  if (!schedule) {
+    const name = recurrenceDays.findIndex(v => 'every ' + v.toLowerCase() === pattern.toLowerCase());
+    return name < 0 ? pattern : t('Every ', '每') + weekName(name);
+  }
+  const { interval, unit, weekdays: picked, monthDay, whenDone } = schedule;
+  const freq = interval === 1 ? t('Every ' + unit, '每' + names[units.indexOf(unit)]) :
+    t('Every ' + interval + ' ' + unit + 's', '每 ' + interval + ' ' + names[units.indexOf(unit)]);
+  const detail = unit === 'week' ? weekdays.filter(i => picked.includes(i)).map(weekName).join('、') :
+    monthDay === 'last' ? t('Last day', '最后一天') : monthDay ? t('Day ' + monthDay, monthDay + ' 日') : '';
+  return [whenDone ? t('After completion', '完成后') : '', freq, detail].filter(Boolean).join(' · ');
 }
 
-export function taskRepeatEditor(form: HTMLElement, original: string) {
-  const key = `ecn-repeat-${++editorCount}`;
-  const parsed = parseRepeatSchedule(original);
-  const preset = parsed && parsed.interval === 1 && parsed.weekdays.length <= 1 &&
-    (parsed.monthDay === undefined || parsed.monthDay === 1);
-  let expanded = Boolean(original);
-  let edited = false;
-  const pickedDays = new Set(parsed?.weekdays);
-  const section = form.createDiv({ cls: 'ecn-repeat' });
-  const header = section.createDiv({ cls: 'ecn-repeat-header' });
-  const toggle = header.createEl('button', { cls: 'ecn-repeat-toggle', attr: { type: 'button', 'aria-controls': key } });
-  const chevron = toggle.createSpan({ cls: 'ecn-repeat-chevron' });
-  setIcon(chevron.createSpan(), 'chevron-right');
-  toggle.createSpan({ cls: 'ecn-task-section-label', text: t('Recurrence', '重复设置') });
-  const summary = toggle.createSpan({ cls: 'ecn-repeat-summary' });
-  const clear = header.createEl('button', { cls: 'ecn-repeat-clear', text: t('× Clear', '× 清除'), attr: { type: 'button' } });
+export function repeatSummary(rule: string, day: DateKey) {
+  const { pattern, count, until } = splitRule(rule);
+  const end = count ? t(count + ' occurrences', '共 ' + count + ' 次') : until ? t('Until ', '截至 ') + until : '';
+  return [caption(pattern, day), end].filter(Boolean).join(' · ');
+}
 
-  const panel = section.createDiv({ cls: 'ecn-repeat-panel', attr: { id: key } });
-  const frequency = panel.createDiv({ cls: 'ecn-repeat-frequency' });
-  frequency.createSpan({ text: t('Every', '每') });
-  const interval = frequency.createEl('input', { type: 'number', cls: 'ecn-repeat-interval', attr: {
-    min: '1', max: '365', 'aria-label': t('Repeat interval', '重复间隔'),
-  } });
-  const unit = frequency.createEl('select', { attr: { 'aria-label': t('Frequency', '重复频率') } });
-  const none = t('No repeat', '不重复');
-  unit.createEl('option', { value: '', text: none });
-  for (const [value, en, zh] of choices) unit.createEl('option', { value, text: t(en, zh) });
-  const manual = frequency.createEl('input', { type: 'text', cls: 'ecn-repeat-manual', attr: {
-    'aria-label': t('Custom recurrence rule', '自定义重复规则'),
-    placeholder: t('e.g. every week on Monday when done', '如 every week on Monday when done'),
-  } });
-  const weekdays = frequency.createDiv({ cls: 'ecn-repeat-weekdays' });
-  const dayButtons = recurrenceDays.map((name, day) =>
-    weekdays.createEl('button', {
-      text: t(name.slice(0, 3), '日一二三四五六'[day]),
-      attr: { type: 'button', 'aria-label': t(name, `星期${'日一二三四五六'[day]}`) },
-    }));
-  const monthDay = frequency.createEl('input', { type: 'number', cls: 'ecn-repeat-month-day', attr: {
-    min: '1', max: '31', placeholder: t('Day', '日期'), 'aria-label': t('Day of the month', '每月日期'),
-  } });
+function action(host: HTMLElement, text: string, cls: string, run: () => void, pressed?: boolean) {
+  const button = host.createEl('button', { text, cls, attr: { type: 'button' } });
+  if (pressed !== undefined) button.setAttribute('aria-pressed', String(pressed));
+  button.onclick = run;
+  return button;
+}
 
-  const mode = panel.createDiv({ cls: 'ecn-repeat-mode', attr: { role: 'group', 'aria-label': t('Repeat mode', '重复方式') } });
-  mode.createSpan({ text: t('Repeat mode:', '重复方式：') });
-  const radio = (label: string, value: string, tooltip?: string) => {
-    const id = `${key}-${value}`;
-    const input = mode.createEl('input', { type: 'radio', attr: { id, name: `${key}-mode` } });
-    mode.createEl('label', { text: label, attr: { for: id, ...(tooltip ? { title: tooltip } : {}) } });
-    return input;
+export function taskRepeatEditor(form: HTMLElement, app: App, original: string, day: () => DateKey) {
+  let rule = original;
+  const row = form.createDiv({ cls: 'ecn-repeat' });
+  const heading = row.createDiv({ cls: 'ecn-repeat-heading' });
+  setIcon(heading.createSpan(), 'repeat-2');
+  heading.createSpan({ text: t('Repeat', '重复') });
+  const apply = (next: string) => { rule = next; refresh(); };
+  const toggle = action(row, '', 'ecn-repeat-toggle', () => new RepeatDialog(app, rule, day(), apply).open());
+  const text = toggle.createSpan({ cls: 'ecn-repeat-summary' });
+  setIcon(toggle.createSpan(), 'chevron-right');
+  const clear = action(row, '', 'ecn-repeat-clear', () => apply(''));
+  clear.setAttribute('aria-label', t('Clear repeat', '清除重复'));
+  setIcon(clear, 'x');
+  const refresh = () => {
+    text.textContent = toggle.title = repeatSummary(rule, day());
+    clear.hidden = !rule;
+    toggle.toggleClass('is-active', !!rule);
   };
-  const fixed = radio(t('Repeat on fixed date', '按固定日期重复'), 'fixed');
-  const whenDone = radio(t('Recalculate after completion', '完成后重新计算'), 'done',
-    t('The next task date is calculated from the completion date.', '下次任务的日期从完成当天算起。'));
-  const preview = panel.createDiv({ cls: 'ecn-repeat-preview', attr: { role: 'status' } });
-  const help = panel.createDiv({ cls: 'ecn-repeat-help' });
-  help.createDiv({ text: t('Supported rules:', '支持的规则：') });
-  help.createDiv({ text: 'every day · every weekday · every weekend\nevery 2 weeks on Monday, Friday\nevery month on the 15th · every month on the last\nevery year · every day when done' });
-  const error = panel.createDiv({ cls: 'ecn-repeat-error', text: t('Invalid rule format', '规则格式不正确'), attr: { role: 'alert' } });
+  return { refresh, read: () => rule };
+}
 
-  interval.value = String(parsed?.interval ?? 1);
-  unit.value = preset ? parsed.unit : original ? 'custom' : '';
-  manual.value = original;
-  monthDay.value = typeof parsed?.monthDay === 'number' ? String(parsed.monthDay) : '';
-  whenDone.checked = parsed?.whenDone ?? /\swhen\s+done$/i.test(original);
-  fixed.checked = !whenDone.checked;
+class RepeatDialog extends Modal {
+  private spec: RepeatRule;
+  private schedule: RepeatSchedule;
+  private dates: Set<DateKey>;
+  private editing: boolean;
+  private mode: 'due' | 'done' | 'dates';
+  private summary!: HTMLElement;
+  private ok!: HTMLButtonElement;
 
-  const read = () => {
-    if (!edited) return { value: original, valid: true };
-    if (!unit.value) return { value: '', valid: true };
-    if (unit.value === 'custom') {
-      const value = manual.value.trim();
-      return { value, valid: !value || validCustomRule(value) };
+  constructor(app: App, original: string, private day: DateKey, private apply: (rule: string) => void) {
+    super(app);
+    this.spec = splitRule(original);
+    const { pattern } = this.spec;
+    const parsed = parseRepeatSchedule(pattern);
+    this.schedule = parsed ?? { unit: 'day', interval: 1, weekdays: [], whenDone: false };
+    this.dates = new Set(pickedDates(pattern).filter(d => d > day));
+    this.mode = pattern.startsWith('on dates ') ? 'dates' : parsed?.whenDone ? 'done' : 'due';
+    this.editing = this.mode === 'dates' || (!!parsed && !presets(day).some(([rule]) => rule === pattern));
+  }
+
+  onOpen() {
+    this.modalEl.addClass('ecn-repeat-modal');
+    this.scope.register(['Mod'], 'Enter', () => { this.ok.click(); return false; });
+    this.render();
+  }
+
+  private render() {
+    this.setTitle(this.editing ? custom : t('Repeat', '重复'));
+    const root = this.contentEl;
+    root.empty();
+    const body = root.createDiv({ cls: 'ecn-r-body' });
+    if (this.editing) this.customize(body);
+    else this.choices(body);
+    if ((this.editing ? this.mode !== 'dates' : !!this.spec.pattern)) this.ends(body);
+    this.summary = body.createDiv({ cls: 'ecn-r-preview', attr: { 'aria-live': 'polite' } });
+    const footer = root.createDiv({ cls: 'ecn-edit-actions' });
+    if (this.editing) action(footer, t('Presets', '返回预设'), 'ecn-r-back', () => {
+      this.editing = false;
+      this.render();
+    });
+    action(footer, t('Cancel', '取消'), 'ecn-edit-cancel', () => this.close());
+    this.ok = action(footer, t('Done', '确定'), 'mod-cta', () => {
+      this.apply(this.value());
+      this.close();
+    });
+    this.preview();
+  }
+
+  private choices(body: HTMLElement) {
+    const items = presets(this.day);
+    const current = this.spec.pattern;
+    const group = body.createDiv({ cls: 'ecn-r-choices' });
+    for (const [rule, name, note] of items) {
+      const active = current === rule || (rule === 'ebbinghaus 0' && reviewStep(current) !== null);
+      const button = action(group, '', 'ecn-r-choice', () => {
+        this.spec.pattern = active ? current : rule;
+        const parsed = parseRepeatSchedule(rule);
+        if (parsed) { this.schedule = parsed; this.mode = 'due'; }
+        this.render();
+      }, active);
+      button.createSpan({ text: name });
+      if (note) button.createEl('small', { text: note });
     }
-    const count = Number(interval.value || 1);
-    const day = monthDay.value ? Number(monthDay.value) : undefined;
-    const monthValid = day === undefined || (Number.isInteger(day) && day >= 1 && day <= 31);
-    const valid = Number.isInteger(count) && count >= 1 && count <= 365 && (unit.value !== 'month' || monthValid);
-    return { value: valid ? writeRepeatSchedule({
-      unit: unit.value as RepeatUnit, interval: count, weekdays: [...pickedDays], monthDay: day, whenDone: whenDone.checked,
-    }) : '', valid };
-  };
+    const more = action(body, custom, 'ecn-r-more', () => { this.editing = true; this.render(); });
+    setIcon(more.createSpan(), 'chevron-right');
+  }
 
-  const render = () => {
-    toggle.setAttribute('aria-expanded', String(expanded));
-    header.setAttribute('data-expanded', String(expanded));
-    panel.hidden = !expanded;
-    clear.hidden = !unit.value;
-    manual.hidden = unit.value !== 'custom';
-    weekdays.hidden = unit.value !== 'week';
-    monthDay.hidden = unit.value !== 'month';
-    for (const [day, button] of dayButtons.entries()) button.setAttribute('aria-pressed', String(pickedDays.has(day)));
-    const choice = choices.find(([value]) => value === unit.value);
-    const count = Number(interval.value);
-    summary.textContent = choice ? count > 1 ? t(`Every ${count} ${choice[1]}`, `每 ${count} ${choice[2]}`)
-      : t(choice[3], choice[4]) : none;
-    const { value, valid } = read();
-    preview.textContent = valid && value ? value : 'No repeat';
-    error.hidden = valid;
-  };
-  const change = () => { edited = true; render(); };
 
-  toggle.addEventListener('click', () => { expanded = !expanded; render(); });
-  clear.addEventListener('click', () => {
-    unit.value = '';
-    interval.value = '1';
-    manual.value = '';
-    monthDay.value = '';
-    pickedDays.clear();
-    fixed.checked = true;
-    whenDone.checked = false;
-    toggle.focus();
-    change();
-  });
-  unit.addEventListener('change', () => {
-    pickedDays.clear();
-    monthDay.value = '';
-    if (unit.value === 'custom') {
-      const count = Number(interval.value || 1);
-      manual.value = writeRepeatSchedule({ unit: 'week', interval: count, weekdays: [], whenDone: whenDone.checked });
+  private customize(body: HTMLElement) {
+    const tabs = body.createDiv({ cls: 'ecn-r-tabs' });
+    for (const [id, title] of [['due', t('Due date', '到期重复')], ['done', t('Completion', '完成重复')],
+      ['dates', t('Pick dates', '自选日期')]] as const) {
+      action(tabs, title, '', () => { this.mode = id; this.render(); }, id === this.mode);
     }
-    change();
-  });
-  for (const input of [interval, monthDay, manual]) input.addEventListener('input', change);
-  for (const [day, button] of dayButtons.entries()) button.addEventListener('click', () => {
-    if (pickedDays.has(day)) pickedDays.delete(day);
-    else pickedDays.add(day);
-    change();
-  });
-  for (const input of [fixed, whenDone]) input.addEventListener('change', () => {
-    if (unit.value === 'custom' && manual.value.trim()) {
-      manual.value = manual.value.trim().replace(/\s+when\s+done$/i, '') + (whenDone.checked ? ' when done' : '');
+    if (this.mode === 'dates') {
+      const panel = body.createDiv({ cls: 'ecn-date-popover ecn-embedded-calendar' });
+      const mark = renderDateCalendar(panel, [...this.dates][0] ?? this.day, date => {
+        if (this.dates.has(date)) this.dates.delete(date);
+        else this.dates.add(date);
+        mark();
+        this.preview();
+      }, undefined, { active: date => this.dates.has(date), after: this.day });
+      return;
     }
-    change();
-  });
-  render();
-  return { read };
+
+    const row = body.createDiv({ cls: 'ecn-r-frequency' });
+    row.createSpan({ text: t('Every', '每') });
+    const schedule = this.schedule;
+    const interval = row.createEl('input', { type: 'number', cls: 'ecn-repeat-interval', attr: {
+      min: '1', max: '365', 'aria-label': t('Interval', '重复间隔'),
+    } });
+    interval.value = String(schedule.interval);
+    interval.oninput = () => { schedule.interval = interval.valueAsNumber; this.preview(); };
+    const unit = row.createEl('select', { attr: { 'aria-label': t('Unit', '重复单位') } });
+    units.forEach((id, i) => unit.createEl('option', { value: id, text: names[i] }));
+    unit.value = schedule.unit;
+    unit.onchange = () => { schedule.unit = unit.value as RepeatUnit; this.render(); };
+
+    if (schedule.unit === 'week') {
+      const picker = body.createDiv({ cls: 'ecn-repeat-weekdays' });
+      for (const day of weekdays) {
+        const picked = schedule.weekdays.includes(day);
+        const button = action(picker, t(recurrenceDays[day].slice(0, 2), weekName(day).slice(1)), '', () => {
+          if (schedule.weekdays.includes(day)) schedule.weekdays = schedule.weekdays.filter(value => value !== day);
+          else schedule.weekdays.push(day);
+          button.setAttribute('aria-pressed', String(schedule.weekdays.includes(day)));
+          this.preview();
+        }, picked);
+        button.setAttribute('aria-label', weekName(day));
+      }
+    }
+    if (schedule.unit === 'month') {
+      const day = row.createEl('select', { attr: { 'aria-label': t('Day of month', '每月日期') } });
+      day.createEl('option', { value: '', text: t('Same day', '同日') });
+      for (let i = 1; i <= 31; i++) day.createEl('option', { value: String(i), text: t('Day ' + i, i + ' 日') });
+      day.createEl('option', { value: 'last', text: t('Last day', '最后一天') });
+      day.value = String(schedule.monthDay ?? '');
+      day.onchange = () => {
+        schedule.monthDay = day.value === 'last' ? 'last' : Number(day.value) || undefined;
+        this.preview();
+      };
+    }
+  }
+
+  private ends(host: HTMLElement) {
+    const row = host.createDiv({ cls: 'ecn-r-ends' });
+    row.createSpan({ text: t('Ends', '结束重复') });
+    const choice = row.createEl('select', { attr: { 'aria-label': t('Ends', '结束重复') } });
+    choice.createEl('option', { value: '', text: t('Never', '永不') });
+    choice.createEl('option', { value: 'day', text: t('On date', '按日期') });
+    choice.createEl('option', { value: 'count', text: t('After', '按次数') });
+    const spec = this.spec;
+    choice.value = spec.until !== undefined ? 'day' : spec.count !== undefined ? 'count' : '';
+    choice.onchange = () => {
+      spec.until = choice.value === 'day' ? plusDays(this.day, 30) : undefined;
+      spec.count = choice.value === 'count' ? 5 : undefined;
+      this.render();
+    };
+    if (spec.until !== undefined) {
+      const end = row.createEl('input', { type: 'date', attr: { min: this.day, 'aria-label': t('Last day', '结束日期') } });
+      end.value = spec.until;
+      end.oninput = () => { spec.until = end.value; this.preview(); };
+    }
+    if (spec.count !== undefined) {
+      const count = row.createEl('input', { type: 'number', attr: {
+        min: '1', max: '999999', 'aria-label': t('Occurrences including this task', '含本次在内的总次数'),
+      } });
+      count.value = String(spec.count);
+      count.oninput = () => { spec.count = count.valueAsNumber; this.preview(); };
+    }
+  }
+
+  private value() {
+    if (!this.editing) return this.spec.pattern ? joinRule(this.spec) : '';
+    if (this.mode === 'dates') return 'on dates ' + [...this.dates].sort().join(', ');
+    return joinRule({ ...this.spec, pattern: writeRepeatSchedule({ ...this.schedule, whenDone: this.mode === 'done' }) });
+  }
+
+  private preview() {
+    const { until, count } = this.spec;
+    const isDates = this.editing && this.mode === 'dates';
+    const n = this.schedule.interval;
+    const value = this.value();
+    let issue = '';
+    if (isDates && !this.dates.size) issue = t('Pick future dates after ', '请选择晚于以下日期的重复日 · ') + this.day;
+    else if (this.editing && !isDates && (!Number.isInteger(n) || n < 1 || n > 365)) issue = t('Use an interval of 1–365.', '重复间隔应为 1 到 365 的整数。');
+    else if (!isDates && value && until !== undefined && (!parseStamp(until) || until < this.day)) issue = t('Enter a valid end date.', '结束日期不能早于本次任务。');
+    else if (!isDates && value && count !== undefined && (!Number.isInteger(count) || count < 1 || count > 999999)) issue = t('Enter a positive count.', '请输入 1 至 999999 的整数次数。');
+    this.ok.disabled = !!issue;
+    this.summary.toggleClass('is-error', !!issue);
+    this.summary.textContent = issue || repeatSummary(value, this.day);
+    if (!value || issue) return;
+    const next = nextOccurrence(value, this.day, this.day);
+    const note = this.summary.createEl('small');
+    if (/\swhen\s+done$/i.test(splitRule(value).pattern)) note.textContent = t('The next date is based on the completion date. The time of day stays the same.', '按实际完成日期推算下次日期，时段保持不变。');
+    else if (next) note.textContent = t('Next · ', '下次 · ') + next + (count && !isDates ? t(' (count includes this task)', '（次数含本次）') : '');
+    else if (count === 1 || until) note.textContent = t('Ends with this task', '本次任务后结束');
+    else note.textContent = t('No next date available for this rule.', '暂时无法推算下一次日期。');
+  }
 }

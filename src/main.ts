@@ -1,11 +1,16 @@
 import { Notice, Plugin, PluginSettingTab, TFile, moment } from 'obsidian';
 import type { App, Events, SettingDefinition, SettingDefinitionItem } from 'obsidian';
 import { chinese, t } from './labels.ts';
-import { defaultLabels, defaults, formatLabels, normalizeLabels, normalizeMonthSettings, normalizeTaskPrefix, normalizeWeeklyNotes, parseLabelText, saneRange, usualRange, weekdays } from './settings.ts';
+import { defaultLabels, defaults, normalizeLabels, normalizeMonthSettings, normalizeTaskPrefix, normalizeWeeklyNotes, saneRange, usualRange, weekdays } from './settings.ts';
 import type { MonthSettings, Settings, TimelineLabel, WeekStart, WeeklyNoteSettings } from './settings.ts';
 import { legacyTaskMarker, TaskStore } from './store.ts';
+import { TimelineLabelsDialog } from './label-dialog.ts';
 import { CalendarView } from './timeline.ts';
-import { calendarKinds, CalendarSidebar, viewTypes, type CalendarKind } from './sidebar.ts';
+import { calendarKinds, CalendarSidebar, parallelViewType, viewTypes, type CalendarKind } from './sidebar.ts';
+import type { Mode } from './planner-tools.ts';
+import { dayWidth } from './timeline-layout.ts';
+import { ParallelView } from './parallel.ts';
+import { maxHour } from './parallel-layout.ts';
 import type { DateKey, Range } from './time.ts';
 
 export default class EssorNCalendar extends Plugin {
@@ -20,6 +25,15 @@ export default class EssorNCalendar extends Plugin {
     const marker = savedPrefix === undefined ? await legacyTaskMarker(this.app.vault) : undefined;
     const range = saneRange(saved?.range) ?? defaults.range;
     this.preferences = {
+      allDayOrder: saved?.allDayOrder,
+      timelineLayout: saved?.timelineLayout === 'lanes' ? 'lanes' : 'list',
+      timelineDayWidth: dayWidth(saved?.timelineDayWidth),
+      parallelReturnTop: typeof saved?.parallelReturnTop === 'number' && Number.isFinite(saved.parallelReturnTop)
+        ? Math.max(0, saved.parallelReturnTop) : undefined,
+      weekHourHeight: saved?.weekHourHeight === 'fit' || (typeof saved?.weekHourHeight === 'number' &&
+        saved.weekHourHeight > 0 && saved.weekHourHeight <= maxHour) ? saved.weekHourHeight : undefined,
+      weekAllDayRows: typeof saved?.weekAllDayRows === 'number' && Number.isSafeInteger(saved.weekAllDayRows) &&
+        saved.weekAllDayRows > 0 ? saved.weekAllDayRows : undefined,
       range,
       usual: usualRange(saved?.usual, range),
       heading: typeof saved?.heading === 'string' ? saved.heading : defaults.heading,
@@ -38,17 +52,31 @@ export default class EssorNCalendar extends Plugin {
     const workspaceEvents: Events = this.app.workspace;
     this.registerEvent(workspaceEvents.on('periodic-notes:settings-updated', () => this.refresh('journal-settings')));
     this.sidebar = new CalendarSidebar(this.app.workspace);
+    this.registerView(parallelViewType, leaf => new ParallelView(leaf, {
+      store: this.store, settings: this.preferences,
+      setLabels: labels => this.setLabels(labels),
+      saveWeek: changes => this.saveSettings(changes),
+    }));
     for (const kind of calendarKinds) {
       this.registerView(viewTypes[kind], (leaf) => new CalendarView(leaf, {
         store: this.store,
         settings: this.preferences,
         setHours: (range, usual) => this.setHours(range, usual),
         setLabels: (labels) => this.setLabels(labels),
+        setOrder: (date, keys) => this.saveSettings(saved => ({
+          allDayOrder: { ...saved.allDayOrder, [date]: keys },
+        })),
         syncDay: day => { void this.syncDay(kind, day).catch(showError); },
       }, kind));
     }
     this.registerHoverLinkSource(viewTypes.month, { display: 'EssorN Calendar', defaultMod: true });
-    this.addRibbonIcon('calendar-clock', t('Open EssorN Calendar', '打开 EssorN Calendar'), () => this.sidebar.openBoth().catch(showError));
+    this.addRibbonIcon('calendar-clock', t('Toggle EssorN Calendar', '打开或关闭 EssorN Calendar'), () => this.sidebar.toggleCalendar().catch(showError));
+    const openPlanner = (mode: Mode) => this.sidebar.openParallel().then(leaf => {
+      if (leaf.view instanceof ParallelView) leaf.view.showMode(mode);
+    }).catch(showError);
+    this.addCommand({ id: 'open-parallel', name: t('Open week view', '打开周视图'), callback: () => openPlanner('week') });
+    this.addCommand({ id: 'open-month-view', name: t('Open month view', '打开月视图'), callback: () => openPlanner('month') });
+    this.addCommand({ id: 'open-all-day-timeline', name: t('Open all-day timeline', '打开全天时间线'), callback: () => openPlanner('timeline') });
     this.addCommand({ id: 'open-month', name: t('Open month calendar', '打开月历'), callback: () => this.reveal('month').catch(showError) });
     this.addCommand({ id: 'open-timeline', name: t('Open timeline', '打开时间线'), callback: () => this.reveal('timeline').catch(showError) });
     this.addCommand({ id: 'add-task', name: t('Add a timeline task', '添加时间线任务'),
@@ -61,6 +89,7 @@ export default class EssorNCalendar extends Plugin {
         if (file) void this.reveal('month').then(view => view?.revealActiveJournal(file)).catch(showError);
       },
     });
+    this.addCommand({ id: 'label-settings', name: t('Label settings', '标签设置'), callback: () => this.openLabels() });
     this.addSettingTab(new CalendarSettings(this.app, this));
     this.app.workspace.onLayoutReady(() => {
       const read = (file: TFile) => { void this.store.refresh(file).catch((failure: unknown) => console.error('EssorN Calendar could not read a note.', failure)); };
@@ -81,12 +110,25 @@ export default class EssorNCalendar extends Plugin {
 
   onunload() { this.store?.clear(); }
 
-  private setHours(range: Range, usual: Range) {
-    return this.saveSettings({ range, usual });
+  private async setHours(range: Range, usual: Range) {
+    await this.saveSettings({ range, usual });
+    this.refreshParallel();
+  }
+
+  private refreshParallel(updateRule = false) {
+    for (const leaf of this.app.workspace.getLeavesOfType(parallelViewType)) {
+      if (!(leaf.view instanceof ParallelView)) continue;
+      if (updateRule) void leaf.view.loadWeekRule().catch(showError);
+      leaf.view.refresh();
+    }
   }
 
   setHeading(heading: string) {
     return this.saveSettings({ heading });
+  }
+
+  openLabels() {
+    new TimelineLabelsDialog(this.app, this.preferences.labels ?? defaultLabels(chinese), labels => this.setLabels(labels)).open();
   }
 
   async setLabels(labels: TimelineLabel[]) {
@@ -152,6 +194,7 @@ export default class EssorNCalendar extends Plugin {
   }
 
   private refresh(reason: 'layout' | 'notes' | 'journal-settings' = 'layout') {
+    this.refreshParallel(reason === 'journal-settings');
     if (reason === 'journal-settings') this.store.cancelJournalOpen();
     for (const kind of calendarKinds) {
       for (const leaf of this.app.workspace.getLeavesOfType(viewTypes[kind])) {
@@ -210,25 +253,9 @@ class CalendarSettings extends PluginSettingTab {
       },
       {
         name: t('Timeline labels', '时间线标签'),
-        desc: t('Enter one tag and its hex color per line, separated by a space.', '每行填写一个标签和十六进制颜色，中间用空格分隔。'),
-        render: (setting) => {
-          setting.addTextArea((field) => {
-            field.setValue(formatLabels(this.plugin.preferences.labels ?? defaultLabels(chinese)));
-            field.inputEl.rows = 4;
-            field.inputEl.addEventListener('change', () => {
-              const input = field.getValue();
-              const labels = parseLabelText(input);
-              if (!labels) {
-                new Notice(t('Enter a tag and a color such as #task #557FBA on each line.', '请按「#任务 #557FBA」的格式每行填写一个标签。'));
-                return;
-              }
-              void this.plugin.setLabels(labels).then(() => {
-                if (field.getValue() === input) field.setValue(formatLabels(labels));
-              }).catch((error: unknown) => {
-                new Notice(error instanceof Error ? error.message : String(error));
-              });
-            });
-          });
+        desc: t('Manage reusable task labels and preview calendar colors.', '管理常用任务标签，预览不同状态下的日程颜色。'),
+        render: setting => {
+          setting.addButton(button => button.setButtonText(t('Label settings', '标签设置')).onClick(() => this.plugin.openLabels()));
         },
       },
       {

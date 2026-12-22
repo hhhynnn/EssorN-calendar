@@ -57,6 +57,9 @@ test('dragging from 18:50 or 18:55 keeps the 18:45–19:00 preview in either dir
 
 test('classifies edges, plain input, touch, and move modifiers separately', () => {
   assert.equal(pickGesture(false, undefined, mouse), 'create');
+  assert.equal(pickGesture(false, undefined, { ...mouse, altKey: true }), 'marquee');
+  assert.equal(pickGesture(false, undefined, { ...mouse, ctrlKey: true }), undefined);
+  assert.equal(pickGesture(false, undefined, { ...mouse, altKey: true, pointerType: 'touch' }), undefined);
   assert.equal(pickGesture(true, 'start', mouse), 'start');
   assert.equal(pickGesture(true, 'end', mouse), 'end');
   assert.equal(pickGesture(true, undefined, { ...mouse, pointerType: 'touch' }), 'touch');

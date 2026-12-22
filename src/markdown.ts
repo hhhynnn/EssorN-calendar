@@ -1,5 +1,6 @@
-import { DAY_MINUTES, compareStamp, parseStamp, plusDays, writeStamp } from './time.ts';
-import { daysBetween, nextOccurrence } from './recurrence.ts';
+import { shiftSlots } from './slots.ts';
+import { compareStamp, parseStamp, plusDays, writeStamp } from './time.ts';
+import { daysBetween, nextRepetition } from './recurrence.ts';
 import type { DateKey, Stamp } from './time.ts';
 
 const fields = {
@@ -192,8 +193,10 @@ export function parseTask(raw: string, line: number): Task | null {
     const trimmed = remainder.trim();
     const hasDate = dateFields.has(field);
     const standalone = ['highest', 'high', 'medium', 'low', 'lowest'].includes(field);
-    const value = inline !== undefined ? inline : hasDate ? (dateValue.exec(trimmed)?.[1] ?? '') : standalone ? '' : trimmed;
-    const consumed = inline !== undefined || standalone ? 0 : hasDate && value ? remainder.length - remainder.trimStart().length + value.length : remainder.trimEnd().length;
+    // Tags after an emoji repeat rule belong to the task, even when the rule changes.
+    const rule = field === 'repeat' ? trimmed.split(/\s+(?=#[\p{L}\p{N}_-])/u, 1)[0] : trimmed;
+    const value = inline !== undefined ? inline : hasDate ? (dateValue.exec(trimmed)?.[1] ?? '') : standalone ? '' : rule;
+    const consumed = inline !== undefined || standalone ? 0 : (hasDate || field === 'repeat') && value ? remainder.length - remainder.trimStart().length + value.length : remainder.trimEnd().length;
     const suffix = remainder.slice(consumed).trimEnd();
     tokens.push({ field, value, raw: core.slice(marker.index, markerEnd + remainder.trimEnd().length), suffix });
   }
@@ -430,27 +433,34 @@ function removeTagsFromMetadata(task: Task, matches: (tag: string) => boolean): 
   }) };
 }
 
+function shiftDateFields(task: Task, dayOffset: number, edits: Map<Field, string | null>) {
+  for (const key of ['start', 'due', 'scheduled'] as const) {
+    const stamp = tokenStamp(task.tokens, key);
+    if (!stamp) continue;
+    edits.set(key, writeStamp({ date: plusDays(stamp.date, dayOffset), minute: stamp.minute }));
+  }
+}
+
+// Move the whole schedule, preserving missing fields, times and the original checkbox.
+export function moveAllDayTask(task: Task, dayOffset: number, today: DateKey): string {
+  if (!dayOffset) return task.raw;
+  const edits = new Map<Field, string | null>();
+  shiftDateFields(task, dayOffset, edits);
+  return formatWithUpdates({ ...task, tail: shiftSlots(task.tail, dayOffset) }, task.title, task.status, edits, today);
+}
+
 export function nextTaskLine(task: Task, completed: Stamp): string | null {
   const rule = fieldValue(task, 'repeat');
   const planned = task.end ?? task.start;
   if (!planned) return null;
-  const nextDay = nextOccurrence(rule, planned.date, completed.date);
-  if (!nextDay) return null;
-  const dayOffset = daysBetween(planned.date, nextDay);
-  const clockOffset = /\swhen\s+done$/i.test(rule.trim()) && completed.minute !== null
-    ? completed.minute - (planned.minute ?? 0) : 0;
+  const repetition = nextRepetition(rule, planned.date, completed.date);
+  if (!repetition) return null;
+  // Completion can anchor the date. Move every field by the same number of calendar days.
+  const dayOffset = daysBetween(planned.date, repetition.date);
   const edits = new Map<Field, string | null>([['id', null], ['completion', null], ['cancelled', null], ['created', null]]);
-  for (const key of ['start', 'due', 'scheduled'] as const) {
-    const stamp = tokenStamp(task.tokens, key);
-    if (!stamp) continue;
-    const shifted = (stamp.minute ?? 0) + clockOffset;
-    const extraDays = clockOffset ? Math.floor(shifted / DAY_MINUTES) : 0;
-    edits.set(key, writeStamp({
-      date: plusDays(stamp.date, dayOffset + extraDays),
-      minute: stamp.minute === null ? null : shifted - extraDays * DAY_MINUTES,
-    }));
-  }
-  const next = { ...task, tail: task.tail.replace(/\s+\^[\w-]+(?=\s|$)/g, '') };
+  if (repetition.rule !== rule) edits.set('repeat', repetition.rule);
+  shiftDateFields(task, dayOffset, edits);
+  const next = { ...task, tail: shiftSlots(task.tail, dayOffset).replace(/\s+\^[\w-]+(?=\s|$)/g, '') };
   return formatWithUpdates(next, task.title, ' ', new Map(), completed.date, edits);
 }
 
@@ -466,6 +476,12 @@ export function validateDraft(draft: TaskEdit): draft is Draft {
     validTaskTitle(draft.title) &&
     compareStamp(draft.start, draft.end) < 0,
   );
+}
+
+export function validateNewTask(draft: TaskEdit): draft is Draft {
+  return draft.start?.minute === null && draft.end?.minute === null
+    ? validTaskTitle(draft.title) && draft.start.date <= draft.end.date
+    : validateDraft(draft);
 }
 
 export function validateAllDayEdit({ title, start, end }: TaskEdit): boolean {
@@ -504,20 +520,34 @@ function findCurrentLine(tasks: Task[], task: TaskLocation): number {
 
 export function replaceLine(text: string, task: Task, replacement: string | null, successor?: string | null,
   continuation = task.continuation): string {
-  const line = currentLine(text, task);
-  const count = 1 + (task.continuation?.length ?? 0);
+  return replaceTaskLines(text, [{ task, replacement, successor, continuation }]);
+}
+
+export function replaceTaskLines(text: string, changes: Array<{
+  task: Task; replacement: string | null; successor?: string | null; continuation?: string[];
+}>): string {
+  // Locate every task in the same snapshot before insertions or deletions shift lines.
+  const tasks = parseTasks(text);
+  const edits = changes.map(change => ({ ...change, line: findCurrentLine(tasks, change.task) }))
+    .sort((a, b) => b.line - a.line);
   // Keep original line endings, including mixed CRLF/LF and the final newline.
   const segments = text.match(/[^\n]*(?:\n|$)/g) ?? [];
   const ending = (index: number) => /\r?\n$/.exec(segments[index])?.[0];
-  const newline = ending(line + count - 1) ?? '';
-  if (replacement === null) segments.splice(line, count);
-  else {
-    const next = successor ? parseTask(successor, 0) : null;
-    const add = next && !parseTasks(text).some((candidate) =>
+  for (const [index, { task, line, replacement, successor, continuation = task.continuation }] of edits.entries()) {
+    if (edits[index - 1]?.line === line) throw new Error('Two selected items match the same task line.');
+    const count = 1 + (task.continuation?.length ?? 0);
+    if (replacement === null) {
+      segments.splice(line, count);
+      continue;
+    }
+    const newline = ending(line + count - 1) ?? '';
+    const next = successor ? parseTask(successor, -1) : null;
+    const add = next && !tasks.some((candidate) =>
       candidate.line !== line && candidate.title === next.title && fieldValue(candidate, 'repeat') === fieldValue(next, 'repeat') &&
       candidate.start && next.start && compareStamp(candidate.start, next.start) === 0 &&
       candidate.end && next.end && compareStamp(candidate.end, next.end) === 0,
     );
+    if (add) tasks.push(next);
     const separator = ending(line) ?? (text.includes('\r\n') ? '\r\n' : '\n');
     const updated = taskLines(replacement, continuation);
     const block = updated.map((raw, i) => {

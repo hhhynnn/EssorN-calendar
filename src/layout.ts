@@ -1,10 +1,10 @@
 import { daysBetween } from './recurrence.ts';
-import { fieldValue } from './markdown.ts';
-import { DAY_MINUTES, STEP, clock, parseStamp, plusDays } from './time.ts';
+import { slotOn, type DaySlot } from './slots.ts';
+import { DAY_MINUTES, STEP, clamp, clock, plusDays, snap } from './time.ts';
 import type { DateKey, Range, Stamp } from './time.ts';
-import type { Task, TaskEdit } from './markdown.ts';
+import type { Task } from './markdown.ts';
 
-export interface Entry { path: string; task: Task }
+export interface Entry { path: string; task: Task; slot?: DaySlot }
 export interface Block extends Entry, Range { lane: number; lanes: number; span: number }
 export interface DaySegment extends Range { continuesBefore: boolean; continuesAfter: boolean; point?: number }
 export interface DayNoteTask extends Entry { timeLabel?: string }
@@ -37,6 +37,7 @@ function relativeMinute(stamp: Stamp, day: DateKey): number {
 }
 
 export function taskInterval(entry: Entry, day: DateKey): TaskInterval | null {
+  if (entry.slot) return entry.slot.date === day ? { start: entry.slot.start, end: entry.slot.end } : null;
   const { end, endField, tokens } = entry.task;
   const start = endField === 'scheduled' && !tokens.some(({ field }) => field === 'start') ? null : entry.task.start;
   let first: number;
@@ -66,7 +67,7 @@ export function taskInterval(entry: Entry, day: DateKey): TaskInterval | null {
 
 export function onDay(entry: Entry, day: DateKey): DaySegment | null {
   const interval = taskInterval(entry, day);
-  if (!interval || interval.end <= 0 || interval.start >= DAY_MINUTES || interval.end - interval.start >= DAY_MINUTES) return null;
+  if (!interval || interval.end <= 0 || interval.start >= DAY_MINUTES || (!entry.slot && interval.end - interval.start >= DAY_MINUTES)) return null;
   return { ...interval, start: Math.max(interval.start, 0), end: Math.min(interval.end, DAY_MINUTES),
     continuesBefore: interval.start < 0, continuesAfter: interval.end > DAY_MINUTES };
 }
@@ -85,28 +86,39 @@ export function allDayOn(entry: Entry, day: DateKey): DayNoteTask | null {
   return first <= day && day <= end.date ? entry : null;
 }
 
-export function placeAllDay(entry: Entry, day: DateKey, minute: number | null): TaskEdit {
-  const { title, status, end } = entry.task;
-  const start = parseStamp(fieldValue(entry.task, 'start'));
-  const interval = start && taskInterval(entry, day);
-  if (!interval) return { title, status, start, end: { date: start && start.date > day ? start.date : day, minute } };
-  if (minute === null) {
-    const dateOnly = { date: day, minute: null };
-    return { title, status, start: dateOnly, end: dateOnly };
-  }
+export function spansDays({ task }: Entry) {
+  return Boolean(task.start && task.end && task.start.date < task.end.date);
+}
 
-  const shift = minute - interval.start;
-  const translate = (stamp: Stamp | null): Stamp | null => {
-    if (!stamp) return null;
-    const offset = relativeMinute(stamp, day) + shift;
-    const dates = Math.floor(offset / DAY_MINUTES);
-    return { date: plusDays(day, dates), minute: stamp.minute === null ? null : offset - dates * DAY_MINUTES };
-  };
-  return { title, status, start: translate(start), end: translate(end) };
+export function dropRange(entry: Entry, day: DateKey, minute: number, hours: Range): Range | null {
+  if (spansDays(entry) && !allDayOn(entry, day)) return null;
+  const previous = slotOn(entry.task, day);
+  const length = previous ? previous.end - previous.start : 30;
+  const start = clamp(snap(minute), hours.start, Math.max(hours.start, hours.end - STEP));
+  return { start, end: Math.min(start + length, hours.end) };
+}
+
+export function allDayKeys(entries: Entry[]) {
+  const seen = new Map<string, number>();
+  return entries.map(({ path, task }) => {
+    const base = JSON.stringify([path, task.title, task.start?.date, task.end?.date]);
+    const n = seen.get(base) ?? 0;
+    seen.set(base, n + 1);
+    return base + n;
+  });
+}
+
+export function orderedAllDay(entries: DayNoteTask[], order?: string[]) {
+  if (!Array.isArray(order)) return entries;
+  const ranks = new Map(order.map((key, i) => [key, i]));
+  return allDayKeys(entries).map((key, i) => ({ entry: entries[i], rank: ranks.get(key) ?? Infinity }))
+    .sort((a, b) => a.rank - b.rank).map(item => item.entry);
 }
 
 export function arrange(entries: Entry[], day: DateKey, window: Range): Block[] {
   const intervals = entries.flatMap((entry) => {
+    const slot = slotOn(entry.task, day);
+    if (slot && spansDays(entry) && allDayOn(entry, day)) entry = { ...entry, slot };
     const interval = onDay(entry, day);
     return interval ? [{ ...entry, start: interval.start, end: interval.end }] : [];
   }).sort((a, b) => a.start - b.start || b.end - a.end || a.path.localeCompare(b.path) || a.task.line - b.task.line);

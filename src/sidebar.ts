@@ -4,9 +4,13 @@ import { t } from './labels.ts';
 export const viewTypes = { month: 'essorn-calendar-month', timeline: 'essorn-calendar-timeline' } as const;
 export type CalendarKind = keyof typeof viewTypes;
 export const calendarKinds = ['month', 'timeline'] as const;
+export const parallelViewType = 'essorn-calendar-parallel';
 
 export class CalendarSidebar {
   private openingBoth?: Promise<void>;
+  private openingParallel?: Promise<WorkspaceLeaf>;
+  private ribbonQueue = Promise.resolve();
+  private readonly returnTabs = new WeakMap<WorkspaceLeaf, WorkspaceLeaf>();
   private creating = new Map<CalendarKind, Promise<WorkspaceLeaf>>();
 
   constructor(private workspace: Workspace) {}
@@ -41,6 +45,59 @@ export class CalendarSidebar {
   openBoth() {
     this.openingBoth ??= this.restorePair().finally(() => { this.openingBoth = undefined; });
     return this.openingBoth;
+  }
+
+  toggleCalendar() {
+    // A second click can arrive while Obsidian is still loading the first tab.
+    const toggle = () => this.toggleFromRibbon();
+    this.ribbonQueue = this.ribbonQueue.then(toggle, toggle);
+    return this.ribbonQueue;
+  }
+
+  private async toggleFromRibbon() {
+    const workspace = this.workspace;
+    const current = workspace.getMostRecentLeaf(workspace.rootSplit);
+    if (current?.getViewState().type !== parallelViewType) return this.openCalendar(current);
+
+    const previous = this.returnTabs.get(current);
+    this.returnTabs.delete(current);
+    current.detach();
+    if (!previous) return;
+    // A tab may have been closed or moved out of the main window in the meantime.
+    let attached = false;
+    workspace.iterateRootLeaves(leaf => { if (leaf === previous) attached = true; });
+    if (attached) {
+      await workspace.revealLeaf(previous);
+      workspace.setActiveLeaf(previous, { focus: true });
+    }
+  }
+
+  async openCalendar(previous = this.workspace.getMostRecentLeaf(this.workspace.rootSplit)) {
+    await this.openBoth();
+    await this.openParallel(previous);
+  }
+
+  openParallel(previous = this.workspace.getMostRecentLeaf(this.workspace.rootSplit)) {
+    this.openingParallel ??= this.revealParallel(previous).finally(() => { this.openingParallel = undefined; });
+    return this.openingParallel;
+  }
+
+  private async revealParallel(previous: WorkspaceLeaf | null) {
+    const workspace = this.workspace;
+    let leaf = workspace.getLeavesOfType(parallelViewType).find(item => item.getRoot() === workspace.rootSplit);
+    if (!leaf) {
+      leaf = workspace.getLeaf('tab');
+      try {
+        await leaf.setViewState({ type: parallelViewType, active: true });
+      } catch (error) {
+        leaf.detach();
+        throw error;
+      }
+    }
+    await workspace.revealLeaf(leaf);
+    workspace.setActiveLeaf(leaf, { focus: true });
+    if (previous && previous !== leaf) this.returnTabs.set(leaf, previous);
+    return leaf;
   }
 
   private async restorePair() {

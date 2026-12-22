@@ -8,8 +8,11 @@ export const TOUCH_HOLD_MS = 500;
 export const DRAG_PIXELS = 5;
 
 export function pickGesture(onCard: boolean, edge: string | undefined, keys: { metaKey: boolean; ctrlKey: boolean; altKey: boolean; pointerType: string }): Gesture | undefined {
-  if (!onCard) return keys.altKey || keys.metaKey || keys.ctrlKey ? undefined : 'create';
-  if (keys.altKey) return 'alt-move';
+  if (keys.altKey) {
+    if (onCard) return 'alt-move';
+    return keys.pointerType === 'touch' ? undefined : 'marquee';
+  }
+  if (!onCard) return keys.metaKey || keys.ctrlKey ? undefined : 'create';
   if (keys.metaKey || keys.ctrlKey) return 'move';
   if (edge === 'start' || edge === 'end') return edge;
   return keys.pointerType === 'touch' ? 'touch' : 'create';

@@ -1,0 +1,238 @@
+import { DRAG_PIXELS } from './gestures.ts';
+import { chinese, t } from './labels.ts';
+import { onDay, type Block } from './layout.ts';
+import { defaultLabels, findLabel, type Settings } from './settings.ts';
+import { drawCardContent, fitCardTimes, styleTaskCard } from './task-card.ts';
+import { isDone, taskTags } from './markdown.ts';
+import { maxHour, minHour, zoomHour, zoomScroll } from './parallel-layout.ts';
+import { displayTaskTitle } from './task-title.ts';
+import { clamp, clock, DAY_MINUTES, type DateKey, type Range } from './time.ts';
+import { dragTime, previewRange, type TimeDrag } from './time-selection.ts';
+
+const padding = 12;
+const defaultHour = 64;
+const percent = (minute: number) => (minute / DAY_MINUTES * 100) + '%';
+const times = (value: Range) => clock(value.start) + '–' + clock(value.end);
+
+function position(el: HTMLElement, value: Range) {
+  el.style.top = percent(value.start);
+  el.style.height = percent(value.end - value.start);
+}
+
+function drawSchedule(day: HTMLElement, blocks: Block[], date: DateKey, settings: Settings) {
+  const labels = settings.labels ?? defaultLabels(chinese);
+  const prefix = settings.taskPrefix;
+  // Only the selection layer handles input. Reuse the timeline geometry without buttons or drag handles.
+  const busy = day.createDiv({ cls: 'ecn-picker-tasks' });
+  busy.inert = true;
+  return blocks.map(block => {
+    const card = busy.createDiv({ cls: 'ecn-picker-task ecn-card' });
+    card.style.setProperty('--ecn-top', percent(block.start));
+    card.style.setProperty('--ecn-bottom', percent(block.end));
+    const timing = onDay(block, date)!;
+    card.toggleClass('continues-before', timing.continuesBefore);
+    card.toggleClass('continues-after', timing.continuesAfter);
+    const { task } = block;
+    const title = displayTaskTitle(task, settings.showTaskPrefix === false ? prefix : undefined) || t('Untitled task', '无标题任务');
+    styleTaskCard(card, isDone(task.status), findLabel(taskTags(task, prefix), labels));
+    drawCardContent(card, block, title, displayTaskTitle(task, prefix), timing.point == null ? times(block) : clock(timing.point));
+    return card;
+  });
+}
+
+interface Drag {
+  id: number;
+  action: TimeDrag;
+  original: Range;
+  anchor: number;
+  y: number;
+  step: number;
+  moved: boolean;
+}
+
+export function timeLane(parent: HTMLElement, blocks: Block[], date: DateKey, settings: Settings, initial: Range,
+  change: (range: Range) => void) {
+  const scroll = parent.createDiv({ cls: 'ecn-picker-scroll', attr: {
+    tabindex: '0', 'aria-label': t('Drag to select a time, pinch to zoom', '拖动选择时段，双指捏合缩放'),
+  } });
+  const day = scroll.createDiv({ cls: 'ecn-picker-day' });
+  for (let hour = 0; hour <= 24; hour++) {
+    const tick = day.createDiv({ cls: 'ecn-picker-tick' });
+    tick.style.top = percent(hour * 60);
+    tick.createSpan({ text: clock(hour * 60) });
+    if (hour < 24) tick.createDiv();
+  }
+  const cards = drawSchedule(day, blocks, date, settings);
+  let fitFrame: number | undefined;
+  const fit = () => {
+    if (!cards.length || fitFrame !== undefined) return;
+    fitFrame = scroll.win.requestAnimationFrame(() => {
+      fitFrame = undefined;
+      fitCardTimes(cards);
+    });
+  };
+  const selected = day.createDiv({ cls: 'ecn-picker-block' });
+  const label = selected.createSpan();
+  for (const edge of ['start', 'end']) selected.createDiv({ attr: { 'data-edge': edge } });
+  const preview = day.createDiv({ cls: 'ecn-picker-preview', attr: { 'aria-hidden': 'true' } });
+  const caption = preview.createSpan();
+  preview.hidden = true;
+
+  let value = initial;
+  let hour = defaultHour;
+  let drag: Drag | undefined;
+  let frame: number | undefined;
+  let hover: { x: number; y: number; step: number } | undefined;
+  const touches = new Map<number, { x: number; y: number }>();
+  let pinch: { distance: number; hour: number; top: number; y: number } | undefined;
+  const minuteAt = (y: number) => clamp((y - day.getBoundingClientRect().top) * 60 / hour, 0, DAY_MINUTES);
+  const step = (event: PointerEvent) => event.altKey ? 1 : 5;
+  const hide = () => {
+    hover = undefined;
+    preview.hidden = true;
+    selected.removeClass('is-dimmed');
+  };
+  function showHover() {
+    if (!hover) return;
+    const { x, y, step } = hover;
+    if (selected.contains(scroll.doc.elementFromPoint(x, y))) {
+      preview.hidden = true;
+      selected.removeClass('is-dimmed');
+      return;
+    }
+    const range = previewRange(minuteAt(y), value.end - value.start, step);
+    position(preview, range);
+    preview.hidden = false;
+    caption.setText(times(range));
+    selected.toggleClass('is-dimmed', range.start < value.end && range.end > value.start);
+  }
+  const render = (range: Range, reveal = false) => {
+    value = range;
+    hide();
+    position(selected, range);
+    label.setText(t((range.end - range.start) + ' min', (range.end - range.start) + ' 分'));
+    selected.setAttribute('aria-label', times(range));
+    if (reveal) {
+      const height = scroll.clientHeight;
+      const top = padding + range.start * hour / 60;
+      const bottom = padding + range.end * hour / 60;
+      if (top < scroll.scrollTop + 8 || bottom > scroll.scrollTop + height - 8) {
+        scroll.scrollTop = top - clamp((height - bottom + top) / 2, 8, height / 3);
+      }
+    }
+  };
+  const scale = (next: number, top: number, y: number, previous: number, pan = 0) => {
+    hour = next;
+    day.style.height = (hour * 24) + 'px';
+    fit();
+    scroll.scrollTop = zoomScroll(top - padding, y, previous, hour) + padding - pan;
+    showHover();
+  };
+  const reset = () => {
+    day.style.height = (defaultHour * 24) + 'px';
+    fit();
+    hour = defaultHour;
+    scroll.scrollTop = padding + initial.start * hour / 60 - scroll.clientHeight / 3;
+    render(initial, true);
+  };
+  scroll.addEventListener('wheel', event => {
+    event.stopPropagation();
+    if (!event.ctrlKey) return;
+    event.preventDefault();
+    if (drag || pinch) return;
+    const y = event.clientY - scroll.getBoundingClientRect().top - scroll.clientTop;
+    scale(zoomHour(hour, event.deltaY, event.deltaMode), scroll.scrollTop, y, hour);
+  }, { passive: false });
+  scroll.addEventListener('scroll', showHover);
+  scroll.addEventListener('pointerleave', hide);
+
+  const update = () => {
+    if (drag) change(dragTime(drag.original, drag.action, drag.anchor, minuteAt(drag.y), drag.step));
+  };
+  function autoScroll() {
+    frame = undefined;
+    if (!drag?.moved || !scroll.isShown()) return;
+    const { top, bottom } = scroll.getBoundingClientRect();
+    const dy = drag.y - clamp(drag.y, top + 18, bottom - 18);
+    if (!dy) return;
+    const before = scroll.scrollTop;
+    scroll.scrollTop += Math.sign(dy) * clamp(Math.abs(dy) * .35, 1, 12);
+    if (before !== scroll.scrollTop) {
+      update();
+      frame = scroll.win.requestAnimationFrame(autoScroll);
+    }
+  }
+  function finish(cancel: boolean) {
+    if (frame !== undefined) scroll.win.cancelAnimationFrame(frame);
+    frame = undefined;
+    if (!drag) return;
+    const { original, id } = drag;
+    drag = undefined;
+    scroll.removeClass('is-selecting');
+    if (cancel) change(original);
+    if (!touches.has(id) && scroll.hasPointerCapture(id)) scroll.releasePointerCapture(id);
+  }
+  function touchPair() {
+    const [a, b] = touches.values();
+    return { distance: Math.max(1, Math.hypot(b.y - a.y, b.x - a.x)),
+      y: (a.y + b.y) / 2 - scroll.getBoundingClientRect().top - scroll.clientTop };
+  }
+  scroll.addEventListener('pointerdown', event => {
+    if (event.button !== 0 || (drag && event.pointerType !== 'touch')) return;
+    const target = event.target as HTMLElement;
+    if (target === scroll && event.clientX >= scroll.getBoundingClientRect().left + scroll.clientWidth) return;
+    event.preventDefault();
+    scroll.focus({ preventScroll: true });
+    scroll.setPointerCapture(event.pointerId);
+    hide();
+    if (event.pointerType === 'touch') {
+      touches.set(event.pointerId, { x: event.clientX, y: event.clientY });
+      if (touches.size > 1) {
+        finish(true);
+        pinch = { ...touchPair(), hour, top: scroll.scrollTop };
+        return;
+      }
+    }
+    const action = (target.dataset.edge as TimeDrag) || (selected.contains(target) ? 'move' : 'draw');
+    drag = { action, anchor: minuteAt(event.clientY), original: value, id: event.pointerId,
+      y: event.clientY, step: step(event), moved: false };
+    scroll.addClass('is-selecting');
+    if (action === 'draw' && event.pointerType !== 'touch') change(previewRange(drag.anchor, value.end - value.start, drag.step));
+  });
+  scroll.addEventListener('pointermove', event => {
+    if (touches.has(event.pointerId)) {
+      touches.set(event.pointerId, { x: event.clientX, y: event.clientY });
+      if (pinch && touches.size === 2) {
+        const { distance, y } = touchPair();
+        scale(clamp(pinch.hour * distance / pinch.distance, minHour, maxHour),
+          pinch.top, pinch.y, pinch.hour, y - pinch.y);
+        return;
+      }
+    }
+    if (!drag) {
+      if (event.buttons || event.pointerType === 'touch') return hide();
+      hover = { x: event.clientX, y: event.clientY, step: step(event) };
+      showHover();
+      return;
+    }
+    if (event.pointerId !== drag.id) return;
+    if (!drag.moved && Math.abs(event.clientY - drag.y) < DRAG_PIXELS) return;
+    drag.moved = true;
+    drag.y = event.clientY;
+    update();
+    if (frame === undefined) autoScroll();
+  });
+  for (const type of ['pointerup', 'pointercancel', 'lostpointercapture'] as const) {
+    scroll.addEventListener(type, event => {
+      touches.delete(event.pointerId);
+      if (touches.size < 2) pinch = undefined;
+      if (drag?.id !== event.pointerId) return;
+      if (type === 'pointerup' && !drag.moved && drag.action === 'draw' && event.pointerType === 'touch') {
+        change(previewRange(drag.anchor, value.end - value.start, drag.step));
+      }
+      finish(type !== 'pointerup');
+    });
+  }
+  reset();
+  return { render, reset, cancel: () => finish(true) };
+}

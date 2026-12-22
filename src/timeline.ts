@@ -1,41 +1,43 @@
 import { ItemView, Menu, Notice, setIcon, setTooltip } from 'obsidian';
 import type { HoverPopover, TAbstractFile, TFile, WorkspaceLeaf, ViewStateResult } from 'obsidian';
-import { CreateJournalDialog, DeleteDialog, RangePopover, TaskDialog, TaskNoteNameDialog, TimelineLabelsDialog } from './dialogs.ts';
+import { TimelineLabelsDialog } from './label-dialog.ts';
+import { CreateJournalDialog, DeleteDialog, RangePopover, TaskDialog, TaskNoteNameDialog, taskControls } from './dialogs.ts';
 import { DRAG_PIXELS, HOLD_MS, TOUCH_HOLD_MS, cardClickMode, cardCreationRange, creationRange, dragPlacement, extendSlot, groupDelta, marqueeBounds, pickGesture, placeTaskInterval, resizeRange, slotAt, touchesCard } from './gestures.ts';
 import type { CardClickMode, Gesture } from './gestures.ts';
-import { chinese, commandKey, language, t, timelineOpenKey } from './labels.ts';
-import { allDayOn, arrange, laneGeometry, onDay, placeAllDay, taskInterval, taskKey, timelineTicks } from './layout.ts';
+import { chinese, language, t, timelineOpenKey } from './labels.ts';
+import { AllDayGesture, registerDrop, timeTarget } from './all-day-drag.ts';
+import { SlotEditor } from './task-date-picker.ts';
+import { allDayKeys, arrange, allDayOn, laneGeometry, onDay, orderedAllDay, taskInterval, taskKey, timelineTicks } from './layout.ts';
 import type { Block, DayNoteTask, Entry, TaskInterval } from './layout.ts';
 import { fieldValue, isCancelled, isDone, taskTags, withoutTaskPrefix } from './markdown.ts';
 import { monthModifier, renderMonth, selectMonthNote } from './month.ts';
 import { renderMonthTodos } from './month-todos.ts';
 import { editTodo } from './todos.ts';
-import type { TodoGroup } from './todos.ts';
-import { openTaskMenu, taskMenuBlocksPointer } from './task-menu.ts';
+import type { TodoDate, TodoGroup } from './todos.ts';
+import { openTaskMenu, selectionActions, taskActions, taskMenuBlocksPointer } from './task-menu.ts';
 import type { TaskMenuAction } from './task-menu.ts';
 import { displayTaskTitle } from './task-title.ts';
+import { createSlotPreview, drawAllDayContent, drawCardContent, drawTimeHandles, fitCardTimes, styleTaskCard } from './task-card.ts';
 import { CardTooltip } from './task-tooltip.ts';
 import type { Draft, Task } from './markdown.ts';
-import { applyLabelColor, defaultLabels, findLabel } from './settings.ts';
+import { defaultLabels, findLabel } from './settings.ts';
 import type { Settings, TimelineLabel } from './settings.ts';
 import type { JournalDate, JournalPeriod, TaskStore } from './store.ts';
-import { DAY_MINUTES, ISO_WEEK, STEP, calendarDate, clamp, clock, compareStamp, dateKey, parseStamp, plusDays, shiftMonth, snap, weekStart } from './time.ts';
+import { DAY_MINUTES, ISO_WEEK, STEP, calendarDate, clamp, clock, compareStamp, dateKey, parseStamp, plusDays, shiftMonth, snap, stampAt, weekStart } from './time.ts';
 import type { DateKey, Range, Stamp } from './time.ts';
 import { viewTypes, type CalendarKind } from './sidebar.ts';
 
-const allDayTransfer = 'application/x-essorn-calendar-task';
 const minimumGridHeight = 728;
 const minimumSlotHeight = 10.86;
 const cardToggleDelay = 250;
 const cardOpenWindow = 500;
 const cardEdgeSelector = '.ecn-card-edge';
-const titleSegments = typeof Intl.Segmenter === 'function' ? new Intl.Segmenter(undefined, { granularity: 'grapheme' }) : undefined;
-
 interface CalendarHost {
   syncDay: (day: DateKey) => void;
   store: TaskStore;
   settings: Settings;
   setHours: (range: Range, usual: Range) => Promise<void>;
+  setOrder: (date: DateKey, keys: string[]) => Promise<void>;
   setLabels: (labels: TimelineLabel[]) => Promise<void>;
 }
 
@@ -44,7 +46,7 @@ interface Pointer {
   x: number;
   y: number;
   at: number;
-  type: Gesture;
+  type: Gesture | 'group-move';
   element: HTMLElement;
   block?: Block;
   anchor?: Range;
@@ -102,11 +104,15 @@ export class CalendarView extends ItemView {
   private journalPreviewEpoch = 0;
   private ticks = new Map<number, HTMLElement>();
   private cardMap = new Map<HTMLElement, Block>();
+  private slotCards = new Map<HTMLElement, Block>();
   private readonly allDayId = `ecn-all-day-${crypto.randomUUID()}`;
   private expandedAllDay?: DateKey;
   private allDaySection?: HTMLElement;
-  private allDayDrag?: { entry: DayNoteTask; source: HTMLButtonElement };
-  private dropLine?: HTMLElement;
+  private allDayDrag = new AllDayGesture(() => {
+    if (this.loaded && this.needsRefresh) this.root.win.requestAnimationFrame(() => {
+      if (this.needsRefresh) this.refresh();
+    });
+  });
   private selected = new Set<string>();
   private pointer?: Pointer;
   private moveByClick?: { block: Block; original: TaskInterval; modifiedPress?: boolean };
@@ -143,6 +149,15 @@ export class CalendarView extends ItemView {
     this.root = this.contentEl.createDiv({ cls: 'ecn-sidebar' });
     this.loaded = true;
     this.render();
+    if (this.kind === 'timeline') {
+      // A drag that starts in the padding can end with a click on the scroller.
+      this.registerDomEvent(this.contentEl, 'pointerdown', event => {
+        const target = event.target as Element;
+        if (event.button !== 0 || !event.isPrimary || this.pointer || target.closest('button, .ecn-plane')) return;
+        if (event.altKey && this.scroller.contains(target)) this.startPointer(event);
+        else this.clearSelection();
+      });
+    }
     this.registerDomEvent(this.root.doc, 'keydown', (event) => {
       if (event.key === monthModifier) this.monthTodos?.setLinkMode(true);
       this.cancelOnEscape(event);
@@ -153,7 +168,7 @@ export class CalendarView extends ItemView {
       this.journalNavigationRequest++;
       this.journalPreviewEpoch++;
       this.cancelPointer();
-      this.endAllDayDrag();
+      this.allDayDrag.cancel();
       this.clearClickMove();
       this.clearHover();
     });
@@ -178,7 +193,7 @@ export class CalendarView extends ItemView {
   private onHidden() {
     this.closeJournalPreview();
     this.cancelPointer();
-    this.endAllDayDrag();
+    this.allDayDrag.cancel();
     this.clearClickMove();
     this.clearHover();
     this.rangePopover?.close(false);
@@ -210,7 +225,7 @@ export class CalendarView extends ItemView {
     this.monthTodos = undefined;
     this.cancelClicks();
     this.cancelPointer();
-    this.endAllDayDrag();
+    this.allDayDrag.cancel();
     this.clearClickMove();
     this.tooltip.clear();
     this.stopClockMotion();
@@ -223,6 +238,7 @@ export class CalendarView extends ItemView {
     if (this.timer !== undefined) this.root.win.clearTimeout(this.timer);
     this.timer = undefined;
     this.cardMap.clear();
+    this.slotCards.clear();
     this.selected.clear();
     this.contentEl.empty();
   }
@@ -235,7 +251,7 @@ export class CalendarView extends ItemView {
       if (this.monthGrid) void this.refreshMonthMarks(this.monthGrid);
       return;
     }
-    if (this.pointer || this.allDayDrag || this.moveByClick || this.rangePopover || this.clicks.size > 0 || this.busy.size > 0) { this.needsRefresh = true; return; }
+    if (this.pointer || this.allDayDrag.active || this.moveByClick || this.rangePopover || this.clicks.size > 0 || this.busy.size > 0) { this.needsRefresh = true; return; }
     if (this.monthGrid) this.closeJournalPreview();
     this.render(true, reason === 'notes');
   }
@@ -443,7 +459,7 @@ export class CalendarView extends ItemView {
     this.needsRefresh = false;
     this.closeTaskMenu?.();
     this.closeTaskMenu = undefined;
-    this.endAllDayDrag();
+    this.allDayDrag.cancel();
     this.allDaySection = undefined;
     this.rangePopover?.close(false, true);
     if (!hoverBounds) this.tooltip.clear();
@@ -455,6 +471,7 @@ export class CalendarView extends ItemView {
     this.root.empty();
     this.ticks.clear();
     this.cardMap.clear();
+    this.slotCards.clear();
     this.marker = undefined;
     this.clockLabel = undefined;
     this.timelineSize?.disconnect();
@@ -511,8 +528,9 @@ export class CalendarView extends ItemView {
       const panel = this.monthGrid.panel;
       this.monthTodos = renderMonthTodos(this.app, panel, {
         entries: () => store.vaultEntries(),
+        schedule: () => store.entries(),
         title: ({ task }) => this.taskTitle(task),
-        prefix: settings.taskPrefix,
+        settings,
         add: (title, date) => this.addMonthTodo(panel, title, date),
         edit: async (entry, title, date, complete) => {
           const draft = editTodo(entry.task, title, date);
@@ -531,7 +549,7 @@ export class CalendarView extends ItemView {
     }
   }
 
-  private async addMonthTodo(panel: HTMLElement, title: string, due: DateKey | null) {
+  private async addMonthTodo(panel: HTMLElement, title: string, due: TodoDate) {
     let dialog: CreateJournalDialog | undefined;
     try {
       return await this.host.store.addTodo(title, due, this.host.settings.heading, (name) => new Promise((respond) => {
@@ -564,7 +582,8 @@ export class CalendarView extends ItemView {
   private renderTimeline(scroll: { timeline: number; allDay: number }, focused: string | null | undefined, hours: Range, date: Date, previousCards: Block[]) {
     const storedEntries = this.host.store.entries().filter(({ task }) => !isCancelled(task));
     const entries = storedEntries.filter((entry) => onDay(entry, this.day));
-    const allDay = storedEntries.map((entry) => allDayOn(entry, this.day)).filter((entry) => entry !== null);
+    const allDay = orderedAllDay(storedEntries.map(entry => allDayOn(entry, this.day)).filter(entry => entry !== null),
+      this.host.settings.allDayOrder?.[this.day]);
     const tasks = [...entries, ...allDay];
     const done = tasks.filter((entry) => isDone(entry.task.status)).length;
     this.drawTimelineHeader(date, tasks.length, done, allDay, scroll.allDay);
@@ -586,7 +605,7 @@ export class CalendarView extends ItemView {
     this.plane = surface.createDiv({ cls: 'ecn-plane' });
     const firstHour = Math.ceil(hours.start / 60) * 60;
     this.plane.style.setProperty('--ecn-hour-offset', this.percent(firstHour));
-    this.plane.style.setProperty('--ecn-line-step', this.percent(hours.start + 120));
+    this.plane.style.setProperty('--ecn-line-step', this.percent(hours.start + 60));
     this.gutter = this.plane.createDiv({ cls: 'ecn-selection-gutter', attr: {
       title: t('Drag to select tasks', '拖动框选任务'),
     } });
@@ -612,13 +631,13 @@ export class CalendarView extends ItemView {
           if (card && this.plane.contains(card)) cards.add(card);
         }
       }
-      for (const card of cards) this.fitCardTime(card);
+      fitCardTimes(cards);
     });
     this.timelineSize.observe(scroller);
     if (empty) this.timelineSize.observe(empty);
     this.timelineSize.observe(this.plane);
     this.drawTicks(hours);
-    const blocks = arrange(entries, this.day, hours);
+    const blocks = arrange(tasks, this.day, hours);
     for (const block of blocks) this.drawCard(block);
     const visible = new Set(blocks.map(taskKey));
     for (const previous of previousCards) {
@@ -631,13 +650,19 @@ export class CalendarView extends ItemView {
         this.selected.add(taskKey(matches[0]));
       }
     }
+    for (const key of this.selected) if (!visible.has(key)) this.selected.delete(key);
     this.showSelection(this.selected);
     this.drawClock();
     this.plane.addEventListener('pointerdown', (event) => this.startPointer(event));
     this.plane.addEventListener('pointermove', (event) => { if (!this.pointer) this.showHoverSlot(event); });
     this.plane.addEventListener('lostpointercapture', (event) => this.cancelIfActive(event));
     this.plane.addEventListener('click', (event) => this.finishClickMove(event), { capture: true });
-    if (allDay.length) this.bindAllDayTarget(this.plane, false);
+    registerDrop(this.plane, (entry, x, y) => {
+      if (x < this.plane.getBoundingClientRect().left) return;
+      const date = this.day;
+      return timeTarget(this.plane, entry, date, this.minuteAt(y), hours, time => this.percent(time),
+        range => void this.perform(entry, () => this.host.store.placeAllDay(entry, date, range)));
+    });
     const clearSlot = () => { if (!this.pointer || this.pointer.cancelled === 'hover') this.drawPreview(); };
     this.plane.addEventListener('pointerleave', clearSlot);
     this.plane.addEventListener('mouseleave', clearSlot);
@@ -678,7 +703,7 @@ export class CalendarView extends ItemView {
     for (const [time, label] of this.ticks) {
       label.toggleClass('is-covered', height > 0 && time !== start && time !== end && Math.abs(toPixel(time) - labelY) < 16);
     }
-    for (const [card, block] of this.cardMap) card.toggleClass('is-current',
+    for (const [card, block] of [...this.cardMap, ...this.slotCards]) card.toggleClass('is-current',
       showingClock && !isDone(block.task.status) && minute >= block.start && minute < block.end);
     if (!showingClock) {
       this.stopClockMotion();
@@ -739,19 +764,6 @@ export class CalendarView extends ItemView {
     }
   }
 
-  private fitCardTime(card: HTMLElement) {
-    const copy = card.querySelector<HTMLElement>('.ecn-card-copy');
-    const content = card.querySelector<HTMLElement>('.ecn-card-content');
-    const heading = card.querySelector<HTMLElement>('.ecn-card-heading');
-    const time = card.querySelector<HTMLElement>('.ecn-card-time');
-    if (!copy || !content || !heading || !time) return;
-    const width = time.getBoundingClientRect().width;
-    const { paddingTop, paddingBottom } = card.win.getComputedStyle(copy);
-    const available = copy.clientHeight - parseFloat(paddingTop) - parseFloat(paddingBottom);
-    const required = heading.offsetHeight + time.offsetHeight + parseFloat(card.win.getComputedStyle(time).marginTop);
-    time.toggleAttribute('data-fits', width > 0 && width <= content.getBoundingClientRect().width && required <= available);
-  }
-
   private drawTimelineHeader(date: Date, total: number, done: number, allDay: DayNoteTask[], scrollTop: number) {
     const header = this.root.createDiv({ cls: 'ecn-header' });
     const dateRow = header.createDiv({ cls: 'ecn-date-row' });
@@ -800,7 +812,6 @@ export class CalendarView extends ItemView {
     const label = t('All day', '全天');
     const section = this.root.createEl('section', { cls: 'ecn-all-day', attr: { id: this.allDayId, 'aria-label': label } });
     this.allDaySection = section;
-    this.bindAllDayTarget(section, true);
     const body = section.createDiv({ cls: 'ecn-all-day-body' });
     body.createDiv({ cls: 'ecn-all-day-label', text: label });
     const rows = body.createDiv({ cls: 'ecn-all-day-rows' });
@@ -814,7 +825,7 @@ export class CalendarView extends ItemView {
     setExpanded(this.expandedAllDay === this.day);
     rows.scrollTop = scrollTop;
     toggle.addEventListener('click', () => {
-      if (this.allDayDrag || this.pointer) return;
+      if (this.allDayDrag.active || this.pointer) return;
       this.clearHover();
       setExpanded(section.inert);
       rows.scrollTop = 0;
@@ -822,40 +833,52 @@ export class CalendarView extends ItemView {
   }
 
   private drawAllDayRows(rows: HTMLElement, entries: DayNoteTask[]) {
+    registerDrop(rows, (entry, _x, y) => {
+      const from = entries.indexOf(entry);
+      if (from < 0) return;
+      const buttons = Array.from(rows.children);
+      const edge = buttons.findIndex(button => {
+        const rect = button.getBoundingClientRect();
+        return y < rect.top + rect.height / 2;
+      });
+      const at = edge < 0 ? buttons.length : edge;
+      const target = buttons[at] ?? buttons[buttons.length - 1];
+      const marker = at === buttons.length ? 'ecn-insert-after' : 'ecn-insert-before';
+      return {
+        show: () => { target.addClass(marker); return () => target.removeClass(marker); },
+        commit: () => {
+          if (at === from || at === from + 1) return;
+          const keys = allDayKeys(entries);
+          const [key] = keys.splice(from, 1);
+          keys.splice(at > from ? at - 1 : at, 0, key);
+          void this.run(() => this.host.setOrder(this.day, keys)).then(saved => { if (saved) this.refresh(); });
+        },
+      };
+    });
     for (const entry of entries) {
       const { task, timeLabel } = entry;
       const title = this.taskTitle(task);
       const button = rows.createEl('button', { cls: 'ecn-all-day-button', attr: {
-        type: 'button', draggable: 'true', 'aria-label': timeLabel ? `${title} · ${timeLabel}` : title,
+        type: 'button', 'aria-pressed': String(isDone(task.status)), 'aria-label': timeLabel ? `${title} · ${timeLabel}` : title,
       } });
       button.dataset.ecnHoverTask = JSON.stringify([entry.path, task.line]);
-      button.toggleClass('is-done', isDone(task.status));
       const tags = taskTags(task, this.host.settings.taskPrefix);
       const color = findLabel(tags, this.labels);
-      if (color) {
-        button.addClass('is-labeled');
-        applyLabelColor(button, color);
-      }
-      button.createSpan({ cls: 'ecn-all-day-title', text: title });
-      if (fieldValue(task, 'repeat')) setIcon(button.createSpan({ cls: 'ecn-all-day-repeat', attr: { 'aria-hidden': 'true' } }), 'repeat');
-      if (timeLabel) button.createSpan({ cls: 'ecn-all-day-time', text: timeLabel });
-      button.addEventListener('click', () => {
-        if (this.allDayDrag) return;
-        this.tooltip.clear();
-        void this.run(() => this.host.store.open(entry));
+      styleTaskCard(button, isDone(task.status), color);
+      drawAllDayContent(button, title, !!fieldValue(task, 'repeat'));
+      this.allDayDrag.bind(button, entry, {
+        start: () => {
+          if (this.pointer) return false;
+          this.clearClickMove();
+          this.clearHover();
+          return true;
+        },
+        toggle: () => void this.perform(entry, () => this.host.store.status(entry, isDone(task.status) ? ' ' : 'x')),
+        edit: () => this.editTask(entry),
+        open: () => void this.run(() => this.host.store.open(entry)),
       });
-      button.addEventListener('dragstart', (event) => {
-        if (!event.dataTransfer || this.pointer || this.allDayDrag) { event.preventDefault(); return; }
-        this.clearClickMove();
-        this.clearHover();
-        event.dataTransfer.effectAllowed = 'move';
-        event.dataTransfer.setData(allDayTransfer, taskKey(entry));
-        this.allDayDrag = { entry, source: button };
-        button.addClass('is-drag-source');
-      });
-      button.addEventListener('dragend', () => this.endAllDayDrag());
       button.addEventListener('pointerenter', (event) => {
-        if (!this.allDayDrag && event.pointerType !== 'touch') {
+        if (!this.allDayDrag.active && event.pointerType !== 'touch') {
           this.tooltip.schedule(button, entry, this.taskTitle(task, false), color?.name ?? tags[0]);
         }
       });
@@ -871,53 +894,6 @@ export class CalendarView extends ItemView {
         }
       });
     }
-  }
-
-  private bindAllDayTarget(target: HTMLElement, isStrip: boolean) {
-    const minuteAtDrop = (event: DragEvent) => {
-      const { start, end } = this.host.settings.range;
-      return isStrip ? null : clamp(snap(this.minuteAt(event.clientY)), start, end - STEP);
-    };
-    target.addEventListener('dragover', (event) => {
-      if (!this.allDayDrag || !event.dataTransfer?.types.includes(allDayTransfer)) return;
-      if (event.target === this.gutter) { this.clearDropTarget(); return; }
-      event.preventDefault();
-      event.dataTransfer.dropEffect = 'move';
-      target.addClass('is-drop-target');
-      const minute = minuteAtDrop(event);
-      if (minute === null) return;
-      this.dropLine ??= this.plane.createDiv({ cls: 'ecn-drop-line', attr: { 'aria-hidden': 'true' } });
-      this.dropLine.style.top = this.percent(minute);
-    });
-    target.addEventListener('dragleave', (event) => {
-      const related = event.relatedTarget;
-      if (related && 'nodeType' in related && target.contains(related as Node)) return;
-      if (isStrip) target.removeClass('is-drop-target');
-      else this.clearDropTarget();
-    });
-    target.addEventListener('drop', (event) => {
-      const entry = this.allDayDrag?.entry;
-      if (!entry || event.target === this.gutter || event.dataTransfer?.getData(allDayTransfer) !== taskKey(entry)) return;
-      event.preventDefault();
-      const edit = placeAllDay(entry, this.day, minuteAtDrop(event));
-      this.endAllDayDrag();
-      void this.perform(entry, () => this.host.store.updateAllDay(entry, edit));
-    });
-  }
-
-  private clearDropTarget() {
-    this.plane.removeClass('is-drop-target');
-    this.dropLine?.remove();
-    this.dropLine = undefined;
-  }
-
-  private endAllDayDrag() {
-    if (!this.allDayDrag) return;
-    this.allDayDrag.source.removeClass('is-drag-source');
-    this.allDayDrag = undefined;
-    this.clearDropTarget();
-    this.allDaySection?.removeClass('is-drop-target');
-    if (this.needsRefresh) this.root.win.requestAnimationFrame(() => { if (this.needsRefresh) this.refresh(); });
   }
 
   private taskTitle(task: Task, showPrefix = this.host.settings.showTaskPrefix !== false) {
@@ -938,43 +914,23 @@ export class CalendarView extends ItemView {
     } });
     card.dataset.ecnHoverTask = JSON.stringify([block.path, task.line]);
     this.positionCard(card, block);
-    const lane = laneGeometry(block);
-    card.style.setProperty('--ecn-left', `${lane.left}%`);
-    card.style.setProperty('--ecn-width', `${lane.width}%`);
-    card.style.setProperty('--ecn-lane-shift', `${lane.shift}px`);
-    card.style.setProperty('--ecn-lane-gap', `${lane.gap}px`);
     const tags = taskTags(task, this.host.settings.taskPrefix);
     const colored = findLabel(tags, this.labels);
-    if (colored) {
-      card.addClass('is-labeled');
-      applyLabelColor(card, colored);
-    }
-    card.toggleClass('is-done', done);
+    styleTaskCard(card, done, colored);
     const continuesBefore = interval.continuesBefore || block.start > interval.start;
     const continuesAfter = interval.continuesAfter || block.end < interval.end;
     card.toggleClass('continues-before', continuesBefore);
     card.toggleClass('continues-after', continuesAfter);
-    const copy = card.createSpan({ cls: 'ecn-card-copy' });
-    const content = copy.createSpan({ cls: 'ecn-card-content' });
-    const heading = content.createSpan({ cls: 'ecn-card-heading' });
-    heading.createSpan({ cls: 'ecn-card-title', text: label });
     const tooltipTitle = this.taskTitle(task, false);
-    const description = tooltipTitle.replace(/^🎯\s+/u, '');
-    const initial = titleSegments?.segment(description)[Symbol.iterator]().next().value?.segment ?? [...description][0] ?? '';
-    heading.createSpan({ cls: 'ecn-card-title-initial', text: initial, attr: { 'aria-hidden': 'true' } });
-    const time = content.createSpan({ cls: 'ecn-card-time', text: times });
-    this.timelineSize?.observe(card);
-    this.timelineSize?.observe(heading);
-    this.timelineSize?.observe(time);
-    const addEdge = (edge: 'start' | 'end') => {
-      const strip = card.createSpan({ cls: `ecn-card-edge ecn-card-edge-${edge}`, attr: {
-        'aria-hidden': 'true', 'data-boundary': edge,
-      } });
-      strip.createSpan({ cls: 'ecn-handle', attr: { 'data-edge': edge } });
-    };
-    if (!continuesBefore) addEdge('start');
-    if (!continuesAfter) addEdge('end');
-    this.cardMap.set(card, block);
+    drawCardContent(card, block, label, tooltipTitle, times, this.timelineSize);
+    if (block.slot) {
+      this.slotCards.set(card, block);
+      card.dataset.ecnSlot = block.slot.date;
+      card.addEventListener('pointerdown', event => event.stopPropagation());
+    } else {
+      this.cardMap.set(card, block);
+      drawTimeHandles(card, continuesBefore, continuesAfter);
+    }
     let overBody = false;
     let pressedEdge = false;
     const hitsEdge = (event: MouseEvent) => Boolean((event.target as Element).closest(cardEdgeSelector));
@@ -1030,14 +986,17 @@ export class CalendarView extends ItemView {
       this.cancelClicks(card);
       // macOS may emit a context menu from a Control + primary-button press.
       if (event.button === 0 && event.ctrlKey && this.pointer?.modifier === 'Control' && this.pointer.element === card) this.cancelPointer();
-      if (pressedEdge || hitsEdge(event)) return;
       event.preventDefault();
+      event.stopPropagation();
       this.taskMenu(block, event);
     });
     card.addEventListener('keydown', (event) => {
       if (this.moveByClick) return;
-      if (event.key === 'Delete' || event.key === 'Backspace') { event.preventDefault(); this.confirmDelete(block); }
-      else if (event.key === ' ') { event.preventDefault(); if (!event.repeat) void this.perform(block, () => this.host.store.status(block, done ? ' ' : 'x')); }
+      if (event.key === 'Delete' || event.key === 'Backspace') {
+        event.preventDefault();
+        if (block.slot) this.editTask(block);
+        else this.confirmDelete(block);
+      } else if (event.key === ' ') { event.preventDefault(); if (!event.repeat) void this.perform(block, () => this.host.store.status(block, done ? ' ' : 'x')); }
       else if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) { event.preventDefault(); this.taskMenu(block, card); }
     });
   }
@@ -1046,7 +1005,7 @@ export class CalendarView extends ItemView {
     for (const [card, block] of this.cardMap) {
       const selected = selection.has(taskKey(block));
       card.toggleClass('is-selected', selected);
-      if (selected) card.setAttribute('aria-description', t(`Selected. ${commandKey} + drag to move.`, `已选中。按住 ${commandKey} 拖动。`));
+      if (selected) card.setAttribute('aria-description', t('Selected. Drag to move the selection.', '已选中。直接拖动即可移动所选任务。'));
       else card.removeAttribute('aria-description');
     }
   }
@@ -1055,6 +1014,13 @@ export class CalendarView extends ItemView {
     const key = taskKey(block);
     if (!this.selected.delete(key)) this.selected.add(key);
     this.showSelection(this.selected);
+  }
+
+  private clearSelection() {
+    if (!this.selected.size) return;
+    this.selected.clear();
+    this.showSelection(this.selected);
+    this.drawPreview();
   }
 
   private cancelClicks(card?: HTMLElement) {
@@ -1069,57 +1035,84 @@ export class CalendarView extends ItemView {
     }
   }
 
+  private selectionMenu(entries: Entry[]) {
+    return selectionActions({
+      status: status => void this.perform(entries, async () => {
+        const changed = await this.host.store.statusTogether(entries, status);
+        if (changed) this.clearSelection();
+        if (status === '-' && changed < entries.length) {
+          const skipped = entries.length - changed;
+          new Notice(t(`Skipped ${skipped} completed tasks. Undo completion to cancel them.`,
+            `已跳过 ${skipped} 项已完成任务。如需取消，请先取消完成。`));
+        } else if (!changed) {
+          new Notice(status === 'x' ? t('All selected tasks are complete.', '选中的任务均已完成。')
+            : t('No selected tasks are complete.', '选中的任务均未完成。'));
+        }
+      }),
+      remove: () => new DeleteDialog(this.app, entries.map(({ task }) => this.taskTitle(task)),
+        () => this.perform(entries, async () => {
+          await this.host.store.deleteTogether(entries);
+          this.clearSelection();
+        })).open(),
+    });
+  }
+
   private taskMenu(block: Entry | Block, anchor: MouseEvent | HTMLElement) {
     this.clearClickMove();
     this.tooltip.dismiss(this.root.win, 0);
     this.drawPreview();
     this.closeTaskMenu?.();
+    const extended = 'clientX' in anchor && anchor.button === 2 && (anchor.metaKey || anchor.ctrlKey);
+    if (!extended && 'lane' in block && this.selected.size > 1 && this.selected.has(taskKey(block))) {
+      const entries = [...this.cardMap.values()].filter(item => this.selected.has(taskKey(item)));
+      this.closeTaskMenu = openTaskMenu(this.root.doc, anchor, this.selectionMenu(entries));
+      return;
+    }
     const done = isDone(block.task.status);
     const updateStatus = (status: string) => this.perform(block, () => this.host.store.status(block, status));
+    const actions = taskActions(done, {
+      status: updateStatus,
+      remove: () => this.confirmDelete(block),
+      edit: () => this.editTask({ path: block.path, task: block.task }),
+    });
+    if (!extended) {
+      this.closeTaskMenu = openTaskMenu(this.root.doc, anchor, [actions]);
+      return;
+    }
     const main: TaskMenuAction[] = [];
-    if ('lane' in block) {
+    if (block.slot) {
+      main.push({ title: t('Edit time', '修改当天时段'), icon: 'clock', run: () => this.editTask(block) });
+    } else if ('lane' in block) {
       main.push({ title: t('Move task', '移动任务'), icon: 'move', run: () => this.beginClickMove(block) });
     }
-    main.push({ title: t('Edit Task', '编辑任务'), icon: 'pencil', run: () => this.editTask(block) });
     const groups: TaskMenuAction[][] = [main, [
       { title: t('Create Task Note: Same Name', '创建任务笔记:同名'), icon: 'file-plus',
         run: () => void this.perform(block, () => this.host.store.openTaskNote(block)) },
       { title: t('Create Task Note: Alias', '创建任务笔记:别名'), icon: 'file-plus',
         run: () => void this.perform(block, () => this.host.store.openTaskNote(block, () => this.askTaskNoteName())) },
     ]];
-    if ('clientX' in anchor && (anchor.metaKey || anchor.ctrlKey)) {
-      const selected = findLabel(taskTags(block.task, this.host.settings.taskPrefix), this.labels)?.name;
-      groups.push([
-        ...this.labels.map(({ name }) => ({
-          title: '#' + name, icon: 'tag', checked: selected === name,
-          run: () => void this.perform(block, () => this.host.store.setLabel(block, selected === name ? null : name)),
-        })),
-        { title: t('Edit labels', '编辑标签'), icon: 'tags',
-          run: () => new TimelineLabelsDialog(this.app, this.labels, (labels) => this.host.setLabels(labels)).open() },
-      ], [
-        { title: t('🔴 Important', '🔴 重要'), run: () => void updateStatus('!') },
-        { title: t('🟠 Question', '🟠 有疑问'), run: () => void updateStatus('?') },
-      ], [
-        ...[1, 3, 7].map((days) => ({
-          title: t(`Postpone ${days} ${days === 1 ? 'Day' : 'Days'}`, `延期 ${days} 天`), icon: 'calendar-clock',
-          run: () => void this.perform(block, () => this.host.store.changeDeadline(block, days, false)),
-        })),
-        ...[1, 3, 7].map((days) => ({
-          title: t(days === 1 ? 'Set Due to Tomorrow' : `Set Due to ${days} Days Later`, days === 1 ? '延期到明天' : `延期到${days}天后`),
-          icon: 'calendar-check', run: () => void this.perform(block, () => this.host.store.changeDeadline(block, days, true)),
-        })),
-      ]);
-    }
+    const selected = findLabel(taskTags(block.task, this.host.settings.taskPrefix), this.labels)?.name;
     groups.push([
-      { title: done ? t('Mark Incomplete', '标记为未完成') : t('Complete Task', '完成任务'), icon: done ? 'rotate-ccw' : 'check',
-        run: () => void updateStatus(done ? ' ' : 'x') },
-      { title: t('Cancel Task', '取消任务'), icon: 'x', run: () => {
-        if (done) new Notice(t('Completed tasks cannot be cancelled directly. Undo completion first', '已完成任务不能直接取消，请先取消完成状态'));
-        else void updateStatus('-');
-      } },
-      { title: t('Delete Task', '删除任务'), icon: 'trash',
-        run: () => void this.perform(block, () => this.host.store.delete(block)) },
+      ...this.labels.map(({ name }) => ({
+        title: '#' + name, icon: 'tag', checked: selected === name,
+        run: () => void this.perform(block, () => this.host.store.setLabel(block, selected === name ? null : name)),
+      })),
+      { title: t('Edit labels', '编辑标签'), icon: 'tags',
+        run: () => new TimelineLabelsDialog(this.app, this.labels, (labels) => this.host.setLabels(labels)).open() },
+    ], [
+      { title: t('Important', '重要'), icon: 'circle-alert', run: () => void updateStatus('!') },
+      { title: t('Question', '有疑问'), icon: 'circle-help', run: () => void updateStatus('?') },
+    ], [
+      ...[1, 3, 7].map((days) => ({
+        title: t(`Postpone ${days} ${days === 1 ? 'Day' : 'Days'}`, `延期 ${days} 天`), icon: 'calendar-clock',
+        run: () => void this.perform(block, () => this.host.store.changeDeadline(block, days, false)),
+      })),
+      ...[1, 3, 7].map((days) => ({
+        title: t(days === 1 ? 'Set Due to Tomorrow' : `Set Due to ${days} Days Later`, days === 1 ? '延期到明天' : `延期到${days}天后`),
+        icon: 'calendar-check', run: () => void this.perform(block, () => this.host.store.changeDeadline(block, days, true)),
+      })),
     ]);
+    groups.push(actions);
     this.closeTaskMenu = openTaskMenu(this.root.doc, anchor, groups);
   }
 
@@ -1180,8 +1173,7 @@ export class CalendarView extends ItemView {
   }
 
   private stamp(minute: number): Stamp {
-    const days = Math.floor(minute / DAY_MINUTES);
-    return { date: days ? plusDays(this.day, days) : this.day, minute: minute - days * DAY_MINUTES };
+    return stampAt(this.day, minute);
   }
 
   private draftAt(task: Task, range: Range): Draft {
@@ -1201,17 +1193,25 @@ export class CalendarView extends ItemView {
     this.clearClickMove();
     this.clearHover();
     const initial = { title: '', status: ' ', start: this.stamp(interval.start), end: this.stamp(interval.end) };
-    new TaskDialog(this.app, initial, (draft) => this.host.store.add(draft, this.host.settings.heading), undefined, undefined, this.labels).open();
+    new TaskDialog(this.app, initial, (draft) => this.host.store.add(draft, this.host.settings.heading), undefined, undefined, taskControls(this.host)).open();
   }
 
   private editTask(entry: Entry) {
     this.clearClickMove();
     this.clearHover();
+    if (entry.slot) {
+      const { date } = entry.slot;
+      new SlotEditor(this.app, entry, {
+        schedule: () => this.host.store.entries(), settings: this.host.settings,
+      },
+        range => void this.perform(entry, () => this.host.store.placeAllDay(entry, date, range))).open();
+      return;
+    }
     const task = { ...entry.task, title: withoutTaskPrefix(entry.task.title, this.host.settings.taskPrefix) };
     const initial = { title: task.title, status: task.status,
       start: parseStamp(fieldValue(task, 'start')), end: parseStamp(fieldValue(task, 'due')) };
     new TaskDialog(this.app, initial, (draft) => this.host.store.edit(entry, draft),
-      task, () => this.host.store.delete(entry), this.labels).open();
+      task, () => this.host.store.delete(entry), taskControls(this.host, entry)).open();
   }
 
   private async run(operation: () => Promise<void>) {
@@ -1249,18 +1249,23 @@ export class CalendarView extends ItemView {
 
   private startPointer(event: PointerEvent) {
     const target = event.target as HTMLElement | null;
-    if (event.button !== 0 || !event.isPrimary || this.pointer || this.allDayDrag || !target?.closest) return;
-    if (taskMenuBlocksPointer(this.plane.doc, event)) return;
+    if (event.button !== 0 || !event.isPrimary || this.pointer || this.allDayDrag.active || !target?.closest) return;
+    const card = target.closest<HTMLElement>('.ecn-card');
+    if (taskMenuBlocksPointer(this.plane.doc, event)) {
+      if (!card) this.clearSelection();
+      return;
+    }
     if (this.moveByClick) {
       this.moveByClick.modifiedPress = event.altKey || event.metaKey || event.ctrlKey;
       return;
     }
-    const card = target.closest<HTMLElement>('.ecn-card');
     const block = card ? this.cardMap.get(card) : undefined;
     const inGutter = target === this.gutter;
     if (inGutter && event.pointerType === 'touch') return;
-    const gesture = inGutter ? 'marquee' : pickGesture(Boolean(block), target.dataset.edge, event);
-    if (!gesture) return;
+    const press = inGutter ? 'marquee' : pickGesture(Boolean(block), target.dataset.edge, event);
+    if (!press) { this.clearSelection(); return; }
+    const selected = block && this.selected.has(taskKey(block));
+    const gesture = selected && (press === 'create' || press === 'alt-move') ? 'group-move' : press;
     const resizing = gesture === 'start' || gesture === 'end';
     if (resizing && block && this.busy.has(`${block.path}:${block.task.line}`)) return;
     const at = this.minuteAt(event.clientY);
@@ -1271,7 +1276,7 @@ export class CalendarView extends ItemView {
       type: gesture, element: card ?? this.plane, block, original, interval, active: false,
     };
     if (gesture === 'move') pointer.modifier = event.metaKey ? 'Meta' : 'Control';
-    else if (gesture === 'alt-move') pointer.modifier = 'Alt';
+    else if (press === 'alt-move') pointer.modifier = 'Alt';
     if (gesture === 'create') {
       const hours = this.host.settings.range;
       if (original) {
@@ -1287,15 +1292,19 @@ export class CalendarView extends ItemView {
       }
     }
     this.drawPreview(!block && event.pointerType !== 'touch' ? pointer.anchor : undefined, 'create');
-    if (gesture === 'move' && block && this.selected.has(taskKey(block))) {
+    if (selected && (gesture === 'move' || gesture === 'group-move')) {
       pointer.group = [...this.cardMap].filter(([, item]) => this.selected.has(taskKey(item)))
         .map(([element, item]) => ({ element, block: item, original: onDay(item, this.day) ?? item }));
     }
     this.pointer = pointer;
-    if (resizing || pointer.modifier || (gesture === 'create' && !block && event.pointerType !== 'touch')) event.preventDefault();
+    if (resizing || gesture === 'marquee' || pointer.group || pointer.modifier ||
+        (gesture === 'create' && !block && event.pointerType !== 'touch')) event.preventDefault();
     if (resizing) {
       this.plane.addClass('is-resizing');
       pointer.resizeTip = this.root.doc.body.createDiv({ cls: 'ecn-resize-tip', attr: { 'aria-hidden': 'true' } });
+    }
+    if (gesture === 'create' && !block && this.selected.size && event.pointerType !== 'touch') {
+      pointer.hold = this.root.win.setTimeout(() => { pointer.held = true; }, HOLD_MS);
     }
     if (card && block && (gesture === 'touch' || gesture === 'create' || gesture === 'alt-move')) {
       pointer.hold = this.root.win.setTimeout(() => {
@@ -1325,7 +1334,7 @@ export class CalendarView extends ItemView {
   }
 
   private showHoverSlot(event: PointerEvent) {
-    if (this.allDayDrag || taskMenuBlocksPointer(this.plane.doc)) { this.drawPreview(); return; }
+    if (this.allDayDrag.active || taskMenuBlocksPointer(this.plane.doc)) { this.drawPreview(); return; }
     const hit = this.plane.doc.elementFromPoint(event.clientX, event.clientY);
     if (this.moveByClick) {
       if (hit && hit !== this.gutter && this.plane.contains(hit)) {
@@ -1334,7 +1343,7 @@ export class CalendarView extends ItemView {
       } else this.drawPreview();
       return;
     }
-    const blank = event.pointerType !== 'touch' &&
+    const blank = !event.altKey && event.pointerType !== 'touch' &&
       hit && hit !== this.gutter && this.plane.contains(hit) && !hit.closest('.ecn-card');
     this.drawPreview(blank ? slotAt(this.minuteAt(event.clientY), this.host.settings.range) : undefined, 'hover');
   }
@@ -1347,13 +1356,14 @@ export class CalendarView extends ItemView {
       if (pointer.cancelled === 'hover') this.showHoverSlot(event);
       return;
     }
-    if (pointer.modifier && (event.buttons & 1) === 0) {
+    const moving = pointer.group || pointer.modifier;
+    if (moving && (event.buttons & 1) === 0) {
       if (pointer.type === 'move') this.finishModifiedMove(pointer);
       this.ignoreUntil = performance.now() + 330;
       this.cancelPointer();
       return;
     }
-    if (pointer.modifier && !this.holdsMoveModifier(pointer, event)) {
+    if (pointer.type !== 'group-move' && pointer.modifier && !this.holdsMoveModifier(pointer, event)) {
       if (pointer.type === 'move') {
         this.finishModifiedMove(pointer);
         this.showHoverSlot(event);
@@ -1367,23 +1377,23 @@ export class CalendarView extends ItemView {
     if (pointer.type === 'touch') { this.cancelPointer(); return; }
     if (pointer.type === 'alt-move' && !pointer.held) { this.cancelPointer({ waitForRelease: 'wait' }); return; }
     event.preventDefault();
-    if (pointer.modifier) event.stopPropagation();
+    if (moving) event.stopPropagation();
     if (pointer.hold !== undefined) this.root.win.clearTimeout(pointer.hold);
     if (!pointer.active) {
       if (pointer.block) this.cancelClicks(pointer.element);
       for (const { element } of pointer.group ?? []) {
         const mode = this.clicks.get(element)?.mode;
-        if (mode === 'command' || mode === 'control') this.cancelClicks(element);
+        if (mode === 'command' || mode === 'control' || mode === 'alt') this.cancelClicks(element);
       }
       this.tooltip.dismiss(pointer.element.win, 0);
-      if (pointer.type === 'move') this.showMoveSource(pointer);
+      if (pointer.type === 'move' || pointer.group) this.showMoveSource(pointer);
     }
     pointer.active = true;
     if (pointer.type === 'marquee') {
       this.showSelection(this.drawMarquee(pointer, event));
       return;
     }
-    if (pointer.modifier && !this.overMoveGrid(event)) {
+    if (moving && !this.overMoveGrid(event)) {
       pointer.range = undefined;
       pointer.placement = undefined;
       pointer.delta = undefined;
@@ -1447,7 +1457,7 @@ export class CalendarView extends ItemView {
       this.journalPreviewEpoch++;
     }
     const pointer = this.pointer;
-    if (!pointer || pointer.cancelled || event.key !== pointer.modifier) return;
+    if (!pointer || pointer.cancelled || pointer.type === 'group-move' || event.key !== pointer.modifier) return;
     if (pointer.type === 'move') this.finishModifiedMove(pointer);
     else if (!pointer.held) this.cancelPointer({ waitForRelease: 'wait' });
   }
@@ -1459,7 +1469,7 @@ export class CalendarView extends ItemView {
 
   private drawMarquee(pointer: Pointer, event: PointerEvent): Set<string> {
     const plane = this.plane.getBoundingClientRect();
-    const bounds = { left: this.gutter.getBoundingClientRect().left, right: plane.right, top: plane.top, bottom: plane.bottom };
+    const bounds = this.scroller.getBoundingClientRect();
     const selectionArea = marqueeBounds(bounds, pointer.x, pointer.y, event.clientX, event.clientY);
     const { left, right, top, bottom } = selectionArea;
     this.marquee ??= this.plane.createDiv({ cls: 'ecn-marquee', attr: { 'aria-hidden': 'true' } });
@@ -1474,8 +1484,12 @@ export class CalendarView extends ItemView {
     return selection;
   }
 
+  private groupShift(group: NonNullable<Pointer['group']>, pointer: Pointer, clientY: number) {
+    return groupDelta(group.map(({ original }) => original), pointer.at, this.minuteAt(clientY), this.host.settings.range);
+  }
+
   private previewGroup(group: NonNullable<Pointer['group']>, pointer: Pointer, clientY: number) {
-    const delta = groupDelta(group.map(({ original }) => original), pointer.at, this.minuteAt(clientY), this.host.settings.range);
+    const delta = this.groupShift(group, pointer, clientY);
     if (delta === pointer.delta) return;
     pointer.delta = delta;
     for (const item of group) {
@@ -1502,10 +1516,10 @@ export class CalendarView extends ItemView {
     if (this.previewKey === key) return;
     this.previewKey = key;
     if (!this.preview) {
-      this.preview = this.plane.createDiv({ cls: 'ecn-preview', attr: { 'aria-hidden': 'true' } });
-      this.previewLabel = this.preview.createSpan({ cls: 'ecn-preview-label' });
-      this.previewIcon = this.preview.createSpan({ cls: 'ecn-preview-icon' });
-      setIcon(this.previewIcon.createSpan(), 'plus');
+      const { preview, label, icon } = createSlotPreview(this.plane);
+      this.preview = preview;
+      this.previewLabel = label;
+      this.previewIcon = icon;
     }
     this.preview.hidden = false;
     this.positionPreview(this.preview, range);
@@ -1539,7 +1553,7 @@ export class CalendarView extends ItemView {
       if (this.needsRefresh) this.refresh();
       return;
     }
-    if (pointer.modifier && (pointer.active || pointer.held)) {
+    if ((pointer.modifier || pointer.group) && (pointer.active || pointer.held)) {
       event.preventDefault();
       event.stopPropagation();
     }
@@ -1550,18 +1564,24 @@ export class CalendarView extends ItemView {
     }
     this.cancelPointer({ keepResizePreview: true });
     if (pointer.type === 'create') {
+      if (!pointer.block && !pointer.active && !pointer.held && this.selected.size) {
+        this.clearSelection();
+        return;
+      }
       const selection = creationRange(pointer);
       if (!selection) return;
       this.ignoreUntil = performance.now() + 330;
       this.newTask(selection);
       return;
     }
-    if (pointer.type === 'move' && pointer.block && !pointer.active) {
+    if (pointer.modifier && pointer.block && !pointer.active && !pointer.held) {
       if (this.holdsMoveModifier(pointer, event)) this.toggleSelection(pointer.block);
       else this.ignoreUntil = performance.now() + 330;
       return;
     }
-    if (pointer.type === 'alt-move') {
+    if (pointer.type === 'group-move' && pointer.group && pointer.active) {
+      pointer.delta = this.overMoveGrid(event) ? this.groupShift(pointer.group, pointer, event.clientY) : undefined;
+    } else if (pointer.type === 'alt-move') {
       if (!event.altKey) this.ignoreUntil = performance.now() + 330;
       if (!this.overMoveGrid(event)) {
         this.ignoreUntil = performance.now() + 330;
@@ -1630,11 +1650,11 @@ export class CalendarView extends ItemView {
   private cancelOnEscape(event: KeyboardEvent) {
     if (event.key !== 'Escape' || event.defaultPrevented) return;
     this.journalNavigationRequest++;
-    if (!this.pointer && !this.moveByClick && !this.allDayDrag) return;
+    if (!this.pointer && !this.moveByClick && !this.allDayDrag.active) return;
     event.preventDefault();
     event.stopPropagation();
     this.cancelPointer({ waitForRelease: 'wait' });
-    this.endAllDayDrag();
+    this.allDayDrag.cancel();
     if (this.moveByClick) {
       this.clearClickMove();
       if (this.needsRefresh) this.refresh();

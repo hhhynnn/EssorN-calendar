@@ -1,12 +1,13 @@
 import { MarkdownView, TFile, TFolder, getFrontMatterInfo, moment, normalizePath, parseFrontMatterTags, parseYaml } from 'obsidian';
 import type { App, Vault } from 'obsidian';
 import { language, t } from './labels.ts';
-import { changeStatus, currentLine, editTaskFields, insertTask, isDone, linkTaskNote, nextTaskLine, parseTasks, replaceLine, replaceTaskTimes, resizeTask, shiftDeadline, setTaskLabel, updateAllDayTask, updateTask, validateAllDayEdit, validateDraft, validateExistingTaskEdit, withoutTaskComments, withoutTaskPrefix, writeNewTask } from './markdown.ts';
+import { changeStatus, currentLine, editTaskFields, insertTask, isDone, linkTaskNote, nextTaskLine, parseTasks, replaceLine, replaceTaskLines, replaceTaskTimes, resizeTask, shiftDeadline, setTaskLabel, updateAllDayTask, updateTask, validateAllDayEdit, validateDraft, validateExistingTaskEdit, validateNewTask, withoutTaskComments, withoutTaskPrefix, writeNewTask } from './markdown.ts';
 import type { Draft, Task, TaskEdit } from './markdown.ts';
 import { ISO_WEEK, calendarDate, dateKey, plusDays, weekDate, weekInfo, weekStart } from './time.ts';
-import type { DateKey, Stamp, WeekRule } from './time.ts';
-import { taskKey } from './layout.ts';
-import { splitTodoText } from './todos.ts';
+import type { DateKey, Range, Stamp, WeekRule } from './time.ts';
+import { allDayOn, spansDays, taskKey } from './layout.ts';
+import { setSlot, slotOn } from './slots.ts';
+import { splitTodoText, timedSchedule, todoSchedule, type TodoDate } from './todos.ts';
 import type { Entry } from './layout.ts';
 import { taskNoteContent } from './task-note.ts';
 import { displayTitle } from './task-title.ts';
@@ -209,10 +210,21 @@ export class TaskStore {
     }
   }
 
-  updateAllDay(entry: Entry, edit: TaskEdit) {
-    if (!validateAllDayEdit(edit)) throw new Error(t('Enter a description and a valid due date.', '请输入任务描述和有效的截止日期。'));
-    const marked = this.withTaskPrefix(edit);
-    return this.mutate(entry, (task, today) => updateAllDayTask(task, marked, today), isDone(edit.status) && !isDone(entry.task.status));
+  placeAllDay(entry: Entry, date: DateKey, range: Range | null) {
+    const source = { path: entry.path, task: entry.task };
+    if (spansDays(source)) {
+      if (!allDayOn(source, date)) throw new Error(t('Outside the task dates.', '请放在任务覆盖的日期内。'));
+      const previous = entry.slot?.date;
+      if (previous && previous !== date && slotOn(entry.task, date)) {
+        throw new Error(t('This task already has a time on that day.', '该任务在这一天已有时段。'));
+      }
+      return this.mutate(source, task => setSlot(task, date, range, previous));
+    }
+    if (!range) throw new Error(t('Missing time range.', '请选择时段。'));
+    const { title, status } = entry.task;
+    const edit = { title, status, ...timedSchedule(date, range) };
+    if (!validateAllDayEdit(edit)) throw new Error(t('Invalid time range.', '请输入有效的时段。'));
+    return this.mutate(source, (task, today) => updateAllDayTask(task, edit, today));
   }
 
   private withTaskPrefix<T extends TaskEdit>(draft: T): T {
@@ -222,46 +234,72 @@ export class TaskStore {
   }
 
   async moveTogether(changes: Array<{ entry: Entry; draft: Draft }>): Promise<Map<string, string>> {
+    if (changes.some(change => !validateDraft(change.draft))) throw new Error('A selected task has an invalid time range.');
+    const today = dateKey(new Date());
+    const keys = new Map<string, string>();
+    const moves = changes.map(({ entry, draft }) => ({ ...entry, draft }));
+    await this.editTogether(moves, (before, edits) => {
+      const { text, moved } = replaceTaskTimes(before, edits, today);
+      edits.forEach((entry, index) => keys.set(taskKey(entry), taskKey({ path: entry.path, task: moved[index] })));
+      return text;
+    });
+    return keys;
+  }
+
+  async statusTogether(entries: Entry[], status: 'x' | ' ' | '-') {
+    const targets = entries.filter(({ task }) => status === ' ' ? isDone(task.status) : !isDone(task.status));
+    if (!targets.length) return 0;
+    const now = new Date();
+    const stamp = { date: dateKey(now), minute: now.getHours() * 60 + now.getMinutes() };
+    await this.editTogether(targets, (before, edits) => replaceTaskLines(before, edits.map(({ task }) => ({
+      task, replacement: changeStatus(task, status, stamp.date),
+      successor: status === 'x' ? nextTaskLine(task, stamp) : null,
+    }))));
+    return targets.length;
+  }
+
+  deleteTogether(entries: Entry[]) {
+    return this.editTogether(entries, (before, edits) =>
+      replaceTaskLines(before, edits.map(({ task }) => ({ task, replacement: null }))));
+  }
+
+  private async editTogether<T extends Entry>(changes: T[], edit: (text: string, edits: T[]) => string) {
     const vault = this.app.vault;
     const byFile = new Map<TFile, typeof changes>();
     for (const change of changes) {
-      if (!validateDraft(change.draft)) throw new Error('A selected task has an invalid time range.');
-      const file = this.file(change.entry);
+      const file = this.file(change);
       const existing = byFile.get(file);
       if (existing) existing.push(change);
       else byFile.set(file, [change]);
     }
-    const today = dateKey(new Date());
     const prepared = await Promise.all([...byFile].map(async ([file, edits]) => {
       const before = await vault.read(file);
-      const replacements = edits.map(({ entry, draft }) => ({ task: entry.task, draft }));
-      const { text, moved } = replaceTaskTimes(before, replacements, today);
-      return { file, edits, before, text, moved };
+      return { file, before, text: edit(before, edits) };
     }));
     const written: typeof prepared = [];
     try {
       for (const note of prepared) {
         await vault.process(note.file, (current) => {
-          if (current !== note.before) throw new Error('A selected note changed while moving tasks. Try again.');
+          if (current !== note.before) throw new Error(t('A selected note changed. Try again.', '所选任务所在的笔记已变更，请重试。'));
           return note.text;
         });
         written.push(note);
       }
     } catch (error) {
       const restored = await Promise.allSettled(written.map((note) => vault.process(note.file, (current) => {
-        if (current !== note.text) throw new Error('A moved note was edited again.');
+        if (current !== note.text) throw new Error('A note was edited again.');
         return note.before;
       })));
       const remaining = written.filter((_, index) => restored[index].status === 'rejected');
-      if (remaining.length) throw new Error(`The group move was partially saved. Check ${remaining.map(({ file }) => file.path).join(', ')}.`);
+      if (remaining.length) {
+        const paths = remaining.map(({ file }) => file.path).join(', ');
+        throw new Error(t(`Some changes could not be rolled back. Check ${paths}.`, `部分更改无法撤销，请检查笔记 ${paths}。`));
+      }
       throw error;
     } finally {
       await Promise.allSettled(prepared.map(({ file }) => this.refresh(file, false)));
       if (!this.stopped) this.changed();
     }
-    return new Map(prepared.flatMap(({ file, edits, moved }) => edits.map(({ entry }, index) => [
-      taskKey(entry), taskKey({ path: file.path, task: moved[index] }),
-    ] as const)));
   }
 
   status(entry: Entry, status: string) {
@@ -285,14 +323,14 @@ export class TaskStore {
   delete(entry: Entry) { return this.mutate(entry, () => null); }
 
   async add(draft: TaskEdit, heading: string) {
-    if (!validateDraft(draft)) throw new Error('Enter a task description and a valid time range.');
+    if (!validateNewTask(draft)) throw new Error('Enter a task description and a valid date or time range.');
     await this.insertInJournal(await this.journalTarget(draft.start.date, 'day'), draft, heading);
   }
 
-  async addTodo(title: string, due: DateKey | null, heading: string, confirm: (name: string) => Promise<boolean>) {
-    const draft = { ...splitTodoText(title), status: ' ', start: null, end: due ? { date: due, minute: null } : null };
+  async addTodo(title: string, due: TodoDate, heading: string, confirm: (name: string) => Promise<boolean>) {
+    const draft = { ...splitTodoText(title), status: ' ', ...todoSchedule(due) };
     if (!validateExistingTaskEdit(draft)) throw new Error(t('Enter a task description.', '请输入任务描述。'));
-    const target = await this.journalTarget(due ?? dateKey(new Date()), 'day');
+    const target = await this.journalTarget(draft.start?.date ?? draft.end?.date ?? dateKey(new Date()), 'day');
     if (this.stopped || (!this.availableJournal(target) && !await confirm(target.name))) return false;
     if (this.stopped) return false;
     await this.insertInJournal(target, draft, heading);

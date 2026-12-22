@@ -1,0 +1,1573 @@
+import { ItemView, Notice, setIcon } from 'obsidian';
+import type { WorkspaceLeaf, ViewStateResult } from 'obsidian';
+import { AllDayGesture, registerDrop, timeTarget } from './all-day-drag.ts';
+import { SlotEditor } from './task-date-picker.ts';
+import { DeleteDialog, TaskDialog, taskControls } from './dialogs.ts';
+import { DRAG_PIXELS, HOLD_MS, pickGesture, slotAt, TOUCH_HOLD_MS } from './gestures.ts';
+import { chinese, language, t } from './labels.ts';
+import { arrange, onDay, timelineTicks, type Entry } from './layout.ts';
+import { fieldValue, isDone, moveAllDayTask, taskTags, withoutTaskPrefix, type Draft } from './markdown.ts';
+import { arrangeBars, bandHeight, bandRow, cardDrop, dayCount, indexTasks, maxBandRows, minimumDayWidth,
+  selectionDraft, visibleBandRows, visibleBarRows, WeekColumns, weekInset as inset, weekZoom, zoomHour, zoomScroll,
+  type Bar, type DaySpan, type CardAction, type CardDrop, type GridPoint } from './parallel-layout.ts';
+import { drawLunarDate } from './month-date.ts';
+import { matchesStatus, moveMonth } from './month-layout.ts';
+import { PlannerTimeline } from './planner-timeline.ts';
+import { PlannerMonth } from './planner-month.ts';
+import { PlannerTools, viewName, type Mode } from './planner-tools.ts';
+import { DayScroll, overscan } from './parallel-scroll.ts';
+import { daysBetween } from './recurrence.ts';
+import { applyLabelColor, defaultLabels, findLabel, type Settings, type TimelineLabel } from './settings.ts';
+import { parallelViewType, viewTypes } from './sidebar.ts';
+import type { TaskStore } from './store.ts';
+import { displayTaskTitle } from './task-title.ts';
+import { createSlotPreview, drawAllDayContent, drawCardContent, drawTimeHandles, fitCardTimes, styleTaskCard } from './task-card.ts';
+import { openTaskMenu, taskActions, taskMenuBlocksPointer } from './task-menu.ts';
+import { CardTooltip } from './task-tooltip.ts';
+import { DAY_MINUTES, calendarDate, clamp, clock, dateKey, parseStamp, plusDays, shiftMonth, stampAt, type DateKey, type Range, type Stamp } from './time.ts';
+import { dateSpan, editTodo } from './todos.ts';
+
+interface ParallelHost {
+  settings: Settings;
+  store: TaskStore;
+  setLabels: (labels: TimelineLabel[]) => Promise<void>;
+  saveWeek: (changes: Pick<Settings, 'parallelReturnTop' | 'weekHourHeight' | 'weekAllDayRows' | 'timelineLayout' | 'timelineDayWidth'>) => Promise<void>;
+}
+
+interface CardPress {
+  el: HTMLElement; entry: Entry; action?: CardAction;
+  side?: { x: number; y: number; vertical: boolean };
+}
+
+interface Selection {
+  id: number; from: GridPoint; x0: number; y0: number; x: number; y: number;
+  card?: CardPress; fine: boolean; allDay: boolean; moved: boolean; touch: boolean; at: number; scroll?: 'x' | 'y';
+}
+
+const turnPixels = 12;
+const weekday = new Intl.DateTimeFormat(language, { weekday: 'short' });
+const shortDate = new Intl.DateTimeFormat(language, { month: 'short', day: 'numeric' });
+const monthDay = (date: DateKey) => Number(date.slice(5, 7)) + '/' + Number(date.slice(8));
+
+function button(parent: HTMLElement, cls: string, label: string, action: () => void, icon?: string) {
+  const el = parent.createEl('button', { cls, type: 'button', attr: { 'aria-label': label, title: label } });
+  if (icon) setIcon(el, icon);
+  else el.setText(label);
+  el.addEventListener('click', action);
+  return el;
+}
+
+export class ParallelView extends ItemView {
+  private mode: Mode = 'week';
+  private selected = dateKey(new Date());
+  private tools!: PlannerTools;
+  private month!: PlannerMonth;
+  private timeline!: PlannerTimeline;
+  private timelineFirst?: DateKey;
+  private weekScroll = 0;
+  private restoreScroll = true;
+  private first?: DateKey;
+  private expanded = true;
+  private today = dateKey(new Date());
+  private columns = new WeekColumns(0);
+  private focusDay?: { day: DateKey; first: DateKey };
+  private scale = 1;
+  private hourHeight?: Settings['weekHourHeight'];
+  private zoomFrame?: number;
+  private zoomSave?: number;
+  private zoomY = 0;
+  private bandRows = 1;
+  private rowLimit?: number;
+  private divider!: HTMLElement;
+  private cancelBandDrag?: () => void;
+  private loaded = false;
+  private dirty = true;
+  private tasks = indexTasks([]);
+  private root!: HTMLElement;
+  private returnButton!: HTMLButtonElement;
+  private cancelReturnDrag?: () => void;
+  private todayIndex = 0;
+  private toggle!: HTMLButtonElement;
+  private head!: HTMLElement;
+  private dates!: HTMLElement;
+  private band!: HTMLElement;
+  private bandClip!: HTMLElement;
+  private bands!: HTMLElement;
+  private bandPreview!: HTMLElement;
+  private scroller!: HTMLElement;
+  private axis!: HTMLElement;
+  private clip!: HTMLElement;
+  private grid!: HTMLElement;
+  private preview!: HTMLElement;
+  private ruler?: HTMLElement;
+  private hover!: ReturnType<typeof createSlotPreview>;
+  private hint!: HTMLElement;
+  private scroll!: DayScroll;
+  private focusCells: { el: HTMLElement; i: number }[] = [];
+  private bars: { el: HTMLElement; start: number; end: number }[] = [];
+  private tooltip = new CardTooltip();
+  private closeTaskMenu?: () => void;
+  private allDayDrag = new AllDayGesture(() => {
+    if (this.loaded && this.dirty) this.root.win.requestAnimationFrame(() => this.flush());
+  });
+  private cardSize?: ResizeObserver;
+  private cards = new WeakMap<HTMLElement, Entry>();
+  private drag?: Selection;
+  private edgeTimer?: number;
+  private single?: { entry: Entry; timer: number; modified: boolean };
+  private changing = new Set<string>();
+
+  constructor(leaf: WorkspaceLeaf, private host: ParallelHost) { super(leaf); }
+  getViewType() { return parallelViewType; }
+  getDisplayText() { return viewName(this.mode); }
+  getIcon() { return this.mode === 'timeline' ? 'chart-no-axes-gantt' : this.mode === 'month' ? 'calendar-days' : 'columns-3'; }
+  private get labels() { return this.host.settings.labels ?? defaultLabels(chinese); }
+  private get hours() { return this.host.settings.range; }
+  private get count() { return this.columns.count; }
+  private get last() { return plusDays(this.first!, this.count - 1); }
+
+  private get laneReady() {
+    return this.scroller?.clientHeight > 0 && this.root.win.getComputedStyle(this.scroller).flexDirection === 'column-reverse';
+  }
+
+  // The reversed scroller measures up from its bottom. Persist and zoom
+  // in the original, top-relative coordinates, including in older layouts.
+  private get laneScroll() {
+    const s = this.scroller;
+    return this.laneReady ? Math.max(0, s.scrollHeight - s.clientHeight + s.scrollTop) : this.weekScroll;
+  }
+
+  private set laneScroll(top: number) {
+    const s = this.scroller;
+    s.scrollTop = top - (s.scrollHeight - s.clientHeight);
+  }
+
+  private syncLaneScroll() {
+    if (this.mode !== 'week' || !this.laneReady) return;
+    if (this.restoreScroll) {
+      this.laneScroll = this.weekScroll;
+      this.band.removeClass('ep-restoring');
+      this.restoreScroll = false;
+    }
+    this.weekScroll = this.laneScroll;
+  }
+
+  getState() {
+    const timelineFirst = this.timeline?.first ?? this.timelineFirst;
+    return { first: this.focusDay?.first ?? this.first, ...(timelineFirst ? { timelineFirst } : {}),
+      expanded: this.expanded, mode: this.mode, selected: this.selected,
+      scrollTop: this.mode === 'week' && !this.restoreScroll ? this.laneScroll : this.weekScroll };
+  }
+
+  async setState(state: Record<string, unknown>, result: ViewStateResult) {
+    const valid = (value: unknown): value is DateKey =>
+      typeof value === 'string' && /^\d{4}-\d\d-\d\d$/.test(value) && !!parseStamp(value);
+    this.focusDay = undefined;
+    if (valid(state.first)) this.first = state.first;
+    if (valid(state.selected)) this.selected = state.selected;
+    this.timelineFirst = valid(state.timelineFirst) ? state.timelineFirst : undefined;
+    this.timeline?.reset();
+    this.timeline?.restore(this.timelineFirst);
+    this.mode = state.mode === 'month' || state.mode === 'timeline' ? state.mode : 'week';
+    this.expanded = state.expanded !== false;
+    if (typeof state.scrollTop === 'number' && Number.isFinite(state.scrollTop)) {
+      this.weekScroll = state.scrollTop;
+      this.restoreScroll = true;
+    }
+    if (this.loaded) this.syncMode();
+    this.refresh();
+    await super.setState(state, result);
+  }
+
+  private syncMode() {
+    this.root.hidden = this.mode !== 'week';
+    this.month.el.hidden = this.mode !== 'month';
+    this.timeline.el.hidden = this.mode !== 'timeline';
+    // Keep the existing leaf (including pinned tabs) when only its display name changes.
+    (this.leaf as WorkspaceLeaf & { updateHeader?: () => void }).updateHeader?.();
+    this.containerEl.querySelector('.view-header-title')?.setText(this.getDisplayText());
+  }
+
+  showMode(mode: Mode) {
+    if (this.mode === mode || !this.loaded) return;
+    this.closeTaskMenu?.();
+    this.cancelSelection();
+    this.cancelReturnDrag?.();
+    this.cancelBandDrag?.();
+    this.finishZoom();
+    this.allDayDrag.cancel();
+    this.hideHover();
+    this.tooltip.clear();
+    this.scroll.reset();
+    this.month.reset();
+    this.timeline.reset();
+    if (this.mode === 'week') {
+      this.weekScroll = this.laneScroll;
+      this.restoreScroll = true;
+      if (this.first && (this.selected < this.first || this.selected > this.last)) {
+        this.selected = plusDays(this.first, Math.floor(this.count / 2));
+      }
+      if (this.focusDay) {
+        this.selected = this.focusDay.day;
+        this.first = this.focusDay.first;
+        this.focusDay = undefined;
+      }
+    }
+    this.mode = mode;
+    this.syncMode();
+    if (mode === 'timeline' && this.timeline.first) this.timeline.reveal(this.selected);
+    if (mode === 'week') {
+      this.columns = new WeekColumns(this.clip.getBoundingClientRect().width);
+      if (!this.first || this.selected < this.first || this.selected > this.last) {
+        this.first = plusDays(this.selected, -Math.floor(this.count / 2));
+      }
+    }
+    this.render();
+    (mode === 'week' ? this.root : mode === 'month' ? this.month.el : this.timeline.el).focus({ preventScroll: true });
+    this.savePosition();
+  }
+
+  private navigate(day: DateKey) {
+    const changed = this.selected.slice(0, 7) !== day.slice(0, 7);
+    this.selected = day;
+    if (changed) this.render();
+    this.savePosition();
+  }
+
+  async loadWeekRule() {
+    const { rule } = await this.host.store.monthOptions();
+    if (!this.loaded) return;
+    this.month.rule = rule;
+    if (this.mode === 'month') this.render();
+  }
+
+  async onOpen() {
+    this.contentEl.empty();
+    this.contentEl.addClass('ecn-parallel-content');
+    const step = (n: number) => {
+      if (this.mode === 'week') this.scroll.step(n);
+      else if (this.mode === 'timeline') this.timeline.step(n);
+      else this.navigate(n ? moveMonth(this.selected, n) : dateKey(new Date()));
+    };
+    this.tools = new PlannerTools(this.contentEl, {
+      switch: mode => this.showMode(mode),
+      step,
+      filter: () => { this.month.reset(); this.refresh(); },
+      labels: () => this.labels,
+    });
+    const settings = this.host.settings;
+    this.hourHeight = settings.weekHourHeight;
+    this.rowLimit = settings.weekAllDayRows;
+    const resize = ({ entry, first }: DaySpan, edge: 'start' | 'end', stamp: Stamp) => void this.change(entry, () => {
+      const store = this.host.store;
+      // A due-only bar needs an explicit start before its end can move independently.
+      if (edge === 'end' && !entry.task.start) {
+        return store.edit(entry, editTodo(entry.task, undefined, dateSpan(first, stamp.date)));
+      }
+      return store.resize(entry, edge, stamp);
+    });
+    this.timeline = new PlannerTimeline(this.contentEl, {
+      settings, resize,
+      labels: () => this.labels,
+      label: entry => findLabel(taskTags(entry.task, settings.taskPrefix), this.labels),
+      title: entry => this.taskTitle(entry).replace(/\s+\^[\w-]+$/, ''),
+      range: (first, last) => {
+        this.tools.update('timeline', first, last, this.today);
+        if (this.selected < first || this.selected > last) this.selected = plusDays(first, Math.floor(daysBetween(first, last) / 2));
+      },
+      changed: () => { this.savePosition(); this.flush(); },
+      save: (timelineLayout, timelineDayWidth) => void this.host.saveWeek({ timelineLayout, timelineDayWidth })
+        .catch(error => this.error(error)),
+      toggle: entry => void this.complete(entry),
+      edit: entry => this.edit(entry),
+      open: entry => void this.host.store.open(entry).catch(error => this.error(error)),
+      menu: (entry, anchor) => this.taskMenu(entry, anchor),
+      move: (entry, delta) => void this.change(entry, () =>
+        this.host.store.mutate(entry, (task, today) => moveAllDayTask(task, delta, today))),
+      create: (first, last, label) => {
+        const draft = selectionDraft({ date: first, minute: 0 }, { date: last, minute: 0 }, this.hours, true);
+        const category = label ?? this.labels.find(item => item.name === this.tools.category);
+        if (category) draft.title = '#' + category.name;
+        this.createTask(draft);
+      },
+    });
+    this.timeline.restore(this.timelineFirst);
+    this.month = new PlannerMonth(this.app, this.contentEl, {
+      schedule: () => this.host.store.entries(),
+      settings,
+      title: (entry, el) => {
+        const label = findLabel(taskTags(entry.task, this.host.settings.taskPrefix), this.labels);
+        if (label) {
+          el.addClass('is-labeled');
+          applyLabelColor(el, label);
+        }
+        return this.taskTitle(entry);
+      },
+      complete: entry => this.complete(entry),
+      edit: async (entry, title, date, toggle) => {
+        const draft = editTodo(entry.task, title, date);
+        if (toggle) draft.status = isDone(entry.task.status) ? ' ' : 'x';
+        await this.host.store.edit(entry, draft);
+      },
+      open: entry => void this.host.store.open(entry).catch(error => this.error(error)),
+      menu: (entry, anchor) => this.taskMenu(entry, anchor),
+      create: (a, b) => this.createTask(selectionDraft({ date: a, minute: 0 }, { date: b, minute: 0 }, this.hours, true)),
+      resize,
+      week: day => { this.selected = day; this.showMode('week'); },
+      navigate: day => this.navigate(day),
+      step,
+    });
+    this.root = this.contentEl.createDiv({ cls: 'ecn-parallel', attr: { tabindex: '0' } });
+    const root = this.root;
+    this.head = root.createDiv({ cls: 'ep-row ep-header' });
+    const corner = this.head.createDiv({ cls: 'ep-gutter ep-corner', attr: { 'aria-hidden': 'true' } });
+    setIcon(corner, 'calendar-days');
+    this.dates = this.track(this.head);
+    this.band = root.createDiv({ cls: 'ep-row ep-band' });
+    const bandLabel = this.band.createDiv({ cls: 'ep-gutter ep-band-label' });
+    const allDayLabel = t('All day', '全天');
+    this.toggle = button(bandLabel, 'ep-fold', allDayLabel, () => this.toggleAll(), 'sun');
+    this.toggle.createSpan({ text: allDayLabel });
+    setIcon(this.toggle.createSpan(), 'chevron-up');
+    this.bands = this.track(this.band);
+    this.bandClip = this.bands.parentElement!;
+    this.bandPreview = this.band.createDiv({ cls: 'ep-preview ep-band-preview' });
+    this.bindBandResize();
+    const body = root.createDiv({ cls: 'ep-body' });
+    const back = t('Return to today', '返回今天');
+    this.returnButton = button(root, 'ep-return', back, () => {
+      this.root.focus({ preventScroll: true });
+      this.scroll.travel(daysBetween(this.first!, dateKey(new Date())) - Math.floor(this.count / 2));
+    }, 'corner-down-left');
+    this.returnButton.createSpan({ text: back });
+    this.returnButton.hidden = true;
+    this.bindReturnDrag();
+    this.scroller = body.createDiv({ cls: 'ep-scroller' });
+    const surface = this.scroller.createDiv({ cls: 'ep-row ep-surface' });
+    this.axis = surface.createDiv({ cls: 'ep-gutter' });
+    this.grid = this.track(surface);
+    this.clip = this.grid.parentElement!;
+    this.preview = this.clip.createDiv({ cls: 'ep-preview' });
+    this.hover = createSlotPreview(this.clip);
+    this.hover.preview.dataset.mode = 'hover';
+    this.hover.preview.hidden = this.bandPreview.hidden = true;
+    this.hint = root.createDiv({ cls: 'ep-hint' });
+    this.preview.hidden = this.hint.hidden = true;
+
+    this.scroll = new DayScroll(root.win, () => this.columns.width, days => this.shift(days),
+      offset => this.translate(offset), () => { this.savePosition(); this.flush(); });
+    const header = this.dates.parentElement!;
+    this.scroll.bindHeader(header);
+    header.addEventListener('dblclick', event => {
+      if (!this.first || this.drag || this.allDayDrag.active || this.cancelBandDrag || event.button !== 0) return;
+      event.preventDefault();
+      const i = this.columns.dayAt(event.clientX - header.getBoundingClientRect().left);
+      this.toggleFocus(plusDays(this.first, i));
+    });
+    this.axis.title = t('Pinch or Ctrl + scroll to zoom. Double-click to reset.', '双指捏合或 Ctrl + 滚轮缩放，双击恢复默认');
+    this.axis.addEventListener('dblclick', event => {
+      if (this.drag || this.allDayDrag.active) return;
+      this.finishZoom();
+      this.hourHeight = undefined;
+      this.applyZoom(event.clientY);
+      this.saveZoom();
+    });
+    root.addEventListener('wheel', event => {
+      if (event.ctrlKey) {
+        event.preventDefault();
+        event.stopPropagation();
+      }
+      if (this.drag || this.cancelReturnDrag || this.allDayDrag.active || this.cancelBandDrag) return;
+      if (event.ctrlKey) this.zoom(event);
+      else this.scroll.wheel(event);
+    }, { passive: false, capture: true });
+    this.cardSize = new ResizeObserver(changes => {
+      const cards = new Set(changes.map(change => change.target.closest<HTMLElement>('.ecn-card')));
+      fitCardTimes(cards);
+    });
+    this.bindSelection(this.clip, false);
+    this.bindSelection(this.bandClip, true);
+    this.clip.addEventListener('pointerleave', () => this.hideHover());
+    this.scroller.addEventListener('scroll', () => {
+      this.hideHover();
+      if (!this.restoreScroll) this.weekScroll = this.laneScroll;
+    });
+    const weekArrow = (event: KeyboardEvent) => {
+      if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+      if (event.altKey || event.ctrlKey || event.metaKey || event.isComposing || event.defaultPrevented ||
+        this.drag || this.cancelReturnDrag || this.cancelBandDrag || this.allDayDrag.active ||
+        (event.target as HTMLElement).closest('input, textarea, select, [contenteditable=true]') ||
+        taskMenuBlocksPointer(root.doc)) return;
+      event.preventDefault();
+      this.scroll.step(event.key === 'ArrowLeft' ? -1 : 1);
+    };
+    this.registerDomEvent(this.contentEl, 'keydown', event => {
+      if (this.mode === 'month') return this.month.arrow(event);
+      if (this.mode === 'timeline') {
+        if (!event.defaultPrevented && !event.altKey && !event.ctrlKey && !event.metaKey &&
+            !(event.target as Element).matches('input') && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')) {
+          event.preventDefault();
+          this.timeline.step(event.key === 'ArrowLeft' ? -1 : 1);
+        }
+        return;
+      }
+      weekArrow(event);
+    });
+    registerDrop(this.clip, (entry, x, y) => {
+      const { date, minute } = this.point(x, y);
+      const plane = this.grid.querySelector<HTMLElement>('[data-date="' + date + '"]');
+      if (!plane || plane.inert) return;
+      return timeTarget(plane, entry, date, minute, this.hours, time => this.y(time) + 'px',
+        range => void this.host.store.placeAllDay(entry, date, range).catch(error => this.error(error)));
+    });
+    this.registerDomEvent(root.doc, 'keydown', event => {
+      if (this.mode === 'timeline') {
+        if (event.key === 'Escape' && this.timeline.busy) {
+          event.preventDefault();
+          event.stopPropagation();
+          this.timeline.cancel();
+          this.flush();
+        }
+        return;
+      }
+      if (this.mode === 'month') {
+        if (event.key === 'Escape') this.month.escape(event);
+        // Replacing a focused cell can leave the document body focused between key presses.
+        else if (event.target === root.doc.body && this.app.workspace.activeLeaf === this.leaf) this.month.arrow(event);
+        return;
+      }
+      if (event.target === root.doc.body && this.app.workspace.activeLeaf === this.leaf) weekArrow(event);
+      if (event.key === 'Escape' && (this.drag || this.cancelReturnDrag || this.cancelBandDrag)) {
+        event.preventDefault();
+        event.stopPropagation();
+        this.cancelReturnDrag?.();
+        this.cancelBandDrag?.();
+        this.cancelSelection();
+      }
+    }, { capture: true });
+    // Let editors, pickers and menus handle Escape before Obsidian can return to the last note.
+    this.registerDomEvent(root.doc, 'keydown', event => this.keepCalendarOnEscape(event));
+    this.registerDomEvent(root.win, 'blur', () => {
+      this.month.cancelDrag();
+      this.timeline.cancel();
+      this.flush();
+      this.cancelBandDrag?.();
+      this.cancelReturnDrag?.();
+      this.cancelSelection();
+      this.hideHover();
+      this.tooltip.clear();
+    });
+    this.registerDomEvent(root.doc, 'pointerdown', event => {
+      if (this.mode === 'month' && !(event.target as Element).closest('.ecn-task-menu')) this.month.outside(event.target as Node);
+    }, { capture: true });
+    this.loaded = true;
+    this.syncMode();
+    void this.loadWeekRule().catch(error => this.error(error));
+    const observer = new ResizeObserver(changes => {
+      if (!this.loaded) return;
+      // All-day height animations resize only the viewport. Never rebuild
+      // the week or interrupt a horizontal gesture on those frames.
+      if (changes.every(change => change.target === this.scroller)) {
+        if (this.mode === 'week' && this.scroller.clientHeight) {
+          const { hour } = this.axisZoom();
+          if (hour / 60 !== this.scale) {
+            this.hideHover();
+            this.layoutAxis(hour);
+            this.updateClock(true);
+          }
+        }
+        this.syncLaneScroll();
+        return;
+      }
+      if (this.mode === 'timeline') {
+        if (!this.timeline.el.isShown()) this.timeline.reset();
+        else if (!this.timeline.busy) this.render();
+        else this.dirty = true;
+        return;
+      }
+      if (this.mode === 'month') {
+        if (this.month.el.isShown()) this.render();
+        else this.month.reset();
+        return;
+      }
+      this.cancelReturnDrag?.();
+      this.cancelBandDrag?.();
+      if (!root.isShown()) {
+        this.cancelSelection();
+        this.scroll.reset();
+        this.tooltip.clear();
+        return;
+      }
+      this.cancelSelection();
+      this.scroll.reset();
+      this.render();
+    });
+    observer.observe(root);
+    observer.observe(this.scroller);
+    observer.observe(this.month.el);
+    observer.observe(this.timeline.el);
+    // Theme and plugin styles can change the gutter after the pane itself has settled.
+    observer.observe(header);
+    this.register(() => observer.disconnect());
+    this.registerInterval(root.win.setInterval(() => this.updateClock(), 15000));
+    this.render();
+  }
+
+  async onClose() {
+    this.finishZoom();
+    this.loaded = false;
+    this.month.dispose();
+    this.timeline.reset();
+    this.tools.destroy();
+    this.closeTaskMenu?.();
+    this.cancelReturnDrag?.();
+    this.cancelBandDrag?.();
+    this.allDayDrag.cancel();
+    this.cardSize?.disconnect();
+    this.clearSingle();
+    this.cancelSelection();
+    this.scroll.reset();
+    this.tooltip.clear();
+    this.contentEl.empty();
+    this.contentEl.removeClass('ecn-parallel-content');
+  }
+
+  private track(row: HTMLElement) {
+    return row.createDiv({ cls: 'ep-clip' }).createDiv({ cls: 'ep-track' });
+  }
+
+  private keepCalendarOnEscape(event: KeyboardEvent) {
+    if (event.key !== 'Escape' || event.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    const { workspace } = this.app;
+    const active = workspace.activeLeaf;
+    if (!active || !this.containerEl.isShown()) return;
+    if (active !== this.leaf) {
+      const type = active.view.getViewType();
+      if (type !== viewTypes.month && type !== viewTypes.timeline) return;
+      if (workspace.getMostRecentLeaf(workspace.rootSplit) !== this.leaf) return;
+    }
+    const doc = this.containerEl.doc;
+    const target = event.target as Node;
+    // Focus can land on the body after closing a dialog or replacing a calendar cell.
+    if (target !== doc && target !== doc.body && !active.view.containerEl.contains(target)) return;
+    event.stopPropagation();
+    if (active === this.leaf && this.mode === 'week' && this.focusDay && !event.repeat &&
+        !event.defaultPrevented && !taskMenuBlocksPointer(doc) && !this.allDayDrag.active) {
+      event.preventDefault();
+      this.toggleFocus(this.focusDay.day);
+    }
+  }
+
+  private toggleFocus(day: DateKey) {
+    this.scroll.reset();
+    const first = this.focusDay?.first ?? this.first!;
+    this.root.focus({ preventScroll: true });
+    if (this.focusDay?.day === day) {
+      this.focusDay = undefined;
+      this.first = first;
+    } else {
+      const layout = new WeekColumns(this.columns.available, 0);
+      if (!layout.extra) return;
+      this.focusDay = { day, first };
+      const index = daysBetween(first, day);
+      const skip = clamp(index - Math.floor(layout.count / 2), 0, layout.extra);
+      this.first = plusDays(first, skip);
+    }
+    this.columns = new WeekColumns(this.columns.available, this.focusDay && daysBetween(this.first!, day));
+    this.render();
+  }
+
+  private axisZoom() {
+    return weekZoom(this.hours, this.scroller.getBoundingClientRect().height,
+      this.root.clientHeight - this.head.offsetHeight, this.hourHeight);
+  }
+
+  private zoom(event: WheelEvent) {
+    if (!event.deltaY) return;
+    const { hour, minimum } = this.axisZoom();
+    const height = zoomHour(hour, event.deltaY, event.deltaMode, minimum);
+    const next = height === minimum ? 'fit' : height;
+    if (next === this.hourHeight) return;
+    this.hourHeight = next;
+    this.zoomY = event.clientY;
+    const win = this.root.win;
+    this.zoomFrame ??= win.requestAnimationFrame(() => {
+      this.zoomFrame = undefined;
+      this.applyZoom(this.zoomY);
+    });
+    win.clearTimeout(this.zoomSave);
+    this.zoomSave = win.setTimeout(() => this.saveZoom(), 250);
+  }
+
+  private applyZoom(clientY: number) {
+    this.hideHover();
+    this.tooltip.clear();
+    const box = this.scroller.getBoundingClientRect();
+    const pointer = clamp(clientY - box.top, inset, Math.max(inset, box.height - inset)) - inset;
+    const before = this.scale;
+    const scrollTop = this.laneScroll;
+    this.layoutAxis();
+    this.laneScroll = zoomScroll(scrollTop, pointer, before, this.scale);
+    this.updateClock(true);
+  }
+
+  private saveZoom() {
+    this.zoomSave = undefined;
+    this.savePosition();
+    void this.host.saveWeek({ weekHourHeight: this.hourHeight }).catch(error => this.error(error));
+  }
+
+  private finishZoom() {
+    const win = this.root.win;
+    if (this.zoomFrame !== undefined) {
+      win.cancelAnimationFrame(this.zoomFrame);
+      this.zoomFrame = undefined;
+      this.applyZoom(this.zoomY);
+    }
+    if (this.zoomSave !== undefined) {
+      win.clearTimeout(this.zoomSave);
+      this.saveZoom();
+    }
+  }
+
+  private layoutAxis(hour = this.axisZoom().hour) {
+    const hours = this.hours;
+    const span = hours.end - hours.start;
+    this.scale = hour / 60;
+    const height = span * this.scale;
+    const style = this.scroller.style;
+    style.setProperty('--ep-height', height + inset * 2 + 'px');
+    style.setProperty('--ep-hour', hour + 'px');
+    style.setProperty('--ep-top', this.y(Math.ceil(hours.start / 60) * 60) + 'px');
+    this.axis.empty();
+    for (const minute of timelineTicks(hours, height)) {
+      const tick = this.axis.createSpan({ cls: 'ep-tick', text: clock(minute) });
+      tick.style.top = this.y(minute) + 'px';
+    }
+  }
+
+  private layoutBand() {
+    const height = this.root.clientHeight;
+    const rows = this.expanded ? visibleBandRows(this.bandRows, height, this.rowLimit) : 1;
+    this.root.style.setProperty('--ep-band-height', bandHeight(rows) + 'px');
+    this.divider.setAttribute('aria-valuenow', String(rows));
+    this.divider.setAttribute('aria-valuemax', String(Math.min(this.bandRows, maxBandRows(height))));
+  }
+
+  private setBandLimit(limit?: number) {
+    this.rowLimit = limit;
+    if (!this.expanded) {
+      this.expanded = true;
+      this.render();
+    } else {
+      this.layoutBand();
+      this.flush();
+    }
+    this.savePosition();
+    void this.host.saveWeek({ weekAllDayRows: limit }).catch(error => this.error(error));
+  }
+
+  private bindBandResize() {
+    const label = t('Drag to resize all-day rows. Double-click to reset.', '拖动调整全天栏高度，双击恢复自动高度');
+    const handle = this.divider = this.band.createDiv({ cls: 'ep-divider', attr: {
+      role: 'separator', tabindex: '0', 'aria-orientation': 'horizontal', 'aria-label': label, title: label,
+      'aria-valuemin': '1',
+    } });
+    handle.addEventListener('dblclick', () => this.setBandLimit());
+    handle.addEventListener('keydown', event => {
+      if (event.key === 'Enter') this.setBandLimit();
+      else if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
+        const n = Number(handle.getAttribute('aria-valuenow'));
+        this.setBandLimit(clamp(n + (event.key === 'ArrowDown' ? 1 : -1), 1, Number(handle.getAttribute('aria-valuemax'))));
+      } else return;
+      event.preventDefault();
+    });
+    handle.addEventListener('pointerdown', down => {
+      if (down.button !== 0 || !down.isPrimary || this.drag || this.allDayDrag.active || this.cancelBandDrag) return;
+      down.preventDefault();
+      this.hideHover();
+      this.tooltip.clear();
+      handle.setPointerCapture(down.pointerId);
+      const initial = this.band.clientHeight;
+      const max = bandHeight(Math.min(this.bandRows, maxBandRows(this.root.clientHeight)));
+      const events = new AbortController();
+      const options = { signal: events.signal };
+      let moved = false;
+      const finish = () => {
+        events.abort();
+        this.cancelBandDrag = undefined;
+        this.root.removeClass('ep-sizing');
+        if (handle.hasPointerCapture(down.pointerId)) handle.releasePointerCapture(down.pointerId);
+      };
+      const cancel = () => {
+        finish();
+        this.layoutBand();
+        this.flush();
+      };
+      this.cancelBandDrag = cancel;
+      const height = (event: PointerEvent) => clamp(initial + event.clientY - down.clientY, bandHeight(1), max);
+      handle.addEventListener('pointermove', event => {
+        if (event.pointerId !== down.pointerId) return;
+        if (!moved && Math.abs(event.clientY - down.clientY) < DRAG_PIXELS) return;
+        moved = true;
+        this.root.addClass('ep-sizing');
+        this.root.style.setProperty('--ep-band-height', height(event) + 'px');
+      }, options);
+      handle.addEventListener('pointerup', event => {
+        if (event.pointerId !== down.pointerId) return;
+        if (!moved || max === bandHeight(1)) return cancel();
+        const rows = 1 + Math.round((height(event) - bandHeight(1)) / bandRow);
+        finish();
+        this.setBandLimit(rows);
+      }, options);
+      handle.addEventListener('pointercancel', cancel, options);
+      handle.addEventListener('lostpointercapture', cancel, options);
+    });
+  }
+
+  private bindReturnDrag() {
+    const button = this.returnButton;
+    const saved = this.host.settings.parallelReturnTop;
+    if (saved !== undefined) button.style.setProperty('--ep-return-top', saved + 'px');
+    let suppressClick = false;
+    button.addEventListener('click', event => {
+      if (suppressClick && event.detail) event.stopImmediatePropagation();
+    }, true);
+    button.addEventListener('pointerdown', down => {
+      if (down.button !== 0 || !down.isPrimary || this.cancelReturnDrag) return;
+      suppressClick = false;
+      button.setPointerCapture(down.pointerId);
+      const original = button.style.getPropertyValue('--ep-return-top');
+      const initialTop = button.offsetTop;
+      const events = new AbortController();
+      const options = { signal: events.signal };
+      let held = false;
+      let top = initialTop;
+      const hold = button.win.setTimeout(() => {
+        held = suppressClick = true;
+        button.addClass('is-dragging');
+      }, HOLD_MS);
+      const finish = () => {
+        events.abort();
+        button.win.clearTimeout(hold);
+        button.removeClass('is-dragging');
+        this.cancelReturnDrag = undefined;
+        if (button.hasPointerCapture(down.pointerId)) button.releasePointerCapture(down.pointerId);
+      };
+      const cancel = () => {
+        suppressClick = true;
+        button.style.setProperty('--ep-return-top', original);
+        finish();
+      };
+      this.cancelReturnDrag = cancel;
+      const move = (event: PointerEvent) => {
+        const dy = event.clientY - down.clientY;
+        if (Math.abs(dy) >= DRAG_PIXELS) suppressClick = true;
+        if (!held) return;
+        top = clamp(Math.round(initialTop + dy), 0, Math.max(0, this.root.clientHeight - button.offsetHeight));
+        button.style.setProperty('--ep-return-top', top + 'px');
+      };
+      button.addEventListener('pointermove', event => {
+        if (event.pointerId === down.pointerId) move(event);
+      }, options);
+      button.addEventListener('pointerup', event => {
+        if (event.pointerId !== down.pointerId) return;
+        move(event);
+        if (top === initialTop) button.style.setProperty('--ep-return-top', original);
+        finish();
+        if (held && top !== initialTop) {
+          this.host.saveWeek({ parallelReturnTop: top }).catch(error => {
+            button.style.setProperty('--ep-return-top', original);
+            this.error(error);
+          });
+        }
+      }, options);
+      button.addEventListener('pointercancel', cancel, options);
+      button.addEventListener('lostpointercapture', cancel, options);
+    });
+  }
+
+  private toggleAll() {
+    this.expanded = !this.expanded;
+    this.bandClip.scrollTop = 0;
+    this.render();
+    this.savePosition();
+  }
+
+  private savePosition() { this.app.workspace.requestSaveLayout(); }
+
+  private shift(days: number) {
+    this.first = plusDays(this.first!, days);
+    if (this.focusDay) {
+      this.focusDay.first = plusDays(this.focusDay.first, days);
+      this.focusDay.day = plusDays(this.first, clamp(daysBetween(this.first, this.focusDay.day), 0, this.count - 1));
+    }
+    this.render();
+  }
+
+  refresh() {
+    this.dirty = true;
+    this.flush();
+  }
+
+  private flush() {
+    if (this.loaded && this.dirty && !this.timeline?.busy && !this.scroll.moving && !this.drag && !this.single &&
+      !this.cancelBandDrag && !this.allDayDrag.active) this.render();
+  }
+
+  private render() {
+    if (!this.loaded) return;
+    const isMonth = this.mode === 'month';
+    const pane = this.mode === 'timeline' ? this.timeline.el : isMonth ? this.month.el : this.clip;
+    const available = pane.getBoundingClientRect().width;
+    if (!available) return;
+    this.closeTaskMenu?.();
+    this.closeTaskMenu = undefined;
+    this.allDayDrag.cancel();
+    this.tooltip.clear();
+    if (this.dirty) {
+      const entries = this.host.store.entries();
+      const labels = this.labels;
+      const category = this.tools.category;
+      if (category && category !== '#' && !labels.some(label => label.name === category)) this.tools.category = '';
+      this.tasks = indexTasks(!this.tools.category ? entries : entries.filter(({ task }) =>
+        (findLabel(taskTags(task, this.host.settings.taskPrefix), labels)?.name ?? '#') === category));
+      this.dirty = false;
+    }
+    this.today = dateKey(new Date());
+    if (this.mode === 'timeline') {
+      this.timeline.render(this.tasks.spans, this.tools.status, this.selected);
+      return;
+    }
+    if (isMonth) {
+      const first = shiftMonth(this.selected, 0);
+      this.tools.update('month', first, plusDays(shiftMonth(first, 1), -1), this.today);
+      this.month.render(this.tasks, first, this.tools.status);
+      return;
+    }
+    const full = dayCount(available);
+    if (this.focusDay && this.first) {
+      const { day, first } = this.focusDay;
+      const count = new WeekColumns(available, 0).count;
+      const index = daysBetween(this.first, day);
+      if (index < 0 || index >= count) this.first = plusDays(day, -Math.floor(count / 2));
+      if (day < first || day >= plusDays(first, full)) this.focusDay.first = plusDays(day, -Math.floor(full / 2));
+      if (full === 1) this.focusDay = undefined;
+    } else if (!this.first || (this.columns.available && full !== this.count && this.first <= this.today && this.last >= this.today)) {
+      this.first = plusDays(this.today, -Math.floor(full / 2));
+    }
+    this.columns = new WeekColumns(available, this.focusDay && daysBetween(this.first, this.focusDay.day));
+    const count = this.count;
+    this.root.style.setProperty('--ep-day', this.columns.width + 'px');
+    this.root.toggleClass('ep-compact', available < minimumDayWidth);
+    const first = this.first, last = this.last;
+    this.todayIndex = daysBetween(first, this.today);
+    this.tools.update('week', first, last, this.today);
+    const matches = (entry: Entry) => matchesStatus(entry, this.tools.status);
+
+    const bars = arrangeBars(this.tasks.spans.filter(span => matches(span.entry)), plusDays(first, -overscan), plusDays(last, overscan));
+    const shown = visibleBarRows(bars, first, last);
+    this.toggle.setAttribute('aria-expanded', String(this.expanded));
+    const action = this.expanded ? t('Collapse all-day tasks', '收起全天任务') : t('Expand all-day tasks', '展开全天任务');
+    this.toggle.title = action + ' · ' + shown.count;
+    this.toggle.setAttribute('aria-label', this.toggle.title);
+    this.band.toggleClass('ep-folded', !this.expanded);
+    this.bandRows = shown.rows;
+    if (this.restoreScroll) this.band.addClass('ep-restoring');
+    this.layoutBand();
+    this.bands.style.height = (bandHeight(shown.rows) - 6) + 'px';
+    const hours = this.hours;
+    this.layoutAxis();
+    this.cardSize?.disconnect();
+    this.dates.empty();
+    this.clearRuler();
+    this.grid.empty();
+    this.bands.empty();
+    this.bars = [];
+    this.focusCells = [];
+    for (let i = -overscan; i < count + overscan; i++) {
+      const date = plusDays(first, i);
+      const entries = this.tasks.timed.get(date) ?? [];
+      const allDay = bars.filter(bar => bar.first <= date && bar.last >= date).map(bar => bar.entry);
+      const tasks = [...entries, ...allDay];
+      this.drawDay(i, date, this.tools.status === 'all' ? tasks :
+        [...entries, ...this.tasks.spans.filter(span => span.first <= date && date <= span.last).map(span => span.entry)]);
+      this.cell(this.bands, i, date);
+      const plane = this.cell(this.grid, i, date);
+      plane.createDiv({ cls: 'ep-now', attr: { 'aria-hidden': 'true' } });
+      const lanes = plane.createDiv({ cls: 'ep-lanes' });
+      for (const block of arrange(tasks.filter(matches), date, hours)) {
+        const timing = onDay(block, date)!;
+        const text = timing.point === undefined ? clock(timing.start) + '–' + clock(timing.end) : clock(timing.point);
+        const card = this.taskButton(lanes, block, false);
+        // Horizontal auto-scroll rebuilds the grid during a drag.
+        const press = this.drag?.card;
+        if (press?.side && date === this.drag?.from.date && press.entry.task === block.task) {
+          press.el = card;
+        }
+        this.positionCard(card, block);
+        const before = timing.continuesBefore || block.start > timing.start;
+        const after = timing.continuesAfter || block.end < timing.end;
+        card.toggleClass('continues-before', before);
+        card.toggleClass('continues-after', after);
+        const name = card.getAttribute('aria-label')!;
+        card.setAttribute('aria-label', name + ' · ' + text);
+        drawCardContent(card, block, name, displayTaskTitle(block.task, this.host.settings.taskPrefix), text, this.cardSize);
+        drawTimeHandles(card, before, after);
+        if (!block.slot) {
+          for (const side of ['left', 'right']) {
+            card.createSpan({ cls: 'ep-side ep-side-' + side, attr: { 'aria-hidden': 'true', 'data-edge': 'span' } });
+          }
+        }
+      }
+    }
+    for (const bar of bars) this.drawBar(bar);
+    this.translate(this.scroll.position);
+    // A restored leaf can have a width before Obsidian loads the plugin CSS.
+    // Wait for the bottom-origin viewport before applying its saved position.
+    if (this.restoreScroll) this.syncLaneScroll();
+    this.updateClock();
+  }
+
+  private cell(parent: HTMLElement, i: number, date: DateKey) {
+    const el = parent.createDiv({ cls: 'ep-day', attr: { 'data-date': date } });
+    if (this.focusDay) this.focusCells.push({ el, i });
+    else el.style.left = this.columns.left(i) + 'px';
+    if (i < 0 || i >= this.count) el.inert = true;
+    if (date === this.today) el.addClass('is-today');
+    else if (calendarDate(date).getDay() % 6 === 0) el.addClass('is-weekend');
+    return el;
+  }
+
+  private drawDay(i: number, date: DateKey, entries: Entry[]) {
+    const day = calendarDate(date);
+    const header = this.cell(this.dates, i, date);
+    const done = entries.filter(entry => isDone(entry.task.status)).length;
+    const total = entries.length;
+    const left = header.createSpan({ cls: 'ep-date-group' });
+    left.createEl('time', { cls: 'ep-date', text: monthDay(date), attr: { datetime: date } });
+    header.createSpan({ cls: 'ep-weekday', text: weekday.format(day) });
+    const right = header.createSpan({ cls: 'ep-progress' });
+    header.title = chinese ? date + ' · ' + drawLunarDate(date, header, left, right) : date;
+    if (this.count > 1 || this.focusDay) {
+      const focused = this.focusDay?.day === date;
+      header.toggleClass('ep-focused', focused);
+      header.title += ' · ' + (focused ? t('Double-click to restore', '双击恢复周视图') : t('Double-click to widen', '双击拓宽当天'));
+    }
+    if (date === this.today) header.setAttribute('aria-current', 'date');
+    const ring = right.createSpan({ cls: 'ecn-progress-ring', attr: {
+      role: 'img', 'aria-label': t(`${done} of ${total} done`, `共 ${total} 项，已完成 ${done} 项`),
+    } });
+    ring.style.setProperty('--ecn-progress', (total ? done / total * 100 : 0) + '%');
+  }
+
+  private taskTitle({ task }: Entry) {
+    const prefix = this.host.settings.taskPrefix;
+    return displayTaskTitle(task, this.host.settings.showTaskPrefix === false ? prefix : undefined)
+      || t('Untitled task', '无标题任务');
+  }
+
+  private taskMenu(entry: Entry, anchor: MouseEvent | HTMLElement) {
+    this.cancelSelection();
+    this.clearSingle();
+    this.tooltip.clear();
+    this.hideHover();
+    const { task } = entry;
+    const actions = taskActions(isDone(task.status), {
+      status: status => void this.change(entry, () => this.host.store.status(entry, status)),
+      remove: () => new DeleteDialog(this.app, task.title, () => this.host.store.delete(entry)).open(),
+      edit: () => this.edit({ path: entry.path, task }),
+    });
+    this.closeTaskMenu = openTaskMenu(this.root.doc, anchor, [actions]);
+  }
+
+  private taskButton(parent: HTMLElement, entry: Entry, allDay: boolean) {
+    const { task } = entry;
+    const prefix = this.host.settings.taskPrefix;
+    const title = this.taskTitle(entry);
+    const tags = taskTags(task, prefix);
+    const label = findLabel(tags, this.labels);
+    const done = isDone(task.status);
+    const card = parent.createEl('button', { cls: allDay ? 'ep-bar ecn-all-day-button' : 'ep-event ecn-card', type: 'button',
+      attr: { 'aria-label': title, 'aria-pressed': String(done) } });
+    styleTaskCard(card, done, label);
+    if (allDay) drawAllDayContent(card, title, !!fieldValue(task, 'repeat'));
+    this.cards.set(card, entry);
+    card.addEventListener('pointerover', event => {
+      if ((event.target as Element).closest('.ecn-card-edge, .ep-side')) {
+        this.tooltip.dismiss(card.win, 0);
+        return;
+      }
+      if (!this.drag && !this.allDayDrag.active && !this.scroll.moving && event.pointerType !== 'touch' && !taskMenuBlocksPointer(card.doc)) {
+        this.tooltip.schedule(card, entry, displayTaskTitle(task, prefix) || title, label?.name ?? tags[0]);
+      }
+    });
+    card.addEventListener('pointerleave', () => this.tooltip.dismiss(card.win));
+    if (allDay) {
+      this.allDayDrag.bind(card, entry, {
+        start: () => {
+          this.tooltip.clear();
+          return !this.drag && !this.scroll.moving;
+        },
+        toggle: () => void this.complete(entry),
+        edit: () => this.edit(entry),
+        open: () => void this.host.store.open(entry).catch(error => this.error(error)),
+      });
+    } else {
+      card.addEventListener('click', event => { if (!event.detail) this.edit(entry); });
+    }
+    const menu = (anchor: MouseEvent | HTMLElement) => this.taskMenu(entry, anchor);
+    card.addEventListener('keydown', event => {
+      if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) {
+        event.preventDefault();
+        menu(card);
+        return;
+      }
+      if (event.key !== ' ') return;
+      event.preventDefault();
+      if (!event.repeat) void this.complete(entry);
+    });
+    card.addEventListener('contextmenu', event => {
+      event.preventDefault();
+      event.stopPropagation();
+      menu(event);
+    });
+    return card;
+  }
+
+  private drawBar(bar: Bar) {
+    const el = this.taskButton(this.bands, bar.entry, true);
+    el.inert = !this.expanded && bar.lane > 0;
+    el.style.top = (2 + bandRow * bar.lane) + 'px';
+    const start = daysBetween(this.first!, bar.first);
+    this.bars.push({ el, start, end: start + bar.length });
+    const before = el.createSpan({ cls: 'ep-before' });
+    setIcon(before, 'chevron-left');
+    el.prepend(before);
+    if (bar.length > 1) el.createSpan({ cls: 'ep-length', text: t(bar.length + ' days', bar.length + ' 天') });
+    setIcon(el.createSpan({ cls: 'ep-after' }), 'chevron-right');
+    el.setAttribute('aria-label', el.getAttribute('aria-label') + ' · ' + bar.first + ' – ' + bar.last);
+  }
+
+  private translate(offset: number) {
+    if (!this.first || !this.count) return;
+    this.hideHover();
+    const { columns } = this;
+    const startX = offset * columns.width;
+    const endX = startX + columns.available;
+    const earlier = columns.left(this.todayIndex + 1, offset) <= startX;
+    const later = columns.left(this.todayIndex, offset) >= endX;
+    this.returnButton.hidden = !earlier && !later;
+    this.returnButton.toggleClass('ep-on-right', later);
+    const transform = `translate3d(${-startX}px,0,0)`;
+    for (const el of [this.dates, this.bands, this.grid]) el.style.transform = transform;
+    for (const { el, i } of this.focusCells) {
+      const x = columns.left(i, offset);
+      el.style.left = x + 'px';
+      el.style.width = (columns.left(i + 1, offset) - x) + 'px';
+    }
+    for (const { el, start, end } of this.bars) {
+      const a = columns.left(start, offset), b = columns.left(end, offset);
+      const left = Math.max(startX, a);
+      const right = Math.min(endX, b);
+      const width = right - left - 10;
+      el.hidden = width < 2;
+      if (el.hidden) continue;
+      el.style.left = (left + 5) + 'px';
+      el.style.width = width + 'px';
+      el.toggleClass('ep-in', a < left - .01);
+      el.toggleClass('ep-out', right < b - .01);
+      el.toggleClass('ep-short', width < 165);
+    }
+  }
+
+  private y(minute: number) { return inset + (minute - this.hours.start) * this.scale; }
+
+  private positionCard(card: HTMLElement, range: Range) {
+    // Keep cards mounted while pinching. One inherited scale moves every edge together.
+    const edge = (minute: number) => `calc(${inset}px + var(--ep-hour) * ${minute - this.hours.start} / 60)`;
+    card.style.setProperty('--ecn-top', edge(Math.max(this.hours.start, range.start)));
+    card.style.setProperty('--ecn-bottom', edge(Math.min(this.hours.end, range.end)));
+  }
+
+  private updateClock(zooming = false) {
+    if (this.mode === 'timeline') {
+      if (this.loaded && this.today !== dateKey(new Date())) this.refresh();
+      return;
+    }
+    if (this.mode === 'month') {
+      if (this.loaded && this.today !== dateKey(new Date()) && this.month.el.isShown()) this.render();
+      return;
+    }
+    if (!this.loaded || !this.first || !this.root.isShown()) return;
+    const now = new Date();
+    if (dateKey(now) !== this.today) {
+      if (this.first <= this.today && this.last >= this.today) this.first = plusDays(this.first, daysBetween(this.today, dateKey(now)));
+      this.today = dateKey(now);
+      this.refresh();
+      return;
+    }
+    this.axis.querySelector('.ep-now-label')?.remove();
+    const minute = now.getHours() * 60 + now.getMinutes();
+    const top = this.y(minute);
+    const column = this.grid.querySelector<HTMLElement>('.is-today');
+    const visible = minute >= this.hours.start && minute < this.hours.end;
+    this.grid.toggleClass('has-now', visible);
+    this.grid.style.setProperty('--ep-now-top', top + 'px');
+    for (const el of this.axis.querySelectorAll<HTMLElement>('.ep-tick')) {
+      el.hidden = visible && Math.abs(parseFloat(el.style.top) - top) < 18;
+    }
+    if (!zooming && column) {
+      for (const card of column.querySelectorAll<HTMLElement>('.ecn-card')) {
+        const entry = this.cards.get(card);
+        const interval = entry && visible && !isDone(entry.task.status) && onDay(entry, this.today);
+        card.toggleClass('is-current', !!interval && minute >= interval.start && minute < interval.end);
+      }
+    }
+    if (!visible) return;
+    this.axis.createSpan({ cls: 'ep-now-label', text: clock(minute) }).style.top = top + 'px';
+  }
+
+  private point(x: number, y: number): GridPoint {
+    const rect = this.clip.getBoundingClientRect();
+    const i = this.columns.dayAt(x - rect.left);
+    const minute = clamp(this.hours.start + (y - rect.top - inset) / this.scale, this.hours.start, this.hours.end);
+    return { date: plusDays(this.first!, i), minute };
+  }
+
+  private hideHover() {
+    this.hover.preview.hidden = true;
+  }
+
+  private showHover(event: PointerEvent) {
+    if (event.pointerType === 'touch' || event.buttons || this.scroll.moving || this.allDayDrag.active ||
+      taskMenuBlocksPointer(this.root.doc) || (event.target as Element).closest('.ep-event')) {
+      this.hideHover();
+      return;
+    }
+    const point = this.point(event.clientX, event.clientY);
+    const range = slotAt(point.minute, this.hours);
+    const { preview, label } = this.hover;
+    const i = daysBetween(this.first!, point.date);
+    preview.style.left = (this.columns.left(i) + 2) + 'px';
+    preview.style.width = (this.columns.left(i + 1) - this.columns.left(i) - 4) + 'px';
+    preview.style.top = this.y(range.start) + 'px';
+    preview.style.height = ((range.end - range.start) * this.scale) + 'px';
+    label.setText(clock(range.start) + ' – ' + clock(range.end));
+    preview.hidden = false;
+  }
+
+  private bindSelection(clip: HTMLElement, allDay: boolean) {
+    clip.addEventListener('pointerdown', event => {
+      if (this.drag || event.button !== 0 || !event.isPrimary || !this.first || this.allDayDrag.active ||
+        (event.target as Element).closest('.ep-bar') || taskMenuBlocksPointer(this.root.doc, event)) return;
+      event.preventDefault();
+      this.hideHover();
+      if (this.scroll.moving) this.scroll.reset();
+      this.root.focus({ preventScroll: true });
+      this.tooltip.clear();
+      const target = event.target as HTMLElement;
+      const el = target.closest<HTMLElement>('.ep-event');
+      const x = event.clientX, y = event.clientY;
+      const from = this.point(x, y);
+      let card: CardPress | undefined;
+      if (el) {
+        const entry = this.cards.get(el);
+        if (!entry || this.changing.has(entry.path + ':' + entry.task.line)) return;
+        const edge = target.dataset.edge;
+        const type = pickGesture(true, edge, event);
+        card = { el, entry };
+        if (edge === 'span') {
+          card.action = 'span';
+          card.side = { x, y, vertical: false };
+        } else if (type === 'start' || type === 'end') card.action = type;
+        else if (type === 'alt-move' || type === 'move') card.action = 'move';
+        from.date = el.closest<HTMLElement>('.ep-day')!.dataset.date!;
+        from.onCard = true;
+        const boundary = target.dataset.boundary;
+        if (boundary === 'start' || boundary === 'end') from.boundary = onDay(entry, from.date)?.[boundary];
+        // Pointer capture transfers the cursor to the grid, even during a plain click.
+        clip.dataset.cardPress = card.action ?? 'click';
+        if (card.action && card.action !== 'move') this.clearSingle();
+      }
+      this.drag = { id: event.pointerId, x0: x, y0: y, x, y, from, allDay, card, fine: false,
+        moved: false, touch: event.pointerType === 'touch', at: event.timeStamp };
+      clip.setPointerCapture(event.pointerId);
+      if (!card && !this.drag.touch) this.showSelection(this.drag);
+    });
+    clip.addEventListener('pointermove', event => {
+      const drag = this.drag;
+      if (!drag) {
+        if (!allDay && this.first) this.showHover(event);
+        return;
+      }
+      if (event.pointerId !== drag.id) return;
+      const { x, y } = drag;
+      drag.x = event.clientX;
+      drag.y = event.clientY;
+      const dx = drag.x - drag.x0, dy = drag.y - drag.y0;
+      if (!drag.moved && Math.hypot(dx, dy) < (drag.touch ? 8 : DRAG_PIXELS)) return;
+      if (!drag.moved && drag.touch && !drag.card?.action && event.timeStamp - drag.at < (allDay ? TOUCH_HOLD_MS : 280)) {
+        drag.scroll = Math.abs(dx) > Math.abs(dy) ? 'x' : 'y';
+      }
+      if (!drag.moved && drag.card) {
+        this.clearSingle();
+        if (!drag.card.action) delete clip.dataset.cardPress;
+      }
+      drag.fine = event.altKey;
+      drag.moved = true;
+      if (drag.scroll === 'x') this.scroll.pan(x - drag.x);
+      else if (drag.scroll === 'y') (allDay ? this.bandClip : this.scroller).scrollTop += y - drag.y;
+      else this.showSelection(drag);
+    });
+    clip.addEventListener('pointerup', event => {
+      const drag = this.drag;
+      if (!drag || drag.id !== event.pointerId) return;
+      drag.x = event.clientX;
+      drag.y = event.clientY;
+      const to = drag.moved ? this.point(drag.x, drag.y) : drag.from;
+      const drop = drag.card?.action && drag.moved && !drag.scroll ? this.dropAt(drag, to) : undefined;
+      this.clearSelection(drop?.kind === 'time');
+      if (drag.scroll === 'x') this.scroll.snap();
+      else if (!drag.scroll) {
+        const card = drag.card;
+        if (card && !drag.moved) {
+          if (!card.action || (card.action === 'move' && (event.altKey || event.metaKey || event.ctrlKey))) {
+            this.clickTask(card.entry, event);
+          }
+        } else if (card?.action) {
+          if (drop && drop.kind !== 'blocked') void this.saveDrop(card, drop);
+        } else this.createTask(selectionDraft(drag.from, to, this.hours, allDay));
+      }
+      this.flush();
+    });
+    const cancel = (event: PointerEvent) => { if (event.pointerId === this.drag?.id) this.cancelSelection(); };
+    clip.addEventListener('pointercancel', cancel);
+    clip.addEventListener('lostpointercapture', cancel);
+  }
+
+  private sideDrag(drag: Selection, card: CardPress, point: GridPoint) {
+    const side = card.side!;
+    // Measure the latest stretch of the gesture so a long horizontal drag can turn in place.
+    const dx = Math.abs(drag.x - side.x), dy = Math.abs(drag.y - side.y);
+    if (Math.max(dx, dy) >= turnPixels) {
+      if (dy > dx * 1.5) side.vertical = true;
+      else if (dx > dy * 1.5) side.vertical = false;
+      side.x = drag.x;
+      side.y = drag.y;
+    }
+    const original = onDay(card.entry, drag.from.date)!;
+    const delta = point.minute - drag.from.minute;
+    const edge = delta < 0 ? 'start' : 'end';
+    const visible = drag.from.date >= this.first! && drag.from.date <= this.last;
+    const vertical = point.date === drag.from.date
+      ? Math.abs(delta * this.scale) >= DRAG_PIXELS
+      : side.vertical && visible;
+    const action = vertical ? edge : 'span';
+    if (card.action !== action) {
+      if (action === 'span') {
+        this.positionCard(card.el, original);
+        card.el.removeClass('ep-resizing');
+      } else {
+        this.clearRuler();
+        card.el.removeClass('is-move-source');
+      }
+      this.clip.dataset.cardPress = card.action = action;
+    }
+    if (!vertical) return point;
+    if (Math.abs(delta * this.scale) < DRAG_PIXELS) return;
+    if (edge === 'start' ? original.continuesBefore || original.start < this.hours.start
+      : original.continuesAfter || original.end > this.hours.end) return;
+    // The side grip can be far from either time handle. Preserve the grab offset.
+    return { date: drag.from.date, minute: original[edge] + delta };
+  }
+
+  private dropAt(drag: Selection, point: GridPoint, preview = false) {
+    const card = drag.card;
+    if (!card?.action) return;
+    if (card.side) {
+      const target = this.sideDrag(drag, card, point);
+      if (!target) return;
+      point = target;
+    }
+    const bounds = this.scroller.getBoundingClientRect();
+    if (card.action === 'move' || card.action === 'span') {
+      const grid = this.clip.getBoundingClientRect();
+      if (drag.x < grid.left || drag.x >= grid.right || drag.y < this.head.getBoundingClientRect().top ||
+          drag.y >= bounds.bottom) return;
+      if (preview) this.autoScroll(drag, true, card.action === 'move' && drag.y >= bounds.top);
+    }
+    return cardDrop(card.action, card.entry, drag.from, point, this.hours, drag.y < bounds.top, drag.fine);
+  }
+
+  private saveDrop({ entry, action }: CardPress, drop: Exclude<CardDrop, { kind: 'blocked' }>) {
+    const store = this.host.store;
+    return this.change(entry, async () => {
+      if (drop.kind === 'all-day') {
+        if (entry.slot) return store.placeAllDay(entry, entry.slot.date, null);
+        await store.edit(entry, editTodo(entry.task, undefined, dateSpan(drop.first, drop.last)));
+        if (!this.loaded) return;
+        if (!this.expanded) this.toggleAll();
+        this.revealBar(entry);
+        return;
+      }
+      const { date, range } = drop;
+      if (entry.slot) return store.placeAllDay(entry, date, range);
+      if ((action === 'start' || action === 'end') && onDay(entry, date)?.point === undefined) {
+        return store.resize(entry, action, stampAt(date, range[action]));
+      }
+      return store.edit(entry, editTodo(entry.task, undefined, {
+        start: stampAt(date, range.start), end: stampAt(date, range.end),
+      }));
+    });
+  }
+
+  private revealBar(entry: Entry) {
+    const bar = this.bars.find(({ el }) => {
+      const item = this.cards.get(el);
+      return item?.path === entry.path && item.task.line === entry.task.line;
+    });
+    bar?.el.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }
+
+  private showSelection(drag: Selection) {
+    if (this.edgeTimer !== undefined) this.root.win.clearTimeout(this.edgeTimer);
+    this.preview.hidden = this.bandPreview.hidden = this.hint.hidden = true;
+    const point = this.point(drag.x, drag.y);
+    const card = drag.card;
+    if (drag.allDay || point.date === drag.from.date) this.clearRuler();
+    if (card?.action) {
+      const drop = this.dropAt(drag, point, true);
+      if (!drop) this.clearRuler();
+      if (card.action === 'start' || card.action === 'end') {
+        const range = drop?.kind === 'time' ? drop.range : onDay(card.entry, drag.from.date)!;
+        this.positionCard(card.el, range);
+        card.el.addClass('ep-resizing');
+        this.showHint(drag, clock(range.start) + ' – ' + clock(range.end));
+        this.autoScroll(drag, false, true);
+        return;
+      }
+      card.el.toggleClass('is-move-source', !!drop && drop.kind !== 'blocked');
+      if (drop?.kind === 'blocked') {
+        this.showHint(drag, drop.reason === 'occupied' ? t('Already scheduled that day', '该任务当天已有时段')
+          : t('Outside task dates', '超出任务日期'));
+      } else if (drop?.kind === 'all-day') {
+        this.drawRange(drag, drop.first, drop.last, undefined, card.action !== 'span');
+        if (card.entry.slot) this.showHint(drag, t('Remove this time slot', '移除当天时段'));
+      } else if (drop?.kind === 'time') {
+        this.drawRange(drag, drop.date, drop.date, {
+          start: Math.max(0, drop.range.start), end: Math.min(DAY_MINUTES, drop.range.end),
+        }, false);
+      }
+      return;
+    }
+    const { start, end } = selectionDraft(drag.from, point, this.hours, drag.allDay);
+    const range = start.minute === null ? undefined :
+      { start: start.minute, end: start.date === end.date ? end.minute! : DAY_MINUTES };
+    this.drawRange(drag, start.date, range ? start.date : end.date, range, drag.allDay);
+    this.autoScroll(drag, true, !!range);
+  }
+
+  private drawRange(drag: Selection, first: DateKey, last: DateKey, range: Range | undefined, inBand: boolean) {
+    const preview = inBand ? this.bandPreview : this.preview;
+    const left = Math.max(0, daysBetween(this.first!, first));
+    const right = Math.min(this.count, daysBetween(this.first!, last) + 1);
+    if (!range && !inBand) {
+      this.drawRuler(drag, first, last, left, right);
+      return;
+    }
+    preview.hidden = false;
+    preview.style.left = (this.columns.left(left) + 2) + 'px';
+    preview.style.width = Math.max(0, this.columns.left(right) - this.columns.left(left) - 4) + 'px';
+    const label = shortDate.format(calendarDate(first));
+    if (!range) {
+      preview.style.top = '0';
+      preview.style.height = '100%';
+      const length = daysBetween(first, last) + 1;
+      this.showHint(drag, length === 1 ? label + t(' · All day', ' · 全天') :
+        label + ' – ' + shortDate.format(calendarDate(last)) + t(` · ${length} days`, ` · 全天 ${length} 天`));
+    } else {
+      preview.style.top = this.y(range.start) + 'px';
+      preview.style.height = (range.end - range.start) * this.scale + 'px';
+      this.showHint(drag, label + ' · ' + clock(range.start) + ' – ' + clock(range.end));
+    }
+  }
+
+  private drawRuler(drag: Selection, first: DateKey, last: DateKey, left: number, right: number) {
+    // Only crossing a date boundary changes the ruler. Keep the exact pressed minute, even over cards.
+    const key = first + '/' + last;
+    if (this.ruler?.dataset.span === key) return;
+    this.clearRuler();
+    const ruler = this.ruler = this.grid.createDiv({ cls: 'ep-ruler', attr: { 'data-span': key, 'aria-hidden': 'true' } });
+    const x = this.columns.left(left);
+    const end = Math.min(this.columns.available, this.columns.left(right));
+    this.grid.style.setProperty('--ep-ruler-y', this.y(drag.from.minute) + 'px');
+    // Center the dots in the column gutters, clear of the first digit in a card.
+    const gutter = 5;
+    ruler.style.left = (x + gutter) + 'px';
+    ruler.style.width = Math.max(0, end - x - 2 * gutter) + 'px';
+    ruler.toggleClass('is-reversed', drag.from.date === last);
+    for (const day of this.grid.querySelectorAll<HTMLElement>('.ep-day:not([inert])')) {
+      const date = day.dataset.date!;
+      if (first <= date && date <= last) day.addClass('ep-ruler-day');
+    }
+    ruler.createSpan({ cls: 'ep-ruler-dots' });
+    const label = ruler.createSpan({ cls: 'ep-ruler-label' });
+    setIcon(label.createSpan(), 'sun');
+    const length = daysBetween(first, last) + 1;
+    label.createSpan({ cls: 'ep-ruler-dates', text: monthDay(first) + ' – ' + monthDay(last) });
+    label.createSpan({ cls: 'ep-ruler-length', text: t(`All day · ${length} days`, `全天 ${length} 天`) });
+  }
+
+  private clearRuler() {
+    if (!this.ruler) return;
+    this.ruler.remove();
+    this.ruler = undefined;
+    this.grid.style.removeProperty('--ep-ruler-y');
+    for (const day of this.grid.querySelectorAll<HTMLElement>('.ep-ruler-day')) day.removeClass('ep-ruler-day');
+  }
+
+  private showHint(drag: Selection, text: string) {
+    this.hint.hidden = false;
+    this.hint.setText(text);
+    const root = this.root.getBoundingClientRect();
+    const half = this.hint.offsetWidth / 2;
+    this.hint.style.left = clamp(drag.x - root.left, half, root.width - half) + 'px';
+    const y = drag.y - root.top;
+    this.hint.style.top = clamp(y < 44 ? y + 14 : y - 44, 0, root.height - 32) + 'px';
+  }
+
+  private autoScroll(drag: Selection, horizontal: boolean, vertical: boolean) {
+    if (!drag.moved) return;
+    const bounds = this.scroller.getBoundingClientRect();
+    const box = this.clip.getBoundingClientRect();
+    const dx = drag.x < box.left + 4 ? -1 : drag.x > box.right - 4 ? 1 : 0;
+    const dy = drag.y < bounds.top + 8 ? -1 : drag.y > bounds.bottom - 8 ? 1 : 0;
+    if (horizontal && dx) {
+      this.edgeTimer = this.root.win.setTimeout(() => {
+        this.shift(dx);
+        this.showSelection(drag);
+      }, 520);
+    } else if (vertical && dy) {
+      this.edgeTimer = this.root.win.setTimeout(() => {
+        const top = this.scroller.scrollTop;
+        this.scroller.scrollTop += dy * 12;
+        if (top !== this.scroller.scrollTop) this.showSelection(drag);
+      }, 35);
+    }
+  }
+
+  private clearSelection(keepResize = false) {
+    if (this.edgeTimer !== undefined) this.root.win.clearTimeout(this.edgeTimer);
+    this.edgeTimer = undefined;
+    this.clearRuler();
+    const drag = this.drag;
+    if (drag?.card) {
+      const { el, entry, action } = drag.card;
+      if (!keepResize && (action === 'start' || action === 'end')) this.positionCard(el, onDay(entry, drag.from.date)!);
+      el.removeClass('ep-resizing', 'is-move-source');
+      delete this.clip.dataset.cardPress;
+    }
+    this.drag = undefined;
+    if (drag) {
+      const clip = drag.allDay ? this.bandClip : this.clip;
+      if (clip.hasPointerCapture(drag.id)) clip.releasePointerCapture(drag.id);
+    }
+    this.preview.hidden = this.bandPreview.hidden = this.hint.hidden = true;
+  }
+
+  private cancelSelection() {
+    if (!this.drag) return;
+    if (this.drag.scroll === 'x') this.scroll.reset();
+    this.clearSelection();
+    this.flush();
+  }
+
+  private createTask(initial: Draft) {
+    new TaskDialog(this.app, initial, async draft => {
+      await this.host.store.add(draft, this.host.settings.heading);
+      if (!this.loaded || !draft.start || !draft.end) return;
+      if (draft.start.minute === null && draft.end.minute === null) {
+        if (this.mode === 'timeline') {
+          this.timeline.reveal(draft.start.date);
+          this.selected = draft.start.date;
+          this.refresh();
+          this.savePosition();
+          return;
+        }
+        if (this.mode === 'month') {
+          this.month.reset();
+          this.selected = draft.start.date;
+          this.refresh();
+          this.savePosition();
+          return;
+        }
+        this.expanded = true;
+        this.refresh();
+        const span = this.bars.find(({ el }) => {
+          const task = this.cards.get(el)?.task;
+          return task && task.start?.date === draft.start?.date && task.end?.date === draft.end?.date &&
+            withoutTaskPrefix(task.title, this.host.settings.taskPrefix) === draft.title;
+        });
+        span?.el.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+        this.savePosition();
+      }
+    }, undefined, undefined, taskControls(this.host)).open();
+  }
+
+  private edit(entry: Entry) {
+    this.tooltip.clear();
+    if (entry.slot) {
+      const { date } = entry.slot;
+      new SlotEditor(this.app, entry, {
+        schedule: () => this.host.store.entries(), settings: this.host.settings,
+      }, range =>
+        void this.host.store.placeAllDay(entry, date, range).catch(error => this.error(error))).open();
+      return;
+    }
+    const task = { ...entry.task, title: withoutTaskPrefix(entry.task.title, this.host.settings.taskPrefix) };
+    const initial = { title: task.title, status: task.status,
+      start: parseStamp(fieldValue(task, 'start')), end: parseStamp(fieldValue(task, 'due')) };
+    new TaskDialog(this.app, initial, draft => this.host.store.edit(entry, draft), task,
+      () => this.host.store.delete(entry), taskControls(this.host, entry)).open();
+  }
+
+  private clearSingle() {
+    if (this.single) this.root.win.clearTimeout(this.single.timer);
+    this.single = undefined;
+  }
+
+  private clickTask(entry: Entry, event: PointerEvent) {
+    const previous = this.single;
+    const modified = event.metaKey || event.ctrlKey || event.altKey;
+    this.clearSingle();
+    if (previous && previous.modified === modified && previous.entry.path === entry.path &&
+      previous.entry.task === entry.task && previous.entry.slot?.date === entry.slot?.date) {
+      if (modified) void this.host.store.open(entry).catch(error => this.error(error));
+      else this.edit(entry);
+      return;
+    }
+    if (previous && !previous.modified) void this.complete(previous.entry);
+    this.single = { entry, modified, timer: this.root.win.setTimeout(() => {
+      this.single = undefined;
+      if (modified) this.flush();
+      else void this.complete(entry);
+    }, modified ? 500 : 250) };
+  }
+
+  private complete(entry: Entry) {
+    return this.change(entry, () => this.host.store.status(entry, isDone(entry.task.status) ? ' ' : 'x'));
+  }
+
+  private async change(entry: Entry, operation: () => Promise<void>) {
+    const key = entry.path + ':' + entry.task.line;
+    if (this.changing.has(key)) return;
+    this.changing.add(key);
+    try {
+      await operation();
+    } catch (error) { this.dirty = true; this.error(error); }
+    finally { this.changing.delete(key); this.flush(); }
+  }
+
+  private error(error: unknown) { new Notice(error instanceof Error ? error.message : String(error)); }
+}

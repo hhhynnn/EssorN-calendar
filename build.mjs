@@ -16,6 +16,7 @@ await build({
   external: ['obsidian'],
   format: 'cjs',
   target: 'es2022',
+  footer: { js: '/* lunar-typescript\n' + await readFile('node_modules/lunar-typescript/LICENSE', 'utf8') + '\n*/' },
   legalComments: 'eof',
 });
 await Promise.all(['manifest.json', 'styles.css'].map((name) => copyFile(name, `dist/${name}`)));

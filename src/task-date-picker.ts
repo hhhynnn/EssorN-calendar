@@ -1,8 +1,13 @@
-import { Scope, setIcon } from 'obsidian';
+import { Modal, Scope, setIcon } from 'obsidian';
 import type { App } from 'obsidian';
 import { language, t } from './labels.ts';
-import { calendarDate, calendarWeeks, clamp, clock, dateKey, parseStamp, plusDays, shiftMonth, writeStamp } from './time.ts';
-import type { DateKey, Stamp } from './time.ts';
+import { clickDate, dragDates, type DateSelection } from './date-selection.ts';
+import { daysBetween } from './recurrence.ts';
+import { DAY_MINUTES, calendarDate, calendarWeeks, clamp, clock, dateKey, parseStamp, plusDays, shiftMonth } from './time.ts';
+import type { Entry } from './layout.ts';
+import { timeFields, type ScheduleSource } from './time-range-picker.ts';
+import { dateSpan, endsAtMidnight, timedSchedule, type TodoSchedule } from './todos.ts';
+import type { DateKey, Range, Stamp } from './time.ts';
 
 function relativeDays() {
   return [t('Today', '今天'), t('Tomorrow', '明天'), t('In 2 days', '后天')];
@@ -24,13 +29,6 @@ export function parseDateInput(text: string, today: DateKey, previous: Stamp | n
     : previous?.minute != null ? ' ' + clock(previous.minute) : '')) : null;
 }
 
-function dateCaption(value: Stamp | null): string {
-  if (!value) return '';
-  const today = dateKey(new Date());
-  const relative = relativeDays().find((_label, offset) => plusDays(today, offset) === value.date);
-  if (relative) return relative + (value.minute === null ? '' : ' ' + clock(value.minute));
-  return writeStamp(value);
-}
 
 function dateIcon(parent: HTMLElement, icon: string, label: string, cls: string, callback: () => void) {
   const button = parent.createEl('button', { cls: 'ecn-date-icon ' + cls, attr: { type: 'button', 'aria-label': label } });
@@ -39,7 +37,14 @@ function dateIcon(parent: HTMLElement, icon: string, label: string, cls: string,
   return button;
 }
 
-function renderDateCalendar(body: HTMLElement, selected: DateKey | undefined, pick: (day: DateKey) => void) {
+interface CalendarDrag {
+  select: (range: DateSelection) => void;
+  selection?: () => DateSelection | undefined;
+  preview?: (range: DateSelection | undefined) => void;
+}
+
+export function renderDateCalendar(body: HTMLElement, selected: DateKey | undefined, pick: (day: DateKey) => void,
+  span?: CalendarDrag, marks?: { active: (day: DateKey) => boolean; after?: DateKey }) {
   const today = dateKey(new Date());
   let month = shiftMonth(selected ?? today, 0);
   const calendar = body.createDiv({ cls: 'ecn-date-calendar' });
@@ -60,10 +65,76 @@ function renderDateCalendar(body: HTMLElement, selected: DateKey | undefined, pi
     weekdays.createSpan({ text: weekday.format(calendarDate(day)).replace(/^周/u, '') });
   }
   const days = calendar.createDiv({ cls: 'ecn-date-days' });
-  const markDay = (day?: DateKey) => {
+  const highlight = (range?: DateSelection) => {
+    const first = range?.first, last = range?.last;
+    for (const cell of days.querySelectorAll<HTMLButtonElement>('button[data-date]')) {
+      const date = cell.dataset.date!;
+      cell.toggleClass('is-between', !!range && range.first < date && date < range.last);
+      cell.toggleClass('is-endpoint', date === first || date === last);
+      if (span?.selection) {
+        cell.toggleClass('is-start', date === first);
+        cell.toggleClass('is-end', date === last);
+        cell.setAttribute('aria-pressed', String(!!range && range.first <= date && date <= range.last));
+      }
+    }
+    span?.preview?.(range);
+  };
+  if (span) {
+    let drag: { id: number; from: DateKey; original?: DateSelection; last: DateKey; moved: boolean } | undefined;
+    const hit = (event: PointerEvent) => {
+      const cell = days.doc.elementFromPoint(event.clientX, event.clientY)?.closest<HTMLButtonElement>('button[data-date]');
+      return cell && days.contains(cell) ? cell.dataset.date : undefined;
+    };
+    const finish = () => {
+      drag = undefined;
+      days.removeClass('is-dragging');
+    };
+    days.addEventListener('pointerdown', event => {
+      if (drag || !event.isPrimary || event.button !== 0) return;
+      const cell = (event.target as Element).closest<HTMLButtonElement>('button[data-date]');
+      if (!cell) return;
+      const from = cell.dataset.date!;
+      drag = { id: event.pointerId, from, original: span.selection?.(), last: from, moved: false };
+      cell.setPointerCapture(event.pointerId);
+      days.addClass('is-dragging');
+      if (!drag.original || drag.original.first === drag.original.last) highlight({ first: from, last: from });
+    });
+    days.addEventListener('pointermove', event => {
+      if (drag?.id !== event.pointerId) return;
+      const to = hit(event);
+      if (!to || drag.last === to) return;
+      drag.last = to;
+      drag.moved = true;
+      highlight(dragDates(drag.original, drag.from, to));
+    });
+    days.addEventListener('pointerup', event => {
+      if (drag?.id !== event.pointerId) return;
+      const { from, original, moved } = drag;
+      const to = hit(event);
+      finish();
+      if (!to) return highlight(original);
+      if (!span.selection) highlight();
+      if (from === to && !(moved && span.selection)) pick(to);
+      else span.select(dragDates(original, from, to));
+    });
+    const cancel = (event: PointerEvent) => {
+      if (drag?.id !== event.pointerId) return;
+      finish();
+      highlight(span.selection?.());
+    };
+    days.addEventListener('pointercancel', cancel);
+    days.addEventListener('lostpointercapture', cancel);
+  }
+  const markDay = (day?: DateKey, reveal = false) => {
     selected = day;
+    if (reveal && day && shiftMonth(day, 0) !== month) {
+      month = shiftMonth(day, 0);
+      fillCalendar();
+      return;
+    }
+    if (span?.selection) return highlight(span.selection());
     for (const button of days.querySelectorAll<HTMLButtonElement>('button')) {
-      button.setAttribute('aria-pressed', String(button.dataset.date === selected));
+      button.setAttribute('aria-pressed', String(marks ? marks.active(button.dataset.date!) : button.dataset.date === selected));
     }
   };
   const dateLabel = new Intl.DateTimeFormat(language, { dateStyle: 'full' });
@@ -75,12 +146,22 @@ function renderDateCalendar(body: HTMLElement, selected: DateKey | undefined, pi
     days.empty();
     for (const day of calendarWeeks(month).flatMap((week) => week.days)) {
       const label = calendarDate(day);
-      const cell = days.createEl('button', { text: String(label.getDate()), attr: {
-        type: 'button', 'aria-label': dateLabel.format(label), 'data-date': day, tabindex: '-1',
+      // Obsidian turns aria-label into a floating tooltip that can cover the next row while dragging.
+      const cell = days.createEl('button', { attr: {
+        type: 'button', 'data-date': day, tabindex: '-1',
+        [span?.selection ? 'aria-description' : 'aria-label']: dateLabel.format(label),
       } });
+      if (span?.selection) {
+        cell.createSpan({ text: String(label.getDate()) });
+        cell.tabIndex = 0;
+      } else cell.textContent = String(label.getDate());
+      if (marks) {
+        cell.tabIndex = 0;
+        if (marks.after) cell.disabled = day <= marks.after;
+      }
       cell.toggleClass('is-other-month', day.slice(0, 7) !== month.slice(0, 7));
       if (day === today) cell.setAttribute('aria-current', 'date');
-      cell.addEventListener('click', () => pick(day));
+      cell.addEventListener('click', event => { if (!span || !event.detail) pick(day); });
     }
     markDay(selected);
   };
@@ -88,42 +169,102 @@ function renderDateCalendar(body: HTMLElement, selected: DateKey | undefined, pi
   return markDay;
 }
 
-function positionDatePanel(panel: HTMLElement, anchor: HTMLElement) {
+function positionDatePanel(panel: HTMLElement, anchor: HTMLElement, keepSide = false) {
   const { win } = anchor;
   const rect = anchor.getBoundingClientRect();
   const width = panel.offsetWidth;
   const height = panel.offsetHeight;
   const x = rect.left + width > win.innerWidth - 8 ? rect.right - width : rect.left;
   const below = rect.bottom + 4;
-  const y = below + height > win.innerHeight - 8 && rect.top - height - 4 >= 8 ? rect.top - height - 4 : below;
+  const above = rect.top - height - 4;
+  const stayAbove = keepSide && parseFloat(panel.style.top) < rect.top;
+  const y = above >= 8 && (stayAbove || below + height > win.innerHeight - 8) ? above : below;
   panel.style.left = clamp(x, 8, Math.max(8, win.innerWidth - width - 8)) + 'px';
   panel.style.top = clamp(y, 8, Math.max(8, win.innerHeight - height - 8)) + 'px';
 }
 
-// The list needs just a day. Picking one applies it without opening the full task editor.
-export function pickTodoDate(host: HTMLElement, anchor: HTMLButtonElement, day: DateKey | null,
-  onClose: (choice: DateKey | null | undefined) => void) {
+export class TaskRangeDialog extends Modal {
+  constructor(app: App, private day: DateKey, private range: Range, private source: ScheduleSource,
+    private entry: Entry | undefined, private apply: (range: Range) => void, private remove?: () => void) {
+    super(app);
+    // Give the active wheel or drag first refusal before the modal handles Escape.
+    this.scope = new Scope(this.scope);
+  }
+
+  onOpen() {
+    this.modalEl.addClass('ecn-slot-modal');
+    this.setTitle(t('Time on ', '安排时段 · ') + this.day);
+    const picker = timeFields(this.contentEl, this.day, this.range, {
+      source: this.source, editing: this.entry,
+      confirm: value => { this.close(); this.apply(value); },
+      secondary: this.remove ? t('Remove time', '移除此时段') : t('Cancel', '取消'),
+      other: () => { this.close(); this.remove?.(); },
+    });
+    this.scope.register(null, 'Escape', event => {
+      if (!event.isComposing && !event.repeat && !picker.escape()) this.close();
+      return false;
+    });
+  }
+}
+
+export class SlotEditor extends TaskRangeDialog {
+  constructor(app: App, entry: Entry, source: ScheduleSource, apply: (range: Range | null) => void) {
+    const { date, start, end } = entry.slot!;
+    super(app, date, { start, end }, source, entry, apply, () => apply(null));
+  }
+}
+
+export function pickTodoDate(host: HTMLElement, anchor: HTMLButtonElement, current: TodoSchedule,
+  source: ScheduleSource, editing: Entry | undefined, onClose: (choice: TodoSchedule | undefined) => void) {
   const panel = host.createDiv({ cls: 'ecn-date-popover ecn-todo-calendar', attr: {
     popover: 'auto', role: 'dialog', 'aria-label': t('Choose date', '选择日期'),
   } });
-  let choice: DateKey | null | undefined;
-  const choose = (value: DateKey | null) => {
+  let choice: TodoSchedule | undefined;
+  const choose = (value: TodoSchedule) => {
     choice = value;
     panel.hidePopover();
   };
-  renderDateCalendar(panel, day ?? undefined, choose);
-  const footer = panel.createDiv({ cls: 'ecn-date-footer' });
+  const midnight = endsAtMidnight(current);
+  const day = midnight ? current.start!.date : current.end?.date ?? current.start?.date;
+  const calendar = panel.createDiv();
+  const times = panel.createDiv({ cls: 'ecn-todo-times' });
+  times.hidden = true;
+  const openTimes = (date: DateKey) => {
+    calendar.hidden = true;
+    times.empty();
+    times.hidden = false;
+    const from = current.start?.minute;
+    const to = midnight ? DAY_MINUTES : current.end?.minute;
+    const start = clamp(from ?? (to ? to - 30 : 540), 0, DAY_MINUTES - 1);
+    const end = to != null && to > start ? to : Math.min(DAY_MINUTES, start + 30);
+    timeFields(times, date, { start, end }, {
+      source, editing, confirm: range => choose(timedSchedule(date, range)),
+      secondary: t('All day', '全天'), other: () => choose(dateSpan(date, date)),
+      back: () => {
+        times.hidden = true;
+        calendar.hidden = false;
+        markDay(date);
+        position();
+      },
+    });
+    position();
+  };
+  const markDay = renderDateCalendar(calendar, day, openTimes, {
+    select: ({ first, last }) => choose(dateSpan(first, last)),
+  });
+  const footer = calendar.createDiv({ cls: 'ecn-date-footer' });
   footer.createEl('button', { cls: 'ecn-date-now', text: t('Today', '今天'), attr: { type: 'button' } })
-    .addEventListener('click', () => choose(dateKey(new Date())));
+    .addEventListener('click', () => openTimes(dateKey(new Date())));
   if (day) footer.createEl('button', { cls: 'ecn-date-now', text: t('Clear date', '清除日期'), attr: { type: 'button' } })
-    .addEventListener('click', () => choose(null));
+    .addEventListener('click', () => choose({ start: null, end: null }));
 
-  const position = () => positionDatePanel(panel, anchor);
+  const position = () => positionDatePanel(panel, anchor, true);
+  const onScroll = (event: Event) => { if (!panel.contains(event.target as Node)) position(); };
   const resize = new ResizeObserver(position);
   panel.addEventListener('beforetoggle', (event) => {
     if (event.newState !== 'closed') return;
     resize.disconnect();
-    host.removeEventListener('scroll', position, true);
+    host.removeEventListener('scroll', onScroll, true);
     anchor.popoverTargetElement = null;
     anchor.setAttribute('aria-expanded', 'false');
     queueMicrotask(() => {
@@ -136,158 +277,103 @@ export function pickTodoDate(host: HTMLElement, anchor: HTMLButtonElement, day: 
   panel.showPopover();
   position();
   resize.observe(host);
-  host.addEventListener('scroll', position, true);
+  resize.observe(panel);
+  host.addEventListener('scroll', onScroll, true);
 }
 
-export class TaskDatePicker {
-  private input: HTMLInputElement;
-  private clearButton: HTMLButtonElement;
-  private trigger: HTMLButtonElement;
-  private panel?: HTMLElement;
-  private events?: AbortController;
-  private keyScope?: Scope;
-  private display = '';
-  private restoringFocus = false;
+export function taskDay(schedule: TodoSchedule) {
+  return schedule.start?.date ?? schedule.end?.date ?? dateKey(new Date());
+}
 
-  constructor(private host: HTMLElement, private label: string, private value: Stamp | null,
-    private app: App, private parentScope: Scope, private changed?: (value: Stamp | null) => void) {
-    const row = host.createDiv({ cls: 'ecn-date-picker' });
-    this.input = row.createEl('input', {
-      type: 'text', cls: 'ecn-date-input',
-      attr: { 'aria-label': label, placeholder: t('Choose date and time', '选择日期和时间'), spellcheck: 'false' },
-    });
-    this.clearButton = dateIcon(row, 'x', t('Clear date', '清除日期'), 'ecn-date-clear', () => { this.commit(null); this.close(true); });
-    this.trigger = dateIcon(row, 'calendar', t('Open date picker', '打开日期选择器'), 'ecn-date-trigger',
-      () => { if (this.panel) this.close(); else this.open(); });
-    this.trigger.setAttribute('aria-haspopup', 'dialog');
-    this.trigger.setAttribute('aria-expanded', 'false');
-    this.input.addEventListener('focus', () => { if (!this.restoringFocus) this.open(); });
-    this.input.addEventListener('blur', () => this.commitInput());
-    this.input.addEventListener('keydown', (event) => {
-      if (event.key !== 'Enter' || event.altKey || event.metaKey || event.ctrlKey) return;
-      event.preventDefault();
-      this.commitInput();
-      if (!this.input.getAttribute('aria-invalid')) this.close();
-    });
-    this.setValue(value);
+export function spansDates(schedule: TodoSchedule) {
+  const { start, end } = schedule;
+  return !!start && !!end && start.date !== end.date && !endsAtMidnight(schedule);
+}
+
+export function moveTaskDate(schedule: TodoSchedule, from: DateKey, to = from): TodoSchedule {
+  if (from !== to) return dateSpan(from, to);
+  const { start, end } = schedule;
+  if (spansDates(schedule) || (!start && !end)) {
+    return { start: { date: from, minute: null }, end: { date: from, minute: null } };
+  }
+  return {
+    start: start && { ...start, date: from },
+    end: end && { ...end, date: endsAtMidnight(schedule) ? plusDays(from, 1) : from },
+  };
+}
+
+export class TaskDayDialog extends Modal {
+  constructor(app: App, private current: TodoSchedule, private canClear: boolean,
+    private apply: (schedule: TodoSchedule) => void) {
+    super(app);
+    this.scope = new Scope(this.scope);
   }
 
-  read(): { stamp: Stamp | null; valid: boolean } {
-    const input = this.input.value.trim();
-    if (this.input.value === this.display) return { stamp: this.value, valid: true };
-    const stamp = parseDateInput(input, dateKey(new Date()), this.value);
-    return { stamp, valid: !input || stamp !== null };
-  }
-
-  setValue(value: Stamp | null) {
-    this.value = value;
-    this.input.value = this.display = dateCaption(value);
-    this.input.removeAttribute('aria-invalid');
-    this.clearButton.hidden = value === null;
-  }
-
-  private commit(value: Stamp | null) {
-    this.setValue(value);
-    this.changed?.(value);
-  }
-
-  private commitInput() {
-    if (this.input.value === this.display) return;
-    const { stamp, valid } = this.read();
-    if (valid) this.commit(stamp);
-    else this.input.setAttribute('aria-invalid', 'true');
-  }
-
-  close(restoreFocus = false) {
-    if (!this.panel) return;
-    this.events?.abort();
-    this.events = undefined;
-    if (this.keyScope) this.app.keymap.popScope(this.keyScope);
-    this.keyScope = undefined;
-    this.panel.remove();
-    this.panel = undefined;
-    this.trigger.setAttribute('aria-expanded', 'false');
-    if (restoreFocus) {
-      this.restoringFocus = true;
-      this.input.focus();
-      this.restoringFocus = false;
-    }
-  }
-
-  private open() {
-    if (this.panel) return;
-    const { doc, win } = this.host;
-    const { stamp } = this.read();
-    const today = dateKey(new Date());
-    let draft = stamp;
-    const panel = doc.body.createDiv({ cls: 'ecn-date-popover', attr: { role: 'dialog', 'aria-label': this.label } });
-    this.panel = panel;
-    this.trigger.setAttribute('aria-expanded', 'true');
-    const body = panel.createDiv({ cls: 'ecn-date-body' });
-    const markDay = renderDateCalendar(body, draft?.date, (day) => {
-      draft = { date: day, minute: draft?.minute ?? null };
-      updateSelection();
-    });
-    const hoursAndMinutes = body.createDiv({ cls: 'ecn-date-times' });
-    const footer = panel.createDiv({ cls: 'ecn-date-footer' });
-    footer.createEl('button', { attr: { type: 'button' }, text: t('Now', '此刻'), cls: 'ecn-date-now' }).addEventListener('click', () => {
-      const now = new Date();
-      this.commit({ date: dateKey(now), minute: now.getHours() * 60 + now.getMinutes() });
-      this.close(true);
-    });
-    footer.createEl('button', { attr: { type: 'button' }, text: t('OK', '确定'), cls: 'ecn-date-ok' }).addEventListener('click', () => {
-      this.commit(draft);
-      this.close(true);
-    });
-
-    const updateSelection = () => {
-      markDay(draft?.date);
-      for (const column of Array.from(hoursAndMinutes.children) as HTMLElement[]) {
-        const hours = column.dataset.unit === 'hour';
-        const minute = draft ? draft.minute ?? 0 : -1;
-        const selected = minute < 0 ? -1 : hours ? Math.floor(minute / 60) : minute % 60;
-        for (const [index, button] of Array.from(column.children).entries()) {
-          button.setAttribute('aria-pressed', String(index === selected));
-          if (index === selected) {
-            const target = button as HTMLElement;
-            column.scrollTop = target.offsetTop + (target.offsetHeight - column.clientHeight) / 2;
-          }
-        }
-      }
+  onOpen() {
+    this.setTitle(t('Task date', '任务日期'));
+    this.modalEl.addClass('ecn-day-modal');
+    const host = this.contentEl.createDiv({ cls: 'ecn-date-popover ecn-todo-calendar ecn-embedded-calendar' });
+    let draft = this.current;
+    const selection = (): DateSelection | undefined => {
+      if (!draft.start && !draft.end) return;
+      const first = taskDay(draft);
+      return { first, last: spansDates(draft) ? draft.end!.date : first };
     };
-    const timeColumn = (unit: 'hour' | 'minute', count: number) => {
-      const label = unit === 'hour' ? t('Hour', '小时') : t('Minute', '分钟');
-      const column = hoursAndMinutes.createDiv({ cls: 'ecn-date-column', attr: { 'aria-label': label, 'data-unit': unit } });
-      for (let value = 0; value < count; value++) {
-        const shown = String(value).padStart(2, '0');
-        column.createEl('button', { text: shown, attr: { type: 'button', 'aria-label': label + ' ' + shown, tabindex: '-1' } })
-          .addEventListener('click', () => {
-            const minute = draft?.minute ?? (draft ? 0 : new Date().getHours() * 60);
-            draft = { date: draft?.date ?? today, minute: unit === 'hour' ? value * 60 : Math.floor(minute / 60) * 60 + value };
-            updateSelection();
-          });
+    const summary = host.createDiv({ cls: 'ecn-date-summary', attr: { 'aria-live': 'polite' } });
+    setIcon(summary.createSpan(), 'calendar-days');
+    const dates = summary.createSpan();
+    const count = summary.createSpan({ cls: 'ecn-date-count' });
+    const format = new Intl.DateTimeFormat(language, { month: 'short', day: 'numeric' });
+    const preview = (range?: DateSelection) => {
+      count.hidden = !range;
+      if (!range) {
+        dates.textContent = t('No date', '未设置日期');
+        count.textContent = '';
+        return;
       }
+      const { first, last } = range;
+      const length = daysBetween(first, last) + 1;
+      dates.textContent = format.format(calendarDate(first)) + (length === 1 ? '' : ' – ' + format.format(calendarDate(last)));
+      count.textContent = t(length === 1 ? '1 day' : length + ' days', '共 ' + length + ' 天');
     };
-    timeColumn('hour', 24);
-    timeColumn('minute', 60);
-    updateSelection();
-
-    const position = () => positionDatePanel(panel, this.input.parentElement!);
-    position();
-    this.events = new AbortController();
-    const { signal } = this.events;
-    doc.addEventListener('pointerdown', (event) => {
-      const target = event.target as Node;
-      if (!this.host.contains(target) && !panel.contains(target)) this.close();
-    }, { capture: true, signal });
-    const scope = this.keyScope = new Scope(this.parentScope);
-    scope.register(null, 'Escape', () => {
-      this.close(true);
+    const select = ({ first, last }: DateSelection, reveal?: DateKey) => {
+      // Shrinking the draft to one day restores the original hours.
+      draft = moveTaskDate(this.current, first, last);
+      markDay(reveal ?? first, !!reveal);
+    };
+    const markDay = renderDateCalendar(host, taskDay(draft), day => select(clickDate(selection(), day), day),
+      { selection, preview, select });
+    host.append(summary);
+    const footer = host.createDiv({ cls: 'ecn-date-footer' });
+    const action = (text: string, run: () => void, cls = 'ecn-date-now') => {
+      const button = footer.createEl('button', { cls, text, attr: { type: 'button' } });
+      button.onclick = run;
+    };
+    action(t('Today', '今天'), () => {
+      const today = dateKey(new Date());
+      select({ first: today, last: today }, today);
+    });
+    if (this.canClear) action(t('Clear date', '清除日期'), () => {
+      draft = { start: null, end: null };
+      markDay();
+    });
+    const confirm = () => {
+      if (host.querySelector('.is-dragging')) return;
+      this.apply(draft);
+      this.close();
+    };
+    action(t('Cancel', '取消'), () => this.close(), 'ecn-date-cancel');
+    action(t('Confirm', '确定'), confirm, 'ecn-date-ok');
+    this.scope.register([], 'Enter', event => {
+      if (!event.isComposing && !event.repeat) {
+        if ((event.target as Element)?.closest?.('.ecn-date-cancel')) this.close();
+        else confirm();
+      }
       return false;
     });
-    this.app.keymap.pushScope(scope);
-    win.addEventListener('blur', () => this.close(), { signal });
-    win.addEventListener('resize', position, { signal });
-    win.addEventListener('scroll', position, { capture: true, signal });
+    this.scope.register(null, 'Escape', event => {
+      if (!event.isComposing && !event.repeat) this.close();
+      return false;
+    });
   }
 }

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { changeStatus, editTaskFields, editorTaskDescription, insertTask, parseTask, parseTasks, replaceLine, replaceTaskTimes, writeNewTask } from '../src/markdown.ts';
-import { editTodo, groupTodos, splitTodoText, todoText } from '../src/todos.ts';
+import { dateSpan, editTodo, groupTodos, splitTodoText, timedSchedule, todoStamp, todoText } from '../src/todos.ts';
 
 const today = '2026-12-17';
 const note = (path: string, lines: string[]) => parseTasks(lines.join('\n')).map((task) => ({ path, task }));
@@ -127,4 +127,47 @@ test('edits to task dates, status, and group moves keep continuation lines attac
   const moved = replaceTaskTimes(original, [{ task, draft }], today);
   assert.equal(moved.text, original.replace('15:00', '16:00').replace('14:00', '15:00'));
   assert.deepEqual(parseTasks(moved.text)[0].continuation, moved.moved[0].continuation);
+});
+
+test('minute changes on the same day replace both stamps and keep annotations, format and status', () => {
+  const source = '- [/] 🎯 项目 #work [start:: 2026-12-17 09:00] [due:: 2026-12-17 10:00] %%notes%% ^id';
+  const task = parseTask(source, 0)!;
+  const value = timedSchedule(today, { start: 547, end: 623 });
+  const line = editTaskFields(task, editTodo(task, undefined, value), today);
+  assert.equal(line, source.replace('09:00', '09:07').replace('10:00', '10:23'));
+  const scheduled = parseTask('- [ ] Task ⏳ 2026-12-15 11:00', 0)!;
+  const changed = editTaskFields(scheduled, editTodo(scheduled, 'Renamed', value), today);
+  assert.equal(changed, '- [ ] Renamed 🛫 2026-12-17 09:07 ⏳ 2026-12-17 10:23');
+  assert.equal(editTaskFields(task, editTodo(task, undefined, dateSpan(today, today)), today),
+    '- [/] 🎯 项目 #work [due:: 2026-12-17] %%notes%% ^id');
+  assert.equal(editTaskFields(task, editTodo(task, undefined, { start: null, end: null }), today),
+    '- [/] 🎯 项目 #work %%notes%% ^id');
+});
+
+test('reverse date selection produces one inclusive all-day task across New Year', () => {
+  const span = dateSpan('2027-01-02', '2026-12-28');
+  assert.deepEqual(span, dateSpan('2026-12-28', '2027-01-02'));
+  const task = parseTask('- [ ] Task 🛫 2026-12-29 07:07 📅 2026-12-29 08:02', 0)!;
+  assert.equal(editTaskFields(task, editTodo(task, undefined, span), today),
+    '- [ ] Task 🛫 2026-12-28 📅 2027-01-02');
+});
+
+test('a minute range ending at midnight stays in its starting day in All tasks', () => {
+  const line = writeNewTask({ title: 'Late', status: ' ', ...timedSchedule(today, { start: 1439, end: 1440 }) }, today);
+  assert.equal(line, '- [ ] Late 🛫 2026-12-17 23:59 📅 2026-12-18 00:00');
+  const [item] = groupTodos(note('A.md', [line]), today).today;
+  assert.equal(item.minute, 1439);
+  const edit = editTodo(item.entry.task, 'Later', item.date!);
+  assert.equal(editTaskFields(item.entry.task, edit, today), line.replace('Late', 'Later'));
+});
+
+test('renaming completed tasks from any visible day keeps original dates, slots and completion', () => {
+  for (const raw of [
+    '- [x] Review #work 🛫 2026-12-16 📅 2026-12-20 ✅ 2026-12-17 %%ecn-slot 2026-12-17 14:00-15:00%%',
+    '- [x] Review #work 🛫 2026-12-16 23:30 📅 2026-12-17 00:00 ✅ 2026-12-17',
+  ]) {
+    const task = parseTask(raw, 1)!;
+    const draft = editTodo(task, 'Revised', todoStamp(task)!.date);
+    assert.equal(editTaskFields(task, draft, today), raw.replace('Review', 'Revised'));
+  }
 });

@@ -1,7 +1,15 @@
+import type { TimelineLayout } from './timeline-layout.ts';
+import { lookupPalette, type PaletteId } from './palettes.ts';
 import { DAY_MINUTES } from './time.ts';
 import type { Range } from './time.ts';
 
 export interface Settings {
+  allDayOrder?: Record<string, string[]>;
+  parallelReturnTop?: number;
+  weekHourHeight?: number | 'fit';
+  weekAllDayRows?: number;
+  timelineLayout?: TimelineLayout;
+  timelineDayWidth?: number;
   range: Range;
   usual: Range;
   heading: string;
@@ -62,16 +70,42 @@ export function normalizeWeeklyNotes(value: unknown): WeeklyNoteSettings | undef
   };
 }
 
-export interface TimelineLabel { name: string; color: string }
+export interface TimelineLabel {
+  name: string;
+  color: string;
+  palette?: PaletteId | 'custom';
+  aliases?: string[];
+}
+
+// Match only the original name/color pairs when importing older settings.
 const labelPresets = [
-  ['会议', 'meeting', '#8867B1', '#B29ADE'],
-  ['任务', 'task', '#557FBA', '#83A8DF'],
-  ['学习', 'study', '#3A9185', '#66B9AA'],
-  ['日常', 'daily', '#B46A8A', '#CF91AA'],
+  ['会议', 'meeting', '#8867B1', 'violet'],
+  ['任务', 'task', '#557FBA', 'blue'],
+  ['学习', 'study', '#3A9185', 'teal'],
+  ['日常', 'daily', '#B46A8A', 'apricot'],
 ] as const;
 
 export function defaultLabels(chinese: boolean): TimelineLabel[] {
   return labelPresets.map(([zh, en, color]) => ({ name: chinese ? zh : en, color }));
+}
+
+function legacyPreset(label: TimelineLabel) {
+  if (label.palette) return;
+  const name = label.name.toLowerCase();
+  return labelPresets.find(([zh, en, color]) => (name === zh || name === en) && label.color === color);
+}
+
+export function paletteFor(label: TimelineLabel) {
+  return lookupPalette(label.palette ?? legacyPreset(label)?.[3]);
+}
+
+export function cardPalette(label?: TimelineLabel) {
+  return !label ? 'task' : label.palette ?? legacyPreset(label)?.[1] ?? 'custom';
+}
+
+export function labelAliases(label: TimelineLabel) {
+  const preset = legacyPreset(label);
+  return preset ? [label.name === preset[0] ? preset[1] : preset[0]] : label.aliases ?? [];
 }
 
 export const tagName = /^[\p{L}\p{N}_-]+(?:\/[\p{L}\p{N}_-]+)*$/u;
@@ -88,20 +122,22 @@ export function normalizeLabels(value: unknown): TimelineLabel[] | undefined {
     const name = entry.name.trim().replace(/^#/, '');
     const color = entry.color.trim().toUpperCase();
     if (!tagName.test(name) || !labelColor.test(color)) return;
-    if (!labels.has(name.toLowerCase())) labels.set(name.toLowerCase(), { name, color });
+    if (labels.has(name.toLowerCase())) continue;
+    const label: TimelineLabel = { name, color };
+    if ('palette' in entry) {
+      const palette = lookupPalette(entry.palette);
+      if (palette) {
+        label.palette = palette.id;
+        label.color = palette.light.stripe;
+      } else label.palette = 'custom';
+    }
+    if ('aliases' in entry && Array.isArray(entry.aliases)) {
+      label.aliases = entry.aliases.filter((alias): alias is string =>
+        typeof alias === 'string' && tagName.test(alias) && alias.toLowerCase() !== name.toLowerCase());
+    }
+    labels.set(name.toLowerCase(), label);
   }
   return [...labels.values()];
-}
-
-export const formatLabels = (labels: readonly TimelineLabel[]) => labels.map(({ name, color }) => `#${name} ${color}`).join('\n');
-
-export function parseLabelText(text: string): TimelineLabel[] | undefined {
-  const entries = text.trim().split(/\r?\n/u).map((line) => line.trim()).filter(Boolean)
-    .map((line) => {
-      const [name, color, ...rest] = line.split(/\s+/u);
-      return rest.length ? null : { name, color };
-    });
-  return normalizeLabels(entries);
 }
 
 export function findLabel(tags: string[], labels: readonly TimelineLabel[]): TimelineLabel | undefined {
@@ -109,16 +145,15 @@ export function findLabel(tags: string[], labels: readonly TimelineLabel[]): Tim
     const tag = raw.toLowerCase();
     const exact = labels.find(({ name }) => name.toLowerCase() === tag);
     if (exact) return exact;
-    const preset = labelPresets.find(([zh, en]) => tag === zh || tag === en);
-    const alias = preset && labels.find(({ name, color }) => color === preset[2] && (name === preset[0] || name === preset[1]));
+    const alias = labels.find(label => labelAliases(label).some(name => name.toLowerCase() === tag));
     if (alias) return alias;
   }
 }
 
 export function applyLabelColor(element: HTMLElement, label: TimelineLabel) {
-  element.style.setProperty('--ecn-label-light', label.color);
-  const preset = labelPresets.find(([, , color]) => color === label.color);
-  element.style.setProperty('--ecn-label-dark', preset?.[3] ?? `color-mix(in srgb, ${label.color} 70%, white)`);
+  const palette = paletteFor(label);
+  element.style.setProperty('--ecn-label-light', palette?.light.stripe ?? label.color);
+  element.style.setProperty('--ecn-label-dark', palette?.dark.stripe ?? 'color-mix(in srgb, ' + label.color + ' 70%, white)');
 }
 
 export const allDay: Range = { start: 0, end: DAY_MINUTES };

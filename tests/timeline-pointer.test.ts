@@ -2,16 +2,19 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
+import { dateSpan, timedSchedule } from '../src/todos.ts';
 import { linkTaskNote, parseTask, updateTask } from '../src/markdown.ts';
 import type { Draft } from '../src/markdown.ts';
 import { normalizeMonthSettings } from '../src/settings.ts';
+import { TimelineAxis } from '../src/timeline-layout.ts';
+import { WeekColumns } from '../src/parallel-layout.ts';
 import type { MonthSettings, WeeklyNoteSettings } from '../src/settings.ts';
 import { weekStart as startOfWeek } from '../src/time.ts';
 import type { Range, Stamp } from '../src/time.ts';
 
 const directory = fileURLToPath(new URL('../', import.meta.url));
 const [bundle] = (await build({
-  stdin: { contents: "export { CalendarView } from './src/timeline.ts'; export { CalendarSidebar, viewTypes } from './src/sidebar.ts'; export { legacyTaskMarker, TaskStore } from './src/store.ts'; export { CreateJournalDialog, TaskDialog } from './src/dialogs.ts'; export { renderMonth } from './src/month.ts'; export { parseDateInput } from './src/task-date-picker.ts'; export { CardTooltip } from './src/task-tooltip.ts'; export { MarkdownView } from 'obsidian';", resolveDir: directory },
+  stdin: { contents: "export { PlannerTimeline } from './src/planner-timeline.ts'; export { PlannerMonth } from './src/planner-month.ts'; export { ParallelView } from './src/parallel.ts'; export { taskActions } from './src/task-menu.ts'; export { AllDayGesture, registerDrop } from './src/all-day-drag.ts'; export { CalendarView } from './src/timeline.ts'; export { CalendarSidebar, viewTypes } from './src/sidebar.ts'; export { legacyTaskMarker, TaskStore } from './src/store.ts'; export { CreateJournalDialog, TaskDialog } from './src/dialogs.ts'; export { renderMonth } from './src/month.ts'; export { parseDateInput, moveTaskDate, spansDates, TaskRangeDialog } from './src/task-date-picker.ts'; export { CardTooltip } from './src/task-tooltip.ts'; export { MarkdownView } from 'obsidian';", resolveDir: directory },
   bundle: true,
   format: 'esm',
   platform: 'node',
@@ -29,7 +32,7 @@ const [bundle] = (await build({
         }
         export class Modal {}
         export class Notice {}
-        export class Scope {}
+        export class Scope { register() {} }
         export class Setting {}
         export class MarkdownView {}
         export class TFile {}
@@ -56,7 +59,23 @@ const [bundle] = (await build({
     },
   }],
 })).outputFiles;
-const { CalendarView, CalendarSidebar, viewTypes, legacyTaskMarker, TaskStore, CreateJournalDialog, TaskDialog, renderMonth, parseDateInput, CardTooltip, MarkdownView } = await import(`data:text/javascript;base64,${Buffer.from(bundle.contents).toString('base64')}`);
+const { PlannerTimeline, PlannerMonth, ParallelView, taskActions, AllDayGesture, registerDrop, CalendarView, CalendarSidebar, viewTypes, legacyTaskMarker, TaskStore, CreateJournalDialog, TaskDialog, renderMonth, parseDateInput, moveTaskDate, spansDates, TaskRangeDialog, CardTooltip, MarkdownView } = await import(`data:text/javascript;base64,${Buffer.from(bundle.contents).toString('base64')}`);
+
+test('default task menu has four icon actions and never cancels a completed task directly', () => {
+  const calls: string[] = [];
+  const handlers = { status: (status: string) => calls.push(status), remove: () => calls.push('delete'), edit: () => calls.push('edit') };
+  const items = taskActions(false, handlers);
+  assert.deepEqual(items.map((item: { icon: string }) => item.icon), ['check', 'x', 'trash', 'pencil']);
+  for (const item of items) {
+    assert.ok(item.title);
+    item.run();
+  }
+  const done = taskActions(true, handlers);
+  assert.equal(done[0].icon, 'rotate-ccw');
+  done[1].run();
+  done[0].run();
+  assert.deepEqual(calls, ['x', '-', 'delete', 'edit', ' ']);
+});
 
 test('reads a saved legacy task marker, including an explicitly empty marker', async () => {
   const files = new Map<string, string>();
@@ -958,6 +977,344 @@ class MonthElement extends EventTarget {
   querySelectorAll() { return [...this.cells.values()].filter((cell) => cell.dataset.journal); }
 }
 
+test('legacy parallel tabs restore as Week view and the same view can restore Month view', async () => {
+  const view = new ParallelView({}, { settings: {} });
+  const legacy = { first: '2026-12-20', expanded: false };
+  await view.setState(legacy, {});
+  assert.equal(view.getViewType(), 'essorn-calendar-parallel');
+  assert.equal(view.getDisplayText(), 'Week view');
+  assert.equal(view.getState().mode, 'week');
+  const saved = { ...legacy, mode: 'month', selected: '2027-01-23', scrollTop: 121 };
+  await view.setState(saved, {});
+  assert.equal(view.getViewType(), 'essorn-calendar-parallel');
+  assert.equal(view.getDisplayText(), 'Month view');
+  assert.deepEqual(view.getState(), saved);
+  await view.setState({ ...saved, mode: 'week' }, {});
+  assert.equal(view.getDisplayText(), 'Week view');
+  assert.deepEqual(view.getState(), { ...saved, mode: 'week' });
+});
+
+test('the same month task toggles the full day after reindexing, while a different task changes focus', () => {
+  let shown = 0;
+  const view = Object.assign(Object.create(PlannerMonth.prototype), {
+    actions: { navigate() {} }, popup: { focus() {}, contains: () => false, empty() {} },
+    days: new Map(), el: { doc: {} }, rows: { flushDrafts() {}, dispose() {} },
+    drawDetail() { shown++; },
+  });
+  const date = '2026-12-22';
+  const item = { path: 'note.md', task: { line: 17 } };
+  view.showDay(date, item);
+  assert.equal(view.detail, date);
+  assert.equal(view.highlight, item);
+  view.showDay(date, { path: 'note.md', task: { line: 17 } });
+  assert.equal(view.detail, undefined);
+  assert.equal(shown, 1);
+  view.showDay(date, item);
+  view.showDay(date, { ...item, path: 'other.md' });
+  assert.equal(view.highlight.path, 'other.md');
+  assert.equal(shown, 3);
+  view.showDay(date);
+  assert.equal(view.detail, undefined);
+});
+
+test('two month date clicks open then close the day list without double-click creation', () => {
+  const date = '2026-12-18';
+  const grid = Object.assign(new MonthElement(), { clientHeight: 140, closest: () => null });
+  const popup = Object.assign(new MonthElement(), { hidden: true, focus() {} });
+  let created = 0;
+  const view = Object.assign(Object.create(PlannerMonth.prototype), {
+    grid, popup, el: { doc: {} }, days: new Map(), weeks: new Map(),
+    index: { spans: [], timed: new Map() }, status: 'all',
+    actions: { navigate() {}, create() { created++; } }, rows: { flushDrafts() {}, dispose() {} },
+    drawDetail() { popup.hidden = false; }, dateAt: () => date,
+  });
+  view.bind();
+  view.fillGrid('2026-12-01', [[14, 15, 16, 17, 18, 19, 20].map(n => '2026-12-' + n)]);
+  const cell = view.days.get(date);
+  cell.removeClass = (name: string) => cell.classes.delete(name);
+  for (const onHeader of [true, false]) {
+    cell.closest = () => onHeader ? cell.findClass('em-date') : null;
+    cell.dispatchEvent(Object.assign(new Event('click'), { detail: 1 }));
+    assert.equal(view.detail, date);
+    assert.equal(popup.hidden, false);
+    cell.dispatchEvent(Object.assign(new Event('click'), { detail: 2 }));
+    assert.equal(popup.hidden, true);
+    grid.dispatchEvent(Object.assign(new Event('dblclick'), { detail: 2 }));
+    assert.equal(view.detail, undefined);
+    assert.equal(created, 0);
+  }
+});
+
+test('month grid ignores horizontal and vertical wheel input without consuming list scrolling', () => {
+  const steps: number[] = [];
+  const view = Object.assign(Object.create(PlannerMonth.prototype), {
+    el: new MonthElement(), grid: new MonthElement(), popup: new MonthElement(),
+    actions: { step: (amount: number) => steps.push(amount) },
+  });
+  view.bind();
+  for (const target of [view.grid, view.el]) {
+    for (const delta of [-240, 240]) {
+      for (const [deltaX, deltaY] of [[delta, 0], [0, delta], [delta, delta]]) {
+        const event = Object.assign(new Event('wheel', { cancelable: true }), { deltaX, deltaY, deltaMode: 0 });
+        assert.equal(target.dispatchEvent(event), true);
+      }
+    }
+  }
+  assert.deepEqual(steps, []);
+});
+
+test('month arrows navigate by month or open day and leave editing and modified keys alone', () => {
+  const months: number[] = [], days: number[] = [];
+  let picking = false;
+  const view = Object.assign(Object.create(PlannerMonth.prototype), {
+    el: { doc: {} }, popup: { querySelector: () => picking },
+    actions: { step: (amount: number) => months.push(amount) },
+    stepDay: (amount: number) => days.push(amount),
+  });
+  const press = (key: string, options = {}) => {
+    let handled = false;
+    view.arrow({ key, target: { closest: () => null }, preventDefault() { handled = true; }, ...options });
+    return handled;
+  };
+  assert.equal(press('ArrowLeft'), true);
+  assert.equal(press('ArrowRight'), true);
+  assert.equal(press('ArrowDown'), false);
+  assert.equal(press('ArrowUp'), false);
+  for (const flag of ['altKey', 'metaKey', 'ctrlKey', 'shiftKey', 'isComposing', 'defaultPrevented']) {
+    assert.equal(press('ArrowRight', { [flag]: true }), false);
+  }
+  view.detail = '2026-12-22';
+  assert.equal(press('ArrowRight'), true);
+  assert.equal(press('ArrowLeft', { target: { closest: (selector: string) => selector.includes('textarea') } }), false);
+  assert.equal(press('ArrowRight', { target: { isContentEditable: true } }), false);
+  picking = true;
+  assert.equal(press('ArrowRight'), false);
+  assert.deepEqual(months, [-1, 1]);
+  assert.deepEqual(days, [1]);
+});
+
+test('month Escape leaves the inline editor, date picker and other panes in control', () => {
+  const doc = { body: { nodeName: 'BODY' } };
+  let picking = false, innerControl = false, closed = 0;
+  const view = Object.assign(Object.create(PlannerMonth.prototype), {
+    detail: '2026-12-22', el: { doc, isShown: () => true, contains: (node: { inside?: boolean }) => node.inside },
+    popup: { querySelector: () => picking ? {
+      querySelector: () => innerControl ? {} : null,
+      hidePopover() { picking = false; },
+    } : null }, reset() { closed++; },
+  });
+  const escape = (target: object) => view.escape({ target, preventDefault() {}, stopPropagation() {} });
+  escape({ nodeName: 'TEXTAREA', inside: true });
+  escape({ nodeName: 'BUTTON' });
+  picking = true;
+  innerControl = true;
+  escape({ nodeName: 'INPUT', inside: true });
+  assert.equal(picking, true, 'Escape first reaches the wheel or active drag');
+  innerControl = false;
+  escape(doc.body);
+  assert.equal(closed, 0);
+  assert.equal(picking, false);
+  escape(doc.body);
+  escape({ nodeName: 'BUTTON', inside: true });
+  assert.equal(closed, 2);
+});
+
+test('Escape stays in the visible calendar and its sidebars without taking over other views', () => {
+  const doc = { body: {} };
+  const cell = {}, sidebarButton = {};
+  let visible = true;
+  const containerEl = { doc, isShown: () => visible, contains: (node: object) => node === cell };
+  const leaf = { view: { containerEl, getViewType: () => 'essorn-calendar-parallel' } };
+  const workspace = { activeLeaf: leaf, getMostRecentLeaf: () => leaf };
+  let exits = 0;
+  const view = Object.assign(Object.create(ParallelView.prototype), {
+    app: { workspace }, leaf, containerEl, mode: 'month', allDayDrag: { active: false },
+    toggleFocus() { exits++; },
+  });
+  const press = (target: object, options = {}) => {
+    let stopped = false, prevented = false;
+    view.keepCalendarOnEscape({ key: 'Escape', target, ...options,
+      stopPropagation() { stopped = true; }, preventDefault() { prevented = true; } });
+    return [stopped, prevented];
+  };
+
+  assert.deepEqual(press(cell), [true, false]);
+  assert.deepEqual(press(doc.body), [true, false]);
+  assert.deepEqual(press({}), [false, false], 'a modal outside the view handles its own Escape');
+  for (const options of [{ key: 'Enter' }, { isComposing: true }, { shiftKey: true }, { metaKey: true }]) {
+    assert.deepEqual(press(cell, options), [false, false]);
+  }
+  visible = false;
+  assert.deepEqual(press(doc.body), [false, false]);
+  visible = true;
+  view.mode = 'week';
+  view.focusDay = { day: '2026-12-22' };
+  assert.deepEqual(press(cell, { defaultPrevented: true }), [true, false]);
+  assert.deepEqual(press(doc.body, { repeat: true }), [true, false]);
+  assert.equal(exits, 0);
+  assert.deepEqual(press(doc.body), [true, true]);
+  assert.equal(exits, 1);
+  view.focusDay = undefined;
+  assert.deepEqual(press(cell), [true, false]);
+
+  for (const type of ['essorn-calendar-month', 'essorn-calendar-timeline', 'markdown']) {
+    workspace.activeLeaf = { view: { getViewType: () => type,
+      containerEl: { ...containerEl, contains: node => node === sidebarButton } } };
+    assert.deepEqual(press(sidebarButton), [type !== 'markdown', false]);
+    assert.deepEqual(press(doc.body), [type !== 'markdown', false]);
+    workspace.getMostRecentLeaf = () => workspace.activeLeaf;
+    assert.deepEqual(press(doc.body), [false, false]);
+    workspace.getMostRecentLeaf = () => leaf;
+  }
+});
+
+function parallelSelectionView() {
+  const view = new ParallelView({}, { settings: { range: { start: 510, end: 1320 } } });
+  const grid = new MonthElement();
+  Object.assign(grid.style, { removeProperty(key: string) { delete grid.attrs[key]; } });
+  const create = grid.createDiv.bind(grid);
+  grid.createDiv = options => {
+    const el = create(options);
+    el.dataset.span = el.attrs['data-span'];
+    return Object.assign(el, { remove() { el.isConnected = false; } });
+  };
+  Object.assign(view, {
+    first: '2026-12-21', columns: new WeekColumns(720), scale: .9, grid,
+    clip: Object.assign(new MonthElement(), {
+      getBoundingClientRect: () => ({ left: 0, right: 720, top: 100 }),
+      setPointerCapture() {}, hasPointerCapture: () => false,
+    }),
+    preview: new MonthElement(), bandPreview: new MonthElement(), hint: new MonthElement(),
+    autoScroll() {}, showHint() {},
+  });
+  return { view, grid };
+}
+
+test('double-click focus expands an edge day, keeps the ruler aligned and restores the original dates', () => {
+  const { view } = parallelSelectionView();
+  Object.assign(view, { scroll: { reset() {} }, root: { focus() {} }, render() {} });
+  view.toggleFocus('2026-12-24');
+  assert.equal(view.first, '2026-12-22');
+  assert.equal(view.getState().first, '2026-12-21');
+  assert.equal(view.count, 3);
+  const from = view.point(700, 283);
+  assert.equal(from.date, '2026-12-24');
+  view.showSelection({ from, x: 361, y: 315, allDay: false });
+  assert.equal(view.preview.style.left, '362px');
+  assert.equal(view.preview.style.width, '356px');
+  view.showSelection({ from, x: 359, y: 315, allDay: false });
+  assert.equal(view.ruler.dataset.span, '2026-12-23/2026-12-24');
+  assert.equal(view.ruler.style.width, '530px');
+  view.clearSelection();
+  view.toggleFocus('2026-12-24');
+  assert.equal(view.first, '2026-12-21');
+  assert.equal(view.count, 4);
+  assert.equal(view.point(361, 283).date, '2026-12-23');
+});
+
+test('cross-day ruler stays at the unsnapped press height and clears on return or cancellation', () => {
+  const { view, grid } = parallelSelectionView();
+  const drag = { from: view.point(250, 283), x: 435, y: 410, allDay: false };
+  view.showSelection(drag);
+  const ruler = view.ruler;
+  assert.equal(ruler.dataset.span, '2026-12-22/2026-12-23');
+  assert.equal(grid.attrs['--ep-ruler-y'], '183px');
+  assert.ok(view.hint.hidden && view.preview.hidden && view.bandPreview.hidden);
+  view.showSelection({ ...drag, y: 140 });
+  assert.equal(view.ruler, ruler);
+  view.showSelection({ ...drag, x: 600, y: 620 });
+  assert.equal(view.ruler.dataset.span, '2026-12-22/2026-12-24');
+  assert.equal(grid.attrs['--ep-ruler-y'], '183px');
+  view.showSelection({ ...drag, x: 250 });
+  assert.equal(view.ruler, undefined);
+  assert.equal(view.preview.hidden, false);
+  view.showSelection({ ...drag, x: 90 });
+  assert.ok(view.ruler.classes.has('is-reversed'));
+  assert.equal(grid.attrs['--ep-ruler-y'], '183px');
+  view.clearSelection();
+  assert.equal(grid.attrs['--ep-ruler-y'], undefined);
+  assert.equal(view.ruler, undefined);
+});
+
+function parallelSidePress() {
+  const { view, grid } = parallelSelectionView();
+  const date = '2026-12-22';
+  const task = parseTask('- [ ] Review 🛫 2026-12-22 10:00 📅 2026-12-22 11:00', 0);
+  const saved: unknown[] = [];
+  view.host.store = { resize: (_: unknown, edge: string, stamp: Stamp) => saved.push([edge, stamp]) };
+  const card = Object.assign(new MonthElement(), {
+    closest: () => ({ dataset: { date } }),
+    addClass(this: MonthElement, name: string) { this.classes.add(name); },
+    removeClass(this: MonthElement, ...names: string[]) { names.forEach(name => this.classes.delete(name)); },
+  });
+  view.cards.set(card, { task, path: 'review.md' });
+  Object.assign(view, {
+    root: { focus() {}, doc: {} }, tooltip: { clear() {} }, scroll: {}, hover: { preview: {} },
+    head: { getBoundingClientRect: () => ({ top: 20 }) },
+    scroller: { getBoundingClientRect: () => ({ top: 100, bottom: 800 }) },
+    scale: 1,
+    showHint(_: unknown, value: string) { view.hint.setText(value); view.hint.hidden = false; },
+  });
+  const clip = view.clip;
+  clip.dataset.edge = 'span';
+  clip.closest = (selector: string) => selector === '.ep-event' ? card : null;
+  view.bindSelection(clip, false);
+  // Start halfway down the card, away from both time handles.
+  const fire = (type: string, x: number, dy: number, altKey = false) => clip.dispatchEvent(
+    Object.assign(new Event(type), { isPrimary: true, button: 0, pointerId: 1, pointerType: 'mouse',
+      clientX: x, clientY: 236 + dy, altKey }));
+  fire('pointerdown', 350, 0);
+  return { view, card, grid, clip, fire, saved };
+}
+
+test('a side grip can turn vertically in a neighboring column and resize the original day on release', () => {
+  const { view, card, clip, fire, saved } = parallelSidePress();
+  fire('pointermove', 512, 2);
+  const ruler = view.ruler;
+  assert.ok(ruler && card.classes.has('is-move-source'));
+  fire('pointermove', 515, 7);
+  assert.equal(view.ruler, ruler);
+  fire('pointermove', 515, 30);
+  assert.equal(view.ruler, undefined);
+  assert.equal(clip.dataset.cardPress, 'end');
+  assert.ok(!card.classes.has('is-move-source') && card.classes.has('ep-resizing'));
+  assert.equal(view.hint.textContent, '10:00 – 11:30');
+  assert.deepEqual(saved, []);
+  fire('pointerup', 515, 30);
+  assert.deepEqual(saved, [['end', { date: '2026-12-22', minute: 690 }]]);
+  assert.equal(clip.dataset.cardPress, undefined);
+});
+
+test('turning back to horizontal restores the original geometry and ruler, then returning allows fine resizing', () => {
+  const { view, card, grid, clip, fire, saved } = parallelSidePress();
+  fire('pointermove', 442, 0);
+  fire('pointermove', 442, -32);
+  assert.equal(clip.dataset.cardPress, 'start');
+  assert.equal(card.attrs['--ecn-top'], 'calc(16px + var(--ep-hour) * 60 / 60)');
+  fire('pointermove', 605, -31);
+  assert.equal(view.ruler.dataset.span, '2026-12-22/2026-12-24');
+  assert.equal(grid.attrs['--ep-ruler-y'], '136px');
+  assert.equal(card.attrs['--ecn-top'], 'calc(16px + var(--ep-hour) * 90 / 60)');
+  assert.ok(!card.classes.has('ep-resizing') && view.hint.hidden);
+  fire('pointermove', 260, -21, true);
+  assert.equal(view.ruler, undefined);
+  assert.equal(view.hint.textContent, '09:40 – 11:00');
+  fire('pointerup', 260, -21, true);
+  assert.deepEqual(saved, [['start', { date: '2026-12-22', minute: 580 }]]);
+});
+
+test('cancelling a side resize clears both previews and leaves the task unchanged', () => {
+  const { view, card, clip, fire, saved } = parallelSidePress();
+  fire('pointermove', 305, 1);
+  fire('pointermove', 305, 45);
+  assert.equal(view.hint.textContent, '10:00 – 11:45');
+  fire('pointercancel', 305, 45);
+  assert.deepEqual(saved, []);
+  assert.equal(card.attrs['--ecn-bottom'], 'calc(16px + var(--ep-hour) * 150 / 60)');
+  assert.ok(!view.ruler && view.hint.hidden && !card.classes.has('ep-resizing'));
+  assert.equal(clip.dataset.cardPress, undefined);
+});
+
 test('all-day tasks expand in place, survive note refreshes, and collapse for another date', () => {
   const view = new CalendarView({}, { settings: { range: { start: 510, end: 1320 } } }, 'timeline');
   const entries = ['- [ ] Report', '- [x] Review'].map((line, i) => ({
@@ -1134,15 +1491,34 @@ test('task date input supports relative days, original time precision, and calen
   assert.equal(parseDateInput('Tomorrow 23:60', today, null), null);
 });
 
-test('the task editor shows four dates and preserves creation and scheduled dates when editing a deadline', async () => {
+test('task card dates support reverse drag, midnight and returning to a single day', () => {
+  const a = '2026-12-30', b = '2027-01-02';
+  const slot = timedSchedule(a, { start: 1380, end: 1440 });
+  assert.equal(spansDates(slot), false);
+  assert.deepEqual(moveTaskDate(slot, b), timedSchedule(b, { start: 1380, end: 1440 }));
+  const span = moveTaskDate(slot, b, a);
+  assert.equal(spansDates(span), true);
+  assert.deepEqual(span, dateSpan(a, b));
+  const single = moveTaskDate(span, b);
+  assert.equal(spansDates(single), false);
+  assert.deepEqual(single, { start: { date: b, minute: null }, end: { date: b, minute: null } });
+});
+
+test('the task card uses the existing time picker without changing status, creation or scheduled dates', async () => {
   class FormNode extends EventTarget {
     children: FormNode[] = [];
+    append(node: FormNode) { this.children.push(node); }
+    onclick?: () => void;
     readonly tag: string;
-    readonly options: { cls?: string; text?: string; value?: string };
+    readonly options: { cls?: string; text?: string; value?: string; attr?: { type?: string } };
     value: string;
     textContent: string;
     style = { setProperty() {} };
+    dataset: Record<string, string> = {};
     disabled = false;
+    empty() { this.children = []; }
+    addClass() {}
+    toggleClass() {}
     setAttribute() {}
     removeAttribute() {}
 
@@ -1164,24 +1540,33 @@ test('the task editor shows four dates and preserves creation and scheduled date
   }
 
   const day = '2026-12-16';
-  const raw = `- [ ] 🎯 Plan #work ➕ ${day} 🛫 ${day} 09:00 ⏳ ${day} 09:30 📅 ${day} 10:00`;
+  const raw = `- [/] 🎯 Plan #work ➕ ${day} 🛫 ${day} 09:00 ⏳ ${day} 09:30 📅 ${day} 10:00 🔁 every day`;
   const original = parseTask(raw, 0);
   assert.ok(original?.start && original.end);
   const root = new FormNode('div');
   let written: string | undefined;
   const dialog = new TaskDialog({}, { title: original.title, status: original.status, start: original.start, end: original.end },
-    async (draft: Draft) => { written = updateTask(original, draft, day); }, original);
+    async (draft: Draft) => { written = updateTask(original, draft, day); }, original, undefined,
+    { settings: {}, setLabels: async () => {}, schedule: () => [] });
   Object.assign(dialog, { contentEl: root, modalEl: { addClasses() {} }, setTitle() {}, close() {} });
   dialog.onOpen();
 
   const form = root.children[0];
-  const description = form.children[0].children.find(({ tag }) => tag === 'textarea');
-  const dates = form.children.find(({ options }) => options.cls === 'ecn-dates')?.children.find(({ options }) => options.cls === 'ecn-when');
-  assert.equal(description?.value, 'Plan');
-  assert.equal(dates?.children.length, 4);
-  const deadline = dates?.children[1].children[1].children[0];
-  assert.equal(deadline?.tag, 'input');
-  deadline!.value = `${day} 10:45`;
+  // Obsidian only forwards attr.type to button elements. An implicit submit would write the task on open.
+  const flatten = (node: FormNode): FormNode[] => [node, ...node.children.flatMap(flatten)];
+  const nodes = flatten(form);
+  const get = (cls: string) => nodes.find(node => node.options.cls?.split(' ').includes(cls))!;
+  for (const node of nodes.filter(node => node.tag === 'button' && node.options.cls !== 'mod-cta')) {
+    assert.equal(node.options.attr?.type, 'button');
+  }
+  assert.equal(get('ecn-edit-title').value, 'Plan');
+  assert.equal(nodes.some(el => el.tag === 'select' || el.options.cls === 'ecn-dates'), false);
+  assert.equal(get('ecn-adjust-time').children[1].textContent, '09:00 – 10:00');
+  assert.equal(get('ecn-manage-labels').children[1].textContent, 'Edit labels');
+  const open = TaskRangeDialog.prototype.open;
+  TaskRangeDialog.prototype.open = function() { this.apply({ start: 540, end: 645 }); };
+  try { get('ecn-adjust-time').onclick!(); }
+  finally { TaskRangeDialog.prototype.open = open; }
   form.dispatchEvent(new Event('submit', { cancelable: true }));
   await Promise.resolve();
 
@@ -1265,7 +1650,8 @@ function fixture() {
     return tip;
   } };
   Object.assign(timeline, {
-    day, plane, gutter, scroller: { scrollTop: 0 }, root: { win, doc: { body } }, cardMap: new Map([[card, entry], [second, parallel], [third, after]]),
+    day, plane, gutter, root: { win, doc: { body } }, cardMap: new Map([[card, entry], [second, parallel], [third, after]]),
+    scroller: { scrollTop: 0, getBoundingClientRect: () => ({ left: 8, right: 216, top: 498, bottom: 1332 }) },
     minuteAt: (y: number) => y,
     drawPreview: (range?: Range) => previewed.push(range),
     newTask: (range: Range) => created.push(range),
@@ -1484,9 +1870,9 @@ test('dragging a task out of the grid clears the preview and discards the move',
   assert.deepEqual(writes, []);
 });
 
-test('a modifier press in an empty slot leaves the hover available without opening task creation', () => {
+test('Command and Ctrl in an empty slot leave the hover available without opening task creation', () => {
   const { timeline, pointer, dispatch, grid, created, previewed } = fixture();
-  for (const modifier of [{ metaKey: true }, { ctrlKey: true }, { altKey: true }]) {
+  for (const modifier of [{ metaKey: true }, { ctrlKey: true }]) {
     timeline.startPointer(pointer(950, { target: grid, ...modifier }));
     assert.equal(timeline.pointer, undefined);
     timeline.showHoverSlot(pointer(973, { target: grid, ...modifier }));
@@ -1574,6 +1960,134 @@ test('a held Alt drag can cross the sidebar edge and uses the actual release pos
   assert.deepEqual(writes.map(({ start, end }) => [start.minute, end.minute]), [[915, 975]]);
 });
 
+test('short Alt clicks toggle cards and the first blank click only clears selection, even with Alt held', () => {
+  for (const altKey of [false, true]) {
+    const { timeline, pointer, created, writes, grid, card, second, third } = fixture();
+    for (const target of [card, second, third, third]) {
+      const click = pointer(840, { target, altKey: true });
+      timeline.startPointer(click);
+      timeline.endPointer(click);
+    }
+    assert.ok(card.classes.has('is-selected') && second.classes.has('is-selected'));
+    assert.ok(!third.classes.has('is-selected'));
+    const blank = pointer(960, { target: grid, altKey });
+    timeline.startPointer(blank);
+    timeline.endPointer(blank);
+    assert.ok(!card.classes.has('is-selected') && !second.classes.has('is-selected'));
+    assert.deepEqual(created, []);
+    assert.deepEqual(writes, []);
+    timeline.startPointer(pointer(960, { target: grid }));
+    timeline.endPointer(pointer(960, { target: grid }));
+    assert.deepEqual(created, [{ start: 960, end: 975 }]);
+  }
+});
+
+test('Alt dragging from empty time previews intersecting cards and commits the same selection as Alt clicks', () => {
+  const { timeline, pointer, grid, card, second, third, created, writes, overlays, previewed } = fixture();
+  const start = pointer(810, { target: grid, clientX: 65, altKey: true });
+  const drag = pointer(851, { target: second, clientX: 150, altKey: true });
+  timeline.showHoverSlot(start);
+  assert.equal(previewed.at(-1), undefined);
+  timeline.startPointer(start);
+  timeline.movePointer(drag);
+  assert.equal(overlays.length, 1);
+  assert.ok(card.classes.has('is-selected') && second.classes.has('is-selected'));
+  assert.ok(!third.classes.has('is-selected'));
+  timeline.movePointer({ ...drag, clientX: 110 });
+  assert.ok(!second.classes.has('is-selected'));
+  timeline.endPointer(drag);
+  assert.ok(overlays[0].removed);
+  assert.equal(timeline.selected.size, 2);
+  const click = pointer(840, { target: second, altKey: true });
+  timeline.startPointer(click);
+  timeline.endPointer(click);
+  assert.ok(card.classes.has('is-selected') && !second.classes.has('is-selected'));
+  assert.deepEqual(created, []);
+  assert.deepEqual(writes, []);
+});
+
+test('Alt dragging up from the right margin supports Escape and releasing Alt before the mouse', () => {
+  const { timeline, pointer, grid, card, second, third, created, writes, overlays } = fixture();
+  timeline.toggleSelection(timeline.cardMap.get(card));
+  const start = pointer(960, { target: grid, clientX: 210, altKey: true });
+  const drag = pointer(850, { target: second, clientX: 140, altKey: true });
+  timeline.startPointer(start);
+  timeline.movePointer(drag);
+  assert.ok(!card.classes.has('is-selected') && second.classes.has('is-selected') && third.classes.has('is-selected'));
+  timeline.cancelOnEscape({ key: 'Escape', preventDefault() {}, stopPropagation() {} });
+  timeline.endPointer(drag);
+  assert.ok(overlays[0].removed && card.classes.has('is-selected'));
+  assert.ok(!second.classes.has('is-selected') && !third.classes.has('is-selected'));
+  timeline.startPointer(start);
+  timeline.movePointer(drag);
+  timeline.releaseModifier({ key: 'Alt' });
+  timeline.endPointer({ ...drag, altKey: false });
+  assert.equal(timeline.selected.size, 2);
+  assert.ok(!card.classes.has('is-selected') && second.classes.has('is-selected') && third.classes.has('is-selected'));
+  assert.deepEqual(created, []);
+  assert.deepEqual(writes, []);
+});
+
+test('dragging from empty time still creates a range with tasks selected', () => {
+  const { timeline, pointer, created, grid, gutter } = fixture();
+  timeline.startPointer(pointer(810, { target: gutter, clientX: 20 }));
+  timeline.movePointer(pointer(910, { target: gutter, clientX: 180 }));
+  timeline.endPointer(pointer(910, { target: gutter, clientX: 180 }));
+  assert.equal(timeline.selected.size, 3);
+  timeline.startPointer(pointer(960, { target: grid }));
+  timeline.movePointer(pointer(990, { target: grid }));
+  timeline.endPointer(pointer(990, { target: grid }));
+  assert.deepEqual(created, [{ start: 960, end: 990 }]);
+  timeline.startPointer(pointer(960, { target: grid }));
+  timeline.endPointer(pointer(960, { target: grid }));
+  assert.equal(timeline.selected.size, 0);
+  assert.equal(created.length, 1);
+});
+
+test('only a selected card offers two groups of batch actions, with the same targets for either card', async () => {
+  const { timeline, pointer, card, second, third, grid } = fixture();
+  const win = Object.assign(new EventTarget(), { matchMedia: () => ({ matches: true }) });
+  const body = new MonthElement();
+  const doc = Object.assign(timeline.plane.doc, { defaultView: win, body });
+  timeline.root.doc = doc;
+  body.createDiv = options => Object.assign(body.createEl('div', options), {
+    getBoundingClientRect: () => ({ height: 100, width: 120 }), remove() {},
+  });
+  const calls: unknown[] = [];
+  timeline.host.store.statusTogether = async (entries: { task: { title: string } }[], status: string) => {
+    calls.push([status, entries.map(entry => entry.task.title)]);
+    return entries.length;
+  };
+  const open = (target: typeof card) => {
+    timeline.taskMenu(timeline.cardMap.get(target), { button: 2, clientX: 80, clientY: 80 });
+    return body.children.at(-1)!.children;
+  };
+  const labels = (groups: MonthElement[]) => groups.map(group => group.children.map(item =>
+    item.findClass('ecn-task-menu-label')!.textContent));
+  for (const target of [card, second]) {
+    timeline.toggleSelection(timeline.cardMap.get(target));
+  }
+  assert.deepEqual(labels(open(third)), [['Complete task', 'Cancel task', 'Delete task', 'Edit task']]);
+  const expected = [['Complete task', 'Undo completion'], ['Cancel task', 'Delete task']];
+  assert.deepEqual(labels(open(card)), expected);
+  const groups = open(second);
+  assert.deepEqual(labels(groups), expected);
+  groups[0].children[0].dispatchEvent(new Event('click'));
+  await Promise.resolve();
+  assert.deepEqual(calls, [['x', ['Target', 'Sibling']]]);
+  assert.equal(timeline.selected.size, 0);
+  timeline.toggleSelection(timeline.cardMap.get(card));
+  timeline.toggleSelection(timeline.cardMap.get(second));
+  open(card);
+  const { target, preventDefault, stopPropagation, ...state } = pointer(960, { target: grid });
+  const blank = Object.assign(new Event('pointerdown'), state);
+  Object.defineProperty(blank, 'target', { value: target });
+  doc.dispatchEvent(blank);
+  timeline.startPointer(blank);
+  assert.equal(timeline.pointer, undefined);
+  assert.equal(timeline.selected.size, 0);
+});
+
 test('Command clicks toggle individual cards and dragging a selected card moves the set', () => {
   const { timeline, pointer, writes, created, card, second, third, overlays } = fixture();
   const select = (target: typeof card, y: number) => {
@@ -1602,7 +2116,7 @@ test('Command clicks toggle individual cards and dragging a selected card moves 
   assert.deepEqual(created, []);
 });
 
-test('the left gutter selects intersecting cards and a plain drag from a selected card creates', () => {
+test('the left gutter selects intersecting cards and a plain drag moves all selected cards', () => {
   const { timeline, pointer, writes, created, gutter, card, second, third, overlays } = fixture();
   timeline.startPointer(pointer(810, { target: gutter, clientX: 20 }));
   timeline.movePointer(pointer(910, { target: gutter, clientX: 180 }));
@@ -1614,14 +2128,76 @@ test('the left gutter selects intersecting cards and a plain drag from a selecte
   timeline.startPointer(pointer(840));
   timeline.movePointer(pointer(875));
   timeline.endPointer(pointer(875));
-  assert.deepEqual(created, [{ start: 840, end: 870 }]);
-  assert.equal(writes.length, 0);
+  assert.deepEqual(created, []);
   assert.ok(card.classes.has('is-selected'));
-
-  timeline.startPointer(pointer(838, { metaKey: true }));
-  timeline.movePointer(pointer(868, { metaKey: true }));
-  timeline.endPointer(pointer(868, { metaKey: true }));
   assert.deepEqual(writes.map(({ start, end }) => [start.minute, end.minute]), [[855, 915], [855, 900], [915, 975]]);
+});
+
+test('selected tasks drag immediately with or without Alt, keeping gaps through modifier release and drop', () => {
+  for (const release of ['before press', 'before drag', 'during drag', 'after drop']) {
+    const { timeline, pointer, writes, created, card, second, third, overlays } = fixture();
+    for (const target of [second, third]) {
+      const click = pointer(target === second ? 850 : 890, { target, altKey: true });
+      timeline.startPointer(click);
+      timeline.endPointer(click);
+    }
+    timeline.startPointer(pointer(900, { target: third, altKey: release !== 'before press' }));
+    if (release === 'before drag') timeline.releaseModifier({ key: 'Alt' });
+    timeline.movePointer(pointer(932, { altKey: release === 'during drag' || release === 'after drop' }));
+    assert.deepEqual(overlays.map(({ textContent }) => textContent), ['14:15 – 15:00', '15:15 – 16:15']);
+    assert.ok(!card.classes.has('is-move-source') && second.classes.has('is-move-source') && third.classes.has('is-move-source'));
+    if (release === 'during drag') timeline.releaseModifier({ key: 'Alt' });
+    assert.equal(writes.length, 0);
+    timeline.endPointer(pointer(945, { altKey: release === 'after drop' }));
+    assert.deepEqual(writes.map(({ title, start, end }) => [title, start.minute, end.minute]),
+      [['Sibling', 870, 915], ['Next', 930, 990]]);
+    assert.ok(overlays.every(overlay => overlay.removed));
+    assert.deepEqual(created, []);
+  }
+});
+
+test('direct selection dragging clamps as a group and discards a drop outside or after Escape', () => {
+  for (const action of ['drop', 'outside', 'escape']) {
+    const { timeline, pointer, writes, created, card, third, overlays, setHit } = fixture();
+    for (const target of [card, third]) timeline.toggleSelection(timeline.cardMap.get(target));
+    timeline.startPointer(pointer(840));
+    timeline.movePointer(pointer(1300));
+    assert.deepEqual(overlays.map(({ textContent }) => textContent), ['20:00 – 21:00', '21:00 – 22:00']);
+    if (action === 'outside') setHit(null);
+    if (action === 'escape') timeline.cancelOnEscape({ key: 'Escape', preventDefault() {}, stopPropagation() {} });
+    timeline.endPointer(pointer(1300));
+    assert.deepEqual(writes.map(({ start, end }) => [start.minute, end.minute]),
+      action === 'drop' ? [[1200, 1260], [1260, 1320]] : []);
+    assert.ok(overlays.every(overlay => overlay.removed));
+    assert.ok(card.classes.has('is-selected') && third.classes.has('is-selected'));
+    assert.deepEqual(created, []);
+  }
+});
+
+test('selection keeps the empty slot preview, with hold to create and short click to clear', () => {
+  const { timeline, pointer, grid, card, second, third, previewed, fireHold, created, writes, setHit } = fixture();
+  for (const target of [card, third]) timeline.toggleSelection(timeline.cardMap.get(target));
+  const empty = pointer(971, { target: grid });
+  timeline.showHoverSlot(empty);
+  assert.deepEqual(previewed.at(-1), { start: 960, end: 975 });
+  setHit(card);
+  timeline.showHoverSlot(pointer(840));
+  assert.equal(previewed.at(-1), undefined);
+  setHit(grid);
+  timeline.startPointer(empty);
+  assert.deepEqual(previewed.at(-1), { start: 960, end: 975 });
+  fireHold();
+  timeline.endPointer(empty);
+  assert.deepEqual(created, [{ start: 960, end: 975 }]);
+  timeline.startPointer(pointer(840, { target: second }));
+  timeline.movePointer(pointer(875, { target: second }));
+  timeline.endPointer(pointer(875, { target: second }));
+  assert.deepEqual(created[1], { start: 840, end: 870 });
+  timeline.startPointer(empty);
+  timeline.endPointer(empty);
+  assert.equal(timeline.selected.size, 0);
+  assert.equal(created.length, 2);
+  assert.deepEqual(writes, []);
 });
 
 test('Alt hold arms the real view and the movement writes adjusted stamps', () => {
@@ -1762,6 +2338,49 @@ test('Escape removes the drag preview and discards the gesture through pointer r
   }
 });
 
+test('batch status changes handle mixed states, recurrence and multiline tasks in one write per note', async context => {
+  context.mock.timers.enable({ apis: ['Date'], now: new Date(2026, 11, 17, 14, 3) });
+  const series = '- [ ] Plan 🔁 every day 🛫 2026-12-16 13:00 📅 2026-12-16 14:00';
+  const done = '- [X] Done ✅ 2026-12-01';
+  const other = '- [!] Review  \r\n      details';
+  const first = { path: 'A.md', extension: 'md', text: [series, done, other].join('\r\n') };
+  const second = { path: 'B.md', extension: 'md', text: '- [ ] Same\n- [ ] Same\nKeep this line\n' };
+  const files = [first, second];
+  const writes: string[] = [];
+  const store = new TaskStore({ vault: {
+    getMarkdownFiles: () => files,
+    getFileByPath: (path: string) => files.find(file => file.path === path),
+    read: async (file: typeof first) => file.text,
+    cachedRead: async (file: typeof first) => file.text,
+    async process(file: typeof first, change: (text: string) => string) {
+      writes.push(file.path);
+      file.text = change(file.text);
+    },
+  } }, () => {});
+  await store.load();
+  const entries = () => store.entries().filter(({ path }: { path: string }) => path === first.path);
+  assert.equal(await store.statusTogether(entries(), 'x'), 2);
+  const checked = series.replace('[ ]', '[x]') + ' ✅ 2026-12-17';
+  const following = series.replaceAll('12-16', '12-17');
+  assert.equal(first.text, [checked, following, done, '- [x] Review ✅ 2026-12-17  ', '      details'].join('\r\n'));
+  assert.equal(await store.statusTogether(entries(), ' '), 3);
+  assert.equal(first.text, [series, following, '- [ ] Done', other.replace('[!]', '[ ]')].join('\r\n'));
+  assert.equal(await store.statusTogether(entries(), ' '), 0);
+  assert.equal(await store.statusTogether([entries()[0]], 'x'), 1);
+  assert.equal(await store.statusTogether(entries(), '-'), 3);
+  assert.equal(first.text, [checked, following.replace('[ ]', '[-]') + ' ❌ 2026-12-17',
+    '- [-] Done ❌ 2026-12-17', '- [-] Review ❌ 2026-12-17  ', '      details'].join('\r\n'));
+  assert.deepEqual(writes, ['A.md', 'A.md', 'A.md', 'A.md']);
+  writes.length = 0;
+  const all = store.entries();
+  await assert.rejects(store.deleteTogether([all[0], all[0]]), /same task line/);
+  assert.deepEqual(writes, []);
+  await store.deleteTogether([all[3], all[0], all[4], all[5]]);
+  assert.deepEqual(writes, ['A.md', 'B.md']);
+  assert.equal(first.text, [following.replace('[ ]', '[-]') + ' ❌ 2026-12-17', '- [-] Done ❌ 2026-12-17', ''].join('\r\n'));
+  assert.equal(second.text, 'Keep this line\n');
+});
+
 test('rescheduling resolves all task lines before writing and rolls back if a later note fails', async () => {
   const day = '2026-12-16';
   const source = (start: string, end: string) => `- [ ] Plan 🛫 ${day} ${start} 📅 ${day} ${end}`;
@@ -1843,5 +2462,249 @@ test('the vault list bypasses the timeline prefix and saves, edits and completes
     '# 2026年12月17日\n## Agenda\n- [ ] 🎯 Inbox\n- [ ] 🎯 Today 📅 2026-12-17\n');
   assert.equal(store.entries().length, 3);
   assert.equal([...store.vaultEntries()].length, 4);
+  const pickUp = store.entries().find(({ task }: {task: { title: string }}) => task.title.endsWith('Pick up'));
+  await store.placeAllDay(pickUp, '2026-12-18', { start: 555, end: 585 });
+  assert.match(files.get('Daily/2026年12月18日.md')!.text, /🎯 Pick up 🛫 2026-12-18 09:15 📅 2026-12-18 09:45/);
+  const span = dateSpan('2026-12-20', '2026-12-18');
+  await store.addTodo('Span', span, '## Agenda', confirm);
+  const scheduled = timedSchedule('2026-12-18', { start: 547, end: 623 });
+  await store.addTodo('Timed', scheduled, '## Agenda', confirm);
+  assert.ok(!files.has('Daily/2026年12月20日.md'));
+  const find = () => store.entries().find(({ task }: {task: { title: string }}) => task.title.endsWith('Span'));
+  await store.placeAllDay(find(), '2026-12-19', { start: 540, end: 570 });
+  await store.placeAllDay(find(), '2026-12-20', { start: 850, end: 910 });
+  const source = { ...find(), slot: { date: '2026-12-19', start: 540, end: 570 } };
+  assert.throws(() => store.placeAllDay(source, '2026-12-20', { start: 555, end: 585 }), /already has a time/);
+  await store.placeAllDay(source, '2026-12-18', { start: 555, end: 585 });
+  assert.ok(find().task.raw.includes('%%ecn-slot 2026-12-18 09:15-09:45%%'));
+  assert.ok(!find().task.raw.includes('%%ecn-slot 2026-12-19'));
+  await store.placeAllDay(find(), '2026-12-18', null);
+  await store.status(find(), 'x');
+  const saved = files.get('Daily/2026年12月18日.md')!.text;
+  assert.equal(saved.match(/🎯 Span/g)?.length, 1);
+  assert.ok(saved.includes('- [x] 🎯 Span 🛫 2026-12-18 📅 2026-12-20 ✅ 2026-12-17 %%ecn-slot 2026-12-20 14:10-15:10%%'));
+  assert.ok(!saved.includes('%%ecn-slot 2026-12-19'));
+  assert.ok(saved.includes('- [ ] 🎯 Timed 🛫 2026-12-18 09:07 📅 2026-12-18 10:23'));
   assert.equal(template.text, '# {{date}}\n## Agenda\n');
+});
+
+function calendarWorkspace() {
+  const rootSplit = {}, rightSplit = {};
+  const parallel = 'essorn-calendar-parallel';
+  class Leaf {
+    type = 'empty';
+    view = { containerEl: { isShown: () => false } };
+    root: object;
+    constructor(root: object) { this.root = root; }
+    getRoot() { return this.root; }
+    getViewState() { return { type: this.type }; }
+    async setViewState(state: { type: string }) { await Promise.resolve(); this.type = state.type; }
+    detach() {
+      assert.ok(leaves.includes(this));
+      leaves.splice(leaves.indexOf(this), 1);
+      if (focused === this) focused = leaves.find(leaf => leaf.root === rootSplit);
+    }
+  }
+  const leaves: Leaf[] = [];
+  let focused: Leaf | undefined;
+  const newLeaf = (root: object) => {
+    const leaf = new Leaf(root);
+    leaves.push(leaf);
+    return leaf;
+  };
+  const note = newLeaf(rootSplit);
+  note.type = 'markdown';
+  let recent = note;
+  const focus = (leaf: Leaf) => {
+    assert.ok(leaves.includes(leaf));
+    focused = leaf;
+    if (leaf.root === rootSplit) recent = leaf;
+  };
+  focus(note);
+  const workspace = {
+    rootSplit, rightSplit,
+    getLeavesOfType: (type: string) => leaves.filter(leaf => leaf.type === type),
+    getMostRecentLeaf(root: object) {
+      assert.equal(root, rootSplit);
+      return leaves.includes(recent) ? recent : leaves.find(leaf => leaf.root === root) ?? null;
+    },
+    iterateRootLeaves(visit: (leaf: Leaf) => void) { leaves.filter(leaf => leaf.root === rootSplit).forEach(visit); },
+    getRightLeaf: () => newLeaf(rightSplit),
+    getLeaf(mode: string) { assert.equal(mode, 'tab'); return newLeaf(rootSplit); },
+    async revealLeaf(leaf: Leaf) { focus(leaf); },
+    setActiveLeaf: focus,
+  };
+  const sidebar = new CalendarSidebar(workspace);
+  return { rootSplit, rightSplit, parallel, leaves, note, workspace, sidebar, focused: () => focused };
+}
+
+test('opening the calendar restores both sidebar tabs and focuses only one parallel tab in the main workspace', async () => {
+  const { rootSplit, rightSplit, parallel, leaves, sidebar, focused } = calendarWorkspace();
+  const repeat = () => Promise.all([sidebar.openCalendar(), sidebar.openCalendar(), sidebar.openCalendar()]);
+  await repeat();
+  const check = () => {
+    assert.equal(focused()?.type, parallel);
+    assert.equal(focused()?.root, rootSplit);
+    assert.deepEqual(leaves.filter(leaf => leaf.root === rootSplit).map(leaf => leaf.type), ['markdown', parallel]);
+    assert.deepEqual(leaves.filter(leaf => leaf.root === rightSplit).map(leaf => leaf.type).sort(), [viewTypes.month, viewTypes.timeline]);
+  };
+  check();
+  const existing = focused();
+  sidebar.right('timeline').detach();
+  await repeat();
+  check();
+  assert.equal(focused(), existing);
+  focused()!.detach();
+  await repeat();
+  check();
+  assert.notEqual(focused(), existing);
+});
+
+test('the ribbon returns to the exact previous tab, including after sidebar focus and rapid clicks', async () => {
+  const { sidebar, workspace, focused, parallel } = calendarWorkspace();
+  const other = workspace.getLeaf('tab');
+  other.type = 'markdown';
+  workspace.setActiveLeaf(other);
+  await sidebar.toggleCalendar();
+  const month = sidebar.right('month'), timeline = sidebar.right('timeline');
+  assert.equal(focused()?.type, parallel);
+  workspace.setActiveLeaf(timeline);
+  await sidebar.toggleCalendar();
+  assert.equal(focused(), other);
+  assert.deepEqual(workspace.getLeavesOfType(parallel), []);
+  assert.equal(sidebar.right('month'), month);
+  assert.equal(sidebar.right('timeline'), timeline);
+  await Promise.all([sidebar.toggleCalendar(), sidebar.toggleCalendar()]);
+  assert.equal(focused(), other);
+  assert.deepEqual(workspace.getLeavesOfType(parallel), []);
+});
+
+test('a background parallel tab is reused and the open command never toggles it closed', async () => {
+  const { sidebar, workspace, focused, parallel, note } = calendarWorkspace();
+  await sidebar.toggleCalendar();
+  const calendar = focused();
+  const other = workspace.getLeaf('tab');
+  other.type = 'canvas';
+  workspace.setActiveLeaf(other);
+  await sidebar.toggleCalendar();
+  await sidebar.openParallel();
+  assert.equal(focused(), calendar);
+  assert.deepEqual(workspace.getLeavesOfType(parallel), [calendar]);
+  await sidebar.toggleCalendar();
+  assert.equal(focused(), other);
+  await sidebar.toggleCalendar();
+  other.detach();
+  await sidebar.toggleCalendar();
+  assert.equal(focused(), note);
+  assert.deepEqual(workspace.getLeavesOfType(parallel), []);
+});
+
+test('all-day click, double-click, Alt placement, direct drag and cancellation exclude one another', context => {
+  context.mock.timers.enable({ apis: ['setTimeout'] });
+  const log: string[] = [];
+  const win = Object.assign(new EventTarget(), { setTimeout, clearTimeout });
+  const marker = { addClass() {}, removeClass() {} };
+  const target = { dataset: {} };
+  registerDrop(target, () => ({
+    show: () => () => {},
+    commit: () => log.push('drop'),
+  }));
+  const doc = Object.assign(new EventTarget(), {
+    body: marker, elementFromPoint: () => ({ closest: () => target }),
+  });
+  const button = Object.assign(new EventTarget(), marker, {
+    isConnected: true, doc, win, setPointerCapture() {}, hasPointerCapture: () => false,
+  });
+  const gesture = new AllDayGesture(() => {});
+  gesture.bind(button, {}, {
+    start: () => true, toggle: () => log.push('toggle'), open: () => log.push('open'), edit: () => log.push('edit'),
+  });
+  const fire = (name: string, altKey = false, x = 5, dest: EventTarget = doc) => {
+    const event = Object.assign(new Event(name), { altKey, isPrimary: true, pointerId: 1, button: 0, clientX: x, clientY: 5 });
+    dest.dispatchEvent(event);
+  };
+  const down = (alt = false) => fire('pointerdown', alt, 5, button);
+  const click = (alt = false) => { down(alt); fire('pointerup', alt); };
+  click();
+  context.mock.timers.tick(350);
+  click(); click();
+  click(true); click(true);
+  context.mock.timers.tick(350);
+  assert.deepEqual(log, ['toggle', 'edit', 'open']);
+  down();
+  fire('pointermove', false, 20);
+  fire('pointerup', false, 20);
+  click(true);
+  context.mock.timers.tick(350);
+  fire('pointermove', false, 20);
+  fire('pointerdown', false, 20);
+  down(true);
+  context.mock.timers.tick(500);
+  fire('pointermove', true, 30);
+  fire('pointerup', true, 30);
+  down();
+  fire('pointermove', false, 25);
+  doc.dispatchEvent(Object.assign(new Event('keydown'), { key: 'Escape' }));
+  fire('pointerup', false, 25);
+  context.mock.timers.tick(600);
+  assert.equal(gesture.active, false);
+  assert.deepEqual(log, ['toggle', 'edit', 'open', 'drop', 'drop', 'drop']);
+});
+
+test('all-day timeline restores its own date without losing the week position', async () => {
+  const view = new ParallelView({}, { settings: {} });
+  const saved = { mode: 'timeline', first: '2026-12-18', timelineFirst: '2026-12-07',
+    selected: '2026-12-22', expanded: false, scrollTop: 123 };
+  await view.setState(saved, {});
+  assert.equal(view.getDisplayText(), 'All-day timeline');
+  assert.deepEqual(view.getState(), saved);
+});
+
+test('timeline title and bar share single click, double-click, plain or Alt drag and cancellation', () => {
+  const calls: string[] = [];
+  const timers = new Map<number, () => void>();
+  let id = 0;
+  const win = {
+    setTimeout(callback: () => void) { timers.set(++id, callback); return id; },
+    clearTimeout(key: number) { timers.delete(key); },
+  };
+  const tick = () => { for (const callback of timers.values()) callback(); timers.clear(); };
+  const rect = () => ({ top: 10, left: 0, width: 700, height: 400 });
+  const span = { entry: { path: 'journal.md', task: parseTask('- [ ] A 📅 2026-12-22', 0) },
+    first: '2026-12-22', last: '2026-12-22' };
+  const card = { addClass() {}, removeClass() {}, getBoundingClientRect: rect, offsetHeight: 24 };
+  const target = { closest: (selector: string) => selector.includes('.et-name') ? card : null };
+  const event = { button: 0, pointerId: 1, timeStamp: 0, isPrimary: true, preventDefault() {}, target, clientX: 150, clientY: 100 };
+  const view = Object.assign(Object.create(PlannerTimeline.prototype), {
+    el: { win, doc: {}, focus() {}, getBoundingClientRect: rect },
+    dates: { contains: () => false, getBoundingClientRect: rect },
+    axis: new TimelineAxis(span.first, 80), viewport: 700, cards: new Map([[card, span]]),
+    scroll: { setPointerCapture() {}, hasPointerCapture: () => false },
+    tooltip: { clear() {} }, preview: { style: {} }, hint: { style: {}, setText() {}, offsetWidth: 100 },
+    actions: { toggle: () => calls.push('toggle'), edit: () => calls.push('edit'),
+      move: (_: unknown, n: number) => calls.push('move ' + n), changed() {} },
+  });
+  const click = () => { view.down(event); view.up(event); };
+  click();
+  assert.deepEqual(calls, []);
+  tick();
+  click(); click(); tick();
+  for (const altKey of [true, false]) {
+    view.down({ ...event, altKey });
+    const moved = { ...event, altKey, clientX: altKey ? 70 : 310 };
+    view.move(moved);
+    view.up(moved);
+    tick();
+  }
+  view.down(event);
+  view.move({ ...event, clientX: 280 });
+  view.cancel();
+  view.up(event);
+  view.down(event);
+  view.up({ ...event, clientX: 160 });
+  view.down(event);
+  view.up({ ...event, timeStamp: 900 });
+  tick();
+  assert.deepEqual(calls, ['toggle', 'edit', 'move -1', 'move 2']);
+  assert.equal(view.busy, false);
 });

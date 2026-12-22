@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { changeStatus, editTaskFields, editorTaskDescription, insertTask, isCancelled, parseTask, parseTasks, replaceLine, resizeTask, shiftDeadline, taskMetadata, taskTags, setTaskLabel, updateAllDayTask, updateTask, validateAllDayEdit, validateDraft, validateExistingTaskEdit, writeNewTask } from '../src/markdown.ts';
-import { allDay, defaultLabels, defaultRange, findLabel, normalizeLabels, usualRange } from '../src/settings.ts';
-import { allDayOn, arrange, onDay, placeAllDay, timelineTicks } from '../src/layout.ts';
+import { allDay, cardPalette, defaultLabels, defaultRange, findLabel, normalizeLabels, usualRange } from '../src/settings.ts';
+import { allDayOn, arrange, onDay, dropRange, timelineTicks } from '../src/layout.ts';
+import { setSlot, slotOn } from '../src/slots.ts';
 import { calendarWeeks, parseStamp, plusDays, shiftMonth } from '../src/time.ts';
 import { displayTaskTitle, displayTitle } from '../src/task-title.ts';
 
@@ -34,6 +35,18 @@ test('saved labels reject malformed entries and keep the first color for duplica
   }
   assert.deepEqual(normalizeLabels([first, { name: 'focus', color: '#123456' }]), [{ name: 'Focus', color: '#AABBCC' }]);
   assert.deepEqual(normalizeLabels([]), []);
+});
+
+test('week and day cards share preset palettes without replacing custom label colors', () => {
+  assert.equal(cardPalette(), 'task');
+  for (const chinese of [true, false]) {
+    const labels = defaultLabels(chinese);
+    assert.deepEqual(labels.map(cardPalette), ['meeting', 'task', 'study', 'daily']);
+    assert.equal(cardPalette(findLabel(['daily'], labels)), 'daily');
+    assert.equal(cardPalette(findLabel(['会议'], labels)), 'meeting');
+    assert.equal(cardPalette({ ...labels[0], color: '#ABCDEF' }), 'custom');
+    assert.equal(cardPalette({ ...labels[3], name: 'Focus' }), 'custom');
+  }
 });
 
 test('the usual time preset always points to a non-full-day range', () => {
@@ -186,18 +199,32 @@ test('editing an all-day task preserves its existing date precision and optional
   assert.equal(validateAllDayEdit({ ...edit, start: { date: last, minute: null } }), false);
 });
 
-test('placing an all-day card in the grid writes a deadline or shifts the existing timed span', () => {
+test('placing a multi-day task adds an independent time on the landing day and preserves the span', () => {
   const path = 'Journal.md';
   const next = plusDays(date, 1);
-  const drop = (raw: string, minute: number | null) => {
-    const entry = { path, task: task(raw) };
-    return updateAllDayTask(entry.task, placeAllDay(entry, date, minute), date);
-  };
-  assert.equal(drop(`- [ ] Task 📅 ${date} ^ref`, 630), `- [ ] Task 📅 ${date} 10:30 ^ref`);
-  assert.equal(drop(`- [ ] Task 🛫 ${date} 📅 ${next}`, 630), `- [ ] Task 🛫 ${date} 📅 ${date} 10:30`);
-  const long = `- [ ] Task 🛫 ${date} 15:00 📅 ${next} 18:00`;
-  assert.equal(drop(long, 630), `- [ ] Task 🛫 ${date} 10:30 📅 ${next} 13:30`);
-  assert.equal(drop(long, null), `- [ ] Task 🛫 ${date} 📅 ${date}`);
+  for (const raw of [
+    '- [ ] Task 🛫 ' + date + ' 📅 ' + next + ' ^ref',
+    '- [ ] Review 🛫 ' + date + ' 15:00 📅 ' + next + ' 18:00 %%[phase:: A]%% ^ref',
+  ]) {
+    const source = { path, task: task(raw) };
+    const hours = { start: 0, end: 1440 };
+    const first = dropRange(source, date, 630, hours);
+    assert.deepEqual(first, { start: 630, end: 660 });
+    assert.equal(dropRange(source, plusDays(next, 1), 630, hours), null);
+    const added = task(setSlot(source.task, date, first));
+    assert.deepEqual(added.start, source.task.start);
+    assert.deepEqual(added.end, source.task.end);
+    assert.equal(added.title, source.task.title);
+    assert.ok(added.raw.endsWith(' ^ref'));
+    assert.equal(slotOn(added, next), undefined);
+    const both = task(setSlot(added, next, { start: 775, end: 816 }));
+    const edited = task(setSlot(both, date, { start: 547, end: 623 }));
+    const entry = { path, task: edited };
+    assert.ok(allDayOn(entry, date) && allDayOn(entry, next));
+    assert.deepEqual(arrange([entry], date, hours).map(b => [b.start, b.end]), [[547, 623]]);
+    assert.deepEqual(arrange([entry], next, hours).map(b => [b.start, b.end]), [[775, 816]]);
+    assert.equal(setSlot(task(setSlot(edited, next, null)), date, null), raw);
+  }
 });
 
 test('inline metadata keeps later dates and is preserved when resizing or changing a visible tag', () => {
@@ -369,7 +396,9 @@ test('repeating occurrences handle month ends, weekdays, and scheduled completio
   const { nextTaskLine } = await import('../src/markdown.ts');
   assert.equal(nextOccurrence('every month', '2026-01-31', '2026-01-31'), '2026-02-28');
   assert.equal(nextOccurrence('every weekday', '2026-12-18', '2026-12-18'), '2026-12-21');
-  assert.equal(nextOccurrence('every 2 weeks on Monday, Wednesday', date, date), '2026-12-30');
+  // Wednesday finishes the active week. Resume on Monday of the next active week.
+  assert.equal(nextOccurrence('every 2 weeks on Monday, Wednesday', date, date), '2026-12-28');
+  assert.equal(nextOccurrence('every 2 weeks on Monday, Wednesday', '2026-12-28', date), '2026-12-30');
   assert.equal(nextOccurrence('every week on Sunday, Monday', '2026-12-19', date), '2026-12-20');
   assert.equal(nextOccurrence('every day when done', date, '2026-12-19'), '2026-12-20');
   assert.equal(nextOccurrence('every day when done', date, '2026-12-12'), '2026-12-13');
@@ -382,13 +411,13 @@ test('repeating occurrences handle month ends, weekdays, and scheduled completio
   assert.equal(replaceLine(`${original}\n${following}\n`, task(), checked, following), `${checked}\n${following}\n`);
 });
 
-test('when-done repeat tasks use the completion time and preserve offsets across midnight', async () => {
+test('when-done tasks shift dates together and keep all three clock times across midnight', async () => {
   const { nextTaskLine } = await import('../src/markdown.ts');
   const repeat = '- [ ] Check 🔁 every 2 days when done 🛫 2026-12-17 19:00 ⏳ 2026-12-18 09:30 📅 2026-12-18 10:47';
   const checked = changeStatus(task(repeat), 'x', date);
-  const next = nextTaskLine(task(checked), { date, minute: 14 * 60 + 3 });
+  const next = nextTaskLine(task(checked), { date: '2026-12-19', minute: 14 * 60 + 3 });
   assert.ok(next);
-  assert.match(next, /🛫 2026-12-17 22:16 ⏳ 2026-12-18 12:46 📅 2026-12-18 14:03/);
+  assert.match(next, /🛫 2026-12-20 19:00 ⏳ 2026-12-21 09:30 📅 2026-12-21 10:47/);
 
   const same = '- [ ] Check 🔁 every 2 days when done 🛫 2026-12-18 09:20 📅 2026-12-18 10:47';
   const sameChecked = changeStatus(task(same), 'x', date);

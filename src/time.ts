@@ -23,6 +23,11 @@ export function plusDays(day: DateKey, offset: number): DateKey {
   return dateKey(result);
 }
 
+export function stampAt(day: DateKey, minute: number): Stamp {
+  const days = Math.floor(minute / DAY_MINUTES);
+  return { date: days ? plusDays(day, days) : day, minute: minute - days * DAY_MINUTES };
+}
+
 export function shiftMonth(day: DateKey, offset: number): DateKey {
   const date = calendarDate(day);
   date.setDate(1);

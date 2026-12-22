@@ -1,7 +1,8 @@
 import { t } from './labels.ts';
+import { repeatSummary } from './task-repeat-editor.ts';
 import type { Entry } from './layout.ts';
 import { fieldValue, isDone, taskMetadata } from './markdown.ts';
-import { compareStamp, dateKey, parseStamp, writeStamp } from './time.ts';
+import { clock, compareStamp, dateKey, parseStamp, writeStamp } from './time.ts';
 
 const tagColors = ['blue', 'green', 'orange', 'yellow', 'purple', 'pink'];
 
@@ -72,7 +73,7 @@ export class CardTooltip {
     this.tooltip = undefined;
   }
 
-  private show(card: HTMLElement, { task, path }: Entry, label: string, tag?: string) {
+  private show(card: HTMLElement, { task, path, slot }: Entry, label: string, tag?: string) {
     let popup = this.tooltip;
     if (this.fading || !popup?.isConnected || popup.ownerDocument !== card.doc) {
       this.clear();
@@ -87,17 +88,19 @@ export class CardTooltip {
     const due = parseStamp(fieldValue(task, 'due'));
     const current = new Date();
     const today = dateKey(current);
+    const repeat = fieldValue(task, 'repeat');
     const overdue = due && !isDone(task.status) && (due.minute === null
       ? due.date < today
       : compareStamp(due, { date: today, minute: current.getHours() * 60 + current.getMinutes() }) < 0);
     const fields = [
+      [t('Time block', '当天时段'), slot ? slot.date + ' ' + clock(slot.start) + '–' + clock(slot.end) : ''],
       [t('Created', '创建'), fieldValue(task, 'created')],
       [t('Start', '开始'), start ? writeStamp(start) : ''],
       [t('Scheduled', '计划'), fieldValue(task, 'scheduled')],
       [t('End', '截止'), due ? writeStamp(due) : '', overdue ? 'ecn-tooltip-overdue' : ''],
       [t('Cancelled', '取消'), fieldValue(task, 'cancelled')],
       [t('Completed', '完成'), fieldValue(task, 'completion')],
-      [t('Repeats', '重复'), fieldValue(task, 'repeat')],
+      [t('Repeats', '重复'), repeat && repeatSummary(repeat, task.end?.date ?? start?.date ?? today)],
     ].filter(([, value]) => value);
     if (fields.length) this.rows(popup, fields);
     if (tag) {

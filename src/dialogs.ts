@@ -1,89 +1,127 @@
-import { Modal, Notice, setIcon } from 'obsidian';
+import { Modal, Notice, Scope, setIcon } from 'obsidian';
 import type { App } from 'obsidian';
-import { chinese, commandKey, t } from './labels.ts';
-import { editorTaskDescription, fieldValue, taskTags, validateDraft, validateExistingTaskEdit, withoutTaskTags } from './markdown.ts';
-import type { ExtraField, Task, TaskEdit } from './markdown.ts';
-import { allDay, defaultLabels, formatLabels, parseLabelText, saneRange } from './settings.ts';
+import { chinese, commandKey, language, t } from './labels.ts';
+import { editorTaskDescription, fieldValue, taskTags, validateNewTask, validateExistingTaskEdit, withoutTaskTags } from './markdown.ts';
+import type { Task, TaskEdit } from './markdown.ts';
+import { allDay, applyLabelColor, defaultLabels, defaults, findLabel, paletteFor, saneRange } from './settings.ts';
 import type { TimelineLabel } from './settings.ts';
 import type { JournalPeriod } from './store.ts';
-import { TaskDatePicker } from './task-date-picker.ts';
+import { applyPalette, palettes } from './palettes.ts';
+import { daysBetween } from './recurrence.ts';
+import { endsAtMidnight, timedSchedule, type TodoSchedule } from './todos.ts';
+import type { Entry } from './layout.ts';
+import type { ScheduleSource } from './time-range-picker.ts';
+import { spansDates, taskDay, TaskDayDialog, TaskRangeDialog } from './task-date-picker.ts';
 import { taskLabelPicker } from './task-label.ts';
 import { taskRepeatEditor } from './task-repeat-editor.ts';
-import { DAY_MINUTES, STEP, clock, parseStamp, writeStamp } from './time.ts';
-import type { Range, Stamp } from './time.ts';
+import { DAY_MINUTES, STEP, calendarDate, clock } from './time.ts';
+import type { Range } from './time.ts';
 
-export const statuses = [
-  [' ', 'To do', '待办'], ['x', 'Done', '已完成'], ['/', 'In progress', '进行中'],
-  ['!', 'Important', '重要'], ['?', 'Question', '有疑问'], ['-', 'Cancelled', '已取消'], ['n', 'Started', '已开始'],
-] as const;
+interface TaskControls extends ScheduleSource {
+  entry?: Entry;
+  setLabels: (labels: TimelineLabel[]) => Promise<void>;
+}
+
+export function taskControls(host: Pick<TaskControls, 'settings' | 'setLabels'> & { store: { entries: () => Entry[] } }, entry?: Entry): TaskControls {
+  return { settings: host.settings, schedule: () => host.store.entries(), setLabels: labels => host.setLabels(labels), entry };
+}
 
 export class TaskDialog extends Modal {
-  private datePickers: TaskDatePicker[] = [];
-
   constructor(app: App, private initial: TaskEdit, private save: (draft: TaskEdit) => Promise<void>,
-    private existing?: Task, private remove?: () => Promise<void>, private labels: readonly TimelineLabel[] = defaultLabels(chinese)) { super(app); }
+    private existing?: Task, private remove?: () => Promise<void>, private controls?: TaskControls) {
+    super(app);
+    this.scope = new Scope(this.scope);
+  }
 
   onOpen() {
-    this.setTitle(this.existing ? t('Edit task', '编辑任务') : t('New task', '创建新任务'));
+    const dateOnly = this.initial.start?.minute === null && this.initial.end?.minute === null;
+    this.setTitle(this.existing ? t('Edit task', '编辑任务') :
+      dateOnly ? t('New all-day task', '新建全天任务') : t('New task', '创建新任务'));
     this.modalEl.addClasses(['ecn-modal', 'ecn-task-modal']);
     const form = this.contentEl.createEl('form', { cls: 'ecn-task-form' });
-    const titleLabel = form.createEl('label', { cls: 'ecn-field' });
-    const caption = titleLabel.createSpan({ cls: 'ecn-field-caption' });
-    caption.createSpan({ text: t('Task description', '任务描述') });
-    caption.createSpan({ cls: 'ecn-submit-hint', text: t(`${commandKey} + Enter to save`, `按 ${commandKey} + Enter 提交`) });
-    const title = titleLabel.createEl('textarea', { attr: { rows: '2', required: '', placeholder: t('Enter task description…', '输入任务描述…') } });
-    const readLabel = taskLabelPicker(form, this.labels, taskTags(this.existing ?? this.initial.title));
-    title.value = this.existing ? editorTaskDescription(this.existing) : withoutTaskTags(this.initial.title);
-
-    const dates = form.createEl('fieldset', { cls: 'ecn-dates' });
-    dates.createEl('legend', { text: t('Dates', '日期设置') });
-    const when = dates.createDiv({ cls: 'ecn-when' });
-    const dateInput = (label: string, value: Stamp | null, changed?: (stamp: Stamp | null) => void) => {
-      const field = when.createDiv({ cls: 'ecn-field' });
-      field.createSpan({ text: label });
-      const picker = new TaskDatePicker(field, label, value, this.app, this.scope, changed);
-      this.datePickers.push(picker);
-      return picker;
+    const hero = form.createDiv({ cls: 'ecn-edit-card' });
+    const head = hero.createDiv({ cls: 'ecn-edit-heading' });
+    setIcon(head.createSpan(), 'calendar-days');
+    head.createSpan({ text: this.existing ? t('Edit task', '编辑任务') : t('New task', '创建任务') });
+    const title = hero.createEl('textarea', { cls: 'ecn-edit-title', attr: {
+      rows: '1', required: '', placeholder: t('Enter task description…', '输入任务描述…'), 'aria-label': t('Description', '任务描述'),
+    } });
+    title.value = this.existing ? editorTaskDescription(this.existing, this.controls?.settings.taskPrefix) : withoutTaskTags(this.initial.title);
+    const times = hero.createDiv({ cls: 'ecn-edit-times' });
+    const button = (cls: string, icon: string) => {
+      const el = times.createEl('button', { cls, attr: { type: 'button' } });
+      setIcon(el.createSpan(), icon);
+      return { el, caption: el.createSpan() };
     };
-    const extras = new Map<ExtraField, { picker: TaskDatePicker; initial: string | null }>();
-    const optionalDate = (field: 'completion' | 'cancelled', label: string) => {
-      const raw = this.existing ? fieldValue(this.existing, field) : '';
-      const value = parseStamp(raw);
-      extras.set(field, { picker: dateInput(label, value), initial: value && writeStamp(value) });
+    const date = button('ecn-date-trigger', 'calendar');
+    const time = button('ecn-adjust-time', 'clock');
+    const controls = this.controls;
+    const initialLabels = controls?.settings.labels ?? defaultLabels(chinese);
+    let selected: TimelineLabel | undefined;
+    const tint = () => {
+      const chosen = findLabel(taskTags(title.value), controls?.settings.labels ?? initialLabels) ?? selected;
+      const p = chosen && paletteFor(chosen);
+      applyPalette(hero, p ?? palettes[1]);
+      hero.toggleClass('is-custom', !!chosen && !p);
+      if (chosen && !p) applyLabelColor(hero, chosen);
     };
-    const start = dateInput(t('🛫 Start', '🛫 开始'), this.initial.start, (stamp) => {
-      const due = end.read().stamp;
-      if (!this.existing && stamp && due &&
-          (this.initial.start?.date === this.initial.end?.date || due.date < stamp.date)) {
-        end.setValue({ ...due, date: stamp.date });
-      }
+    title.addEventListener('input', tint);
+    const readLabel = taskLabelPicker(form, initialLabels, taskTags(this.existing ?? this.initial.title),
+      controls && { app: this.app, setLabels: controls.setLabels }, label => { selected = label; tint(); });
+    this.scope.register(null, 'Escape', event => {
+      if (!event.isComposing && !event.repeat && !readLabel.cancelInput()) this.close();
+      return false;
     });
-    const end = dateInput(t('📅 End', '📅 截止'), this.initial.end);
-    optionalDate('completion', t('✅ Completed', '✅ 完成'));
-    optionalDate('cancelled', t('❌ Cancelled', '❌ 取消'));
-
     const originalRepeat = this.existing ? fieldValue(this.existing, 'repeat').trim() : '';
-    const repeat = taskRepeatEditor(form, originalRepeat);
-    const taskOptions = form.createDiv({ cls: 'ecn-when' });
-    const statusLabel = taskOptions.createEl('label', { cls: 'ecn-field', text: t('Status', '状态') });
-    const status = statusLabel.createEl('select');
-    for (const [value, en, zh] of statuses) status.createEl('option', { value, text: t(en, zh) });
-    const initialStatus = this.initial.status === 'X' ? 'x' : this.initial.status;
-    if (!statuses.some(([value]) => value === initialStatus)) status.createEl('option', { value: initialStatus, text: `[${initialStatus}]` });
-    status.value = initialStatus;
-
+    let schedule: TodoSchedule = { start: this.initial.start, end: this.initial.end };
+    const repeat = taskRepeatEditor(form, this.app, originalRepeat, () => schedule.end?.date ?? taskDay(schedule));
+    const refreshDates = (value: TodoSchedule) => {
+      schedule = value;
+      const { start, end } = value;
+      const day = taskDay(value);
+      const multiple = spansDates(value);
+      const format = (s: string, weekday = false) => new Intl.DateTimeFormat(language, {
+        year: s.slice(0, 4) === String(new Date().getFullYear()) ? undefined : 'numeric',
+        month: 'short', day: 'numeric', weekday: weekday ? 'short' : undefined,
+      }).format(calendarDate(s));
+      date.caption.textContent = multiple ? format(day) + ' – ' + format(end!.date) :
+        start || end ? format(day, true) : t('Set date', '选择日期');
+      const a = start?.minute, b = endsAtMidnight(value) ? DAY_MINUTES : end?.minute;
+      time.el.disabled = multiple;
+      time.el.title = multiple ? t('Select a single day to edit time', '选回单日后可调整时段') : t('Adjust time', '调整时段');
+      const days = multiple ? daysBetween(day, end!.date) + 1 : 1;
+      time.caption.textContent = multiple ? t('All day · ' + days + ' days', '跨天 · 共 ' + days + ' 天') :
+        a != null && b != null ? clock(a) + ' – ' + clock(b) : a != null ? t('Start ', '开始 ') + clock(a) :
+          b != null ? t('Due ', '截止 ') + clock(b) : start || end ? t('All day', '全天') : t('Add time', '添加时段');
+      repeat.refresh();
+    };
+    date.el.onclick = () => new TaskDayDialog(this.app, schedule, !!this.existing, refreshDates).open();
+    time.el.onclick = () => {
+      if (spansDates(schedule)) return;
+      const day = taskDay(schedule);
+      const b = endsAtMidnight(schedule) ? DAY_MINUTES : schedule.end?.minute;
+      const start = Math.min(DAY_MINUTES - 1, schedule.start?.minute ?? (b ? Math.max(0, b - 30) : 540));
+      const end = b != null && b > start ? b : Math.min(DAY_MINUTES, start + 30);
+      new TaskRangeDialog(this.app, day, { start, end }, controls ?? { settings: defaults, schedule: () => [] },
+        controls?.entry, range => refreshDates(timedSchedule(day, range))).open();
+    };
+    refreshDates(schedule);
     const error = form.createDiv({ cls: 'ecn-error', attr: { role: 'alert' } });
-    const footer = form.createDiv({ cls: 'modal-button-container' });
+    const footer = form.createDiv({ cls: 'ecn-edit-actions' });
     if (this.remove) {
-      const remove = footer.createEl('button', { text: t('Delete', '删除'), cls: 'mod-warning ecn-delete', attr: { type: 'button' } });
+      const remove = footer.createEl('button', { cls: 'ecn-delete', attr: { type: 'button' } });
+      setIcon(remove.createSpan(), 'trash-2');
+      remove.createSpan({ text: t('Delete', '删除') });
       remove.addEventListener('click', () => new DeleteDialog(this.app, this.initial.title, async () => {
         await this.remove?.();
         this.close();
       }).open());
     }
-    const cancel = footer.createEl('button', { text: t('Cancel', '取消'), attr: { type: 'button' } });
+    const cancel = footer.createEl('button', { text: t('Cancel', '取消'), cls: 'ecn-edit-cancel', attr: { type: 'button' } });
     cancel.addEventListener('click', () => this.close());
-    const submit = footer.createEl('button', { text: this.existing ? t('Save', '保存') : t('Add', '添加'), cls: 'mod-cta', attr: { type: 'submit' } });
+    const submit = footer.createEl('button', { cls: 'mod-cta', attr: { type: 'submit' } });
+    submit.createSpan({ text: this.existing ? t('Save', '保存') : t('Add', '添加') });
+    submit.createEl('kbd', { text: commandKey === 'Command' ? '⌘ ↵' : 'Ctrl ↵' });
     form.addEventListener('submit', (event) => { event.preventDefault(); void persist(); });
     form.addEventListener('keydown', (event) => {
       if (!event.isComposing && event.key === 'Enter' && (event.metaKey || event.altKey || event.ctrlKey)) {
@@ -94,8 +132,6 @@ export class TaskDialog extends Modal {
     const persist = async () => {
       if (submit.disabled) return;
       error.textContent = '';
-      const from = start.read();
-      const to = end.read();
       const label = readLabel();
       const description = title.value.trim().replace(/\s*\n\s*/g, ' ');
       const typed = taskTags(description);
@@ -112,35 +148,23 @@ export class TaskDialog extends Modal {
       const draft: TaskEdit = {
         title: this.existing && !tagsChanged ? this.initial.title : [body, chosen && '#' + chosen].filter(Boolean).join(' '),
         editorDescription: this.existing ? cleanTitle : undefined,
-        start: from.stamp, end: to.stamp,
-        status: status.value === initialStatus ? this.initial.status : status.value,
+        start: schedule.start, end: schedule.end,
+        status: this.initial.status,
         replaceTagSuffixes: Boolean(this.existing && tagsChanged),
       };
-      const valid = this.existing ? validateExistingTaskEdit({ ...draft, title: cleanTitle }) : validateDraft(draft);
-      if (!cleanTitle || !valid || !from.valid || !to.valid) {
-        error.textContent = this.existing
+      const valid = this.existing ? validateExistingTaskEdit({ ...draft, title: cleanTitle }) : validateNewTask(draft);
+      if (!cleanTitle || !valid) {
+        error.textContent = this.existing || dateOnly
           ? t('Enter a description and valid dates. The deadline must be on or after the start.', '请输入任务描述和有效日期。截止不得早于开始。')
           : t('Enter a description and an end time after the start.', '请输入任务描述，并让截止时间晚于开始时间。');
         return;
       }
       const extra: NonNullable<TaskEdit['extra']> = {};
-      for (const [field, { picker, initial }] of extras) {
-        const { stamp, valid } = picker.read();
-        if (!valid) {
-          error.textContent = t('Use YYYY-MM-DD or YYYY-MM-DD HH:mm for the extra dates.', '其他日期请使用 YYYY-MM-DD 或 YYYY-MM-DD HH:mm。');
-          return;
-        }
-        const value = stamp && writeStamp(stamp);
-        if (value !== initial) extra[field] = value;
-      }
       const recurrence = repeat.read();
-      if (!recurrence.valid) {
-        error.textContent = t('Enter a valid recurrence rule.', '请输入有效的重复规则。');
-        return;
-      }
-      if (recurrence.value !== originalRepeat) extra.repeat = recurrence.value || null;
+      if (recurrence !== originalRepeat) extra.repeat = recurrence || null;
       submit.disabled = true;
       try {
+        await readLabel.flush();
         await this.save({ ...draft, extra });
         this.close();
       } catch (failure) {
@@ -151,8 +175,6 @@ export class TaskDialog extends Modal {
   }
 
   onClose() {
-    for (const picker of this.datePickers) picker.close();
-    this.datePickers.length = 0;
     this.contentEl.empty();
   }
 }
@@ -188,17 +210,25 @@ export class CreateJournalDialog extends Modal {
 }
 
 export class DeleteDialog extends Modal {
-  constructor(app: App, private taskTitle: string, private confirm: () => Promise<void>) { super(app); }
+  constructor(app: App, private taskTitle: string | string[], private confirm: () => Promise<void | boolean>) { super(app); }
   onOpen() {
-    this.setTitle(t('Delete task?', '删除任务？'));
-    this.contentEl.createEl('p', { text: this.taskTitle });
-    this.contentEl.createEl('p', { text: t('This removes the task line from its Markdown note.', '这会从 Markdown 笔记中删除这行任务。') });
+    if (Array.isArray(this.taskTitle)) {
+      const count = this.taskTitle.length;
+      this.setTitle(t(`Delete ${count} tasks?`, `删除选中的 ${count} 项任务？`));
+      const list = this.contentEl.createEl('ul');
+      for (const title of this.taskTitle) list.createEl('li', { text: title });
+      this.contentEl.createEl('p', { text: t('This removes these tasks from their Markdown notes.', '这会从 Markdown 笔记中删除以上任务。') });
+    } else {
+      this.setTitle(t('Delete task?', '删除任务？'));
+      this.contentEl.createEl('p', { text: this.taskTitle });
+      this.contentEl.createEl('p', { text: t('This removes the task line from its Markdown note.', '这会从 Markdown 笔记中删除这行任务。') });
+    }
     const footer = this.contentEl.createDiv({ cls: 'modal-button-container' });
     footer.createEl('button', { text: t('Cancel', '取消') }).addEventListener('click', () => this.close());
     const button = footer.createEl('button', { text: t('Delete', '删除'), cls: 'mod-warning' });
     button.addEventListener('click', () => {
       button.disabled = true;
-      void this.confirm().then(() => this.close()).catch((error: unknown) => {
+      void this.confirm().then(saved => { if (saved !== false) this.close(); }).catch((error: unknown) => {
         new Notice(error instanceof Error ? error.message : String(error));
       }).finally(() => { button.disabled = false; });
     });
@@ -229,34 +259,6 @@ export class TaskNoteNameDialog extends Modal {
   }
 
   onClose() { this.contentEl.empty(); this.respond(this.name); }
-}
-
-export class TimelineLabelsDialog extends Modal {
-  constructor(app: App, private labels: readonly TimelineLabel[], private save: (labels: TimelineLabel[]) => Promise<void>) { super(app); }
-
-  onOpen() {
-    this.setTitle(t('Edit labels', '编辑标签'));
-    const form = this.contentEl.createEl('form');
-    const input = form.createEl('textarea', { cls: 'ecn-dialog-input', attr: {
-      rows: '6', 'aria-label': t('Timeline labels', '时间线标签'), placeholder: '#task #557FBA',
-    } });
-    input.value = formatLabels(this.labels);
-    const error = form.createDiv({ cls: 'ecn-error', attr: { role: 'alert' } });
-    const buttons = form.createDiv({ cls: 'modal-button-container' });
-    buttons.createEl('button', { type: 'button', text: t('Cancel', '取消') }).addEventListener('click', () => this.close());
-    const submit = buttons.createEl('button', { type: 'submit', cls: 'mod-cta', text: t('Save', '保存') });
-    form.addEventListener('submit', (event) => {
-      event.preventDefault();
-      const labels = parseLabelText(input.value);
-      if (!labels) { error.textContent = t('Enter a tag and a color such as #task #557FBA.', '请按「#任务 #557FBA」的格式每行填写一个标签。'); return; }
-      submit.disabled = true;
-      void this.save(labels).then(() => this.close()).catch((failure: unknown) => {
-        error.textContent = failure instanceof Error ? failure.message : String(failure);
-      }).finally(() => { submit.disabled = false; });
-    });
-  }
-
-  onClose() { this.contentEl.empty(); }
 }
 
 let nextRangePopoverId = 0;
