@@ -5,7 +5,7 @@
 EssorN Calendar shows **Week view**, **Month view** and **All-day timeline** in one workspace tab. A daily task timeline and a smaller month calendar live in Obsidian’s right sidebar. The plugin reads Markdown checkboxes from your vault. New tasks go into your daily notes, where you can also edit them by hand.
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/week-dark.png">
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/hhhynnn/EssorN-calendar/main/docs/screenshots/week-dark.png">
   <img src="docs/screenshots/week.png" alt="Week view with multiday events and three simultaneous tasks side by side on Tuesday and Wednesday">
 </picture>
 
