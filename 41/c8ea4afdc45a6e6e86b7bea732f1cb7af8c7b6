@@ -1,0 +1,28 @@
+tests/timeline-pointer.test.ts
+  s_0bcbb7e4978c78::t_1e1202a736a5e7 1964,2037-2044
+  s_0bcbb7e4978c78::t_fc173600701226 2214,2221-2222
+  s_0bcbb7e4978c78::t_1b3d53446bc600 2138,2142-2145
+src/dialogs.ts
+  s_0bcbb7e4978c78::t_659c080d873113 307-312,326-334,487,550-553,567
+  s_0bcbb7e4978c78::t_256ccaabba55b4 313
+  s_0bcbb7e4978c78::t_e4831bc637f8bf 363-365,367
+  s_0bcbb7e4978c78::t_8d09fa842f0b3b 314-325
+styles.css
+  s_0bcbb7e4978c78::t_ccbc0f1df722fa 2774-2779,2784,2788,2790,2793
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.9",
+  "base_commit_sha": "41c8ea4afdc45a6e6e86b7bea732f1cb7af8c7b6",
+  "prompts": {},
+  "sessions": {
+    "s_0bcbb7e4978c78": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a29b61-7f03-7b13-b6d7-3dd58eba9db1",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "hhhynnn <74031205+hhhynnn@users.noreply.github.com>"
+    }
+  }
+}
