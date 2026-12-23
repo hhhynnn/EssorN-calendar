@@ -1,6 +1,6 @@
 # EssorN Calendar
 
-[简体中文](README.md) · [Download](https://github.com/hhhynnn/EssorN-calendar/releases/latest) · [Release notes](docs/releases/1.5.0.md) · [Installation](#manual-installation) · [Week](#week-view) · [Month](#month-view) · [All-day timeline](#all-day-timeline) · [Sidebar](#timeline-gestures) · [Editor](#task-editor)
+[简体中文](README.md) · [Download](https://github.com/hhhynnn/EssorN-calendar/releases/latest) · [Release notes](docs/releases/1.5.1.md) · [Installation](#manual-installation) · [Week](#week-view) · [Month](#month-view) · [All-day timeline](#all-day-timeline) · [Sidebar](#timeline-gestures) · [Editor](#task-editor)
 
 EssorN Calendar shows **Week view**, **Month view** and **All-day timeline** in one workspace tab. A Pomodoro timer, a daily task timeline and a smaller month calendar live in Obsidian’s right sidebar. The plugin reads Markdown checkboxes from your vault. New tasks go into your daily notes, where you can also edit them by hand.
 
@@ -11,7 +11,11 @@ EssorN Calendar shows **Week view**, **Month view** and **All-day timeline** in 
 
 *These screenshots show a fictional community book festival in the Chinese interface. The five-day preparation task has a Tuesday subtask scheduled for 14:00–15:00.*
 
-## What's new in 1.5.0
+## Fixed in 1.5.1
+
+**Drag to select a time, release and start typing.** The new task dialog opens with the cursor in the task name field, ready for the first keystroke. This works in the sidebar timeline, Week view, Month view, the all-day timeline and the command palette. [Read the release notes](docs/releases/1.5.1.md).
+
+### What's new in 1.5.0
 
 - **[Subtasks](#subtasks-in-the-original-note)** let you drag an all-day task into the schedule to create a child with its own name, time and checkbox. Schedule several on the same day. They stay in the parent’s original note.
 - **[Save and keep editing](#task-editor)** with Command+S or Ctrl+S. Click outside to close a saved card. In the save confirmation dialog, the same shortcut saves and closes the card.
@@ -23,7 +27,7 @@ Existing time blocks still work. Editing a legacy block or saving changes to its
 ## Get started
 
 1. Click **EssorN Calendar** in the left ribbon to open **Month**, **Timeline** and **Pomodoro** in the right sidebar and **Week view** in a main tab. Switch between **Week view**, **Month view** and **All-day timeline** at the top right. Click the ribbon again to close the main calendar tab and return to the previous tab. All three sidebar views stay open. If you switch to another tab first, the ribbon brings the existing calendar tab forward.
-2. Hover over open time and click its 15-minute preview. Drag to select a longer range, or run **EssorN Calendar: Add a timeline task**.
+2. Hover over open time and click its 15-minute preview. Drag to select a longer range, or run **EssorN Calendar: Add a timeline task**. Start typing the task name as soon as the dialog opens.
 3. Use the arrow buttons to browse dates and the gear beside the progress count to set visible hours. Saving a custom range updates the **Usual** preset. Choosing **All day** keeps the previous **Usual** preset available.
 4. In the sidebar calendar, click a date, week number, month or year to open the corresponding note. If the note is missing, choose **Create** to create and open it. Opening a daily note also selects that date in **Timeline**.
 

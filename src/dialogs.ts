@@ -313,6 +313,12 @@ export class TaskDialog extends Modal {
     this.scope = new Scope(this.scope);
   }
 
+  override open() {
+    super.open();
+    // Obsidian focuses the date button after onOpen. Finish synchronously before the first keystroke.
+    if (!this.existing) this.contentEl.querySelector<HTMLTextAreaElement>('.ecn-edit-title')?.focus({ preventScroll: true });
+  }
+
   onOpen() {
     const dateOnly = this.initial.start?.minute === null && this.initial.end?.minute === null;
     this.setTitle(this.existing ? t('Edit task', '编辑任务') :
@@ -524,7 +530,6 @@ export class TaskDialog extends Modal {
       autoSave: children?.hasAdditions,
       dragging: () => this.childDrag.active,
     });
-    if (!this.existing) title.focus();
   }
 
   onClose() {

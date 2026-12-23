@@ -36,6 +36,10 @@ const [bundle] = (await build({
         }
         export class Modal {
           constructor(app) { this.app = app; app?.initModal?.(this); }
+          open() {
+            this.onOpen();
+            this.app?.focusFirstControl?.(this.contentEl);
+          }
         }
         export class Notice {}
         export class Scope { register() {} }
@@ -1964,7 +1968,15 @@ class FormNode extends EventTarget {
   dataset: Record<string, string> = {};
   disabled = false;
   picking = false;
-  querySelector() { return this.picking ? {} : null; }
+  querySelector(selector: string): FormNode | null {
+    if (selector === ':popover-open') return this.picking ? this : null;
+    for (const child of this.children) {
+      if (child.matches(selector)) return child;
+      const match = child.querySelector(selector);
+      if (match) return match;
+    }
+    return null;
+  }
   setText(value: string) { this.textContent = value; }
   focus() {}
   matches(selector: string) { return selector.split(', ').includes('.' + this.options.cls); }
@@ -1999,6 +2011,32 @@ function clickTaskEditor(container: FormNode, target: FormNode, start = target) 
     if (name === 'click') return event.defaultPrevented;
   }
 }
+
+test('new timed, all-day and pre-labelled tasks accept typing as soon as the host opens the card', () => {
+  const start = '2026-12-23';
+  const drafts = [
+    { title: '', ...timedSchedule(start, { start: 1170, end: 1215 }) },
+    { title: '', ...dateSpan(start, start) },
+    { title: '#Study', ...dateSpan(start, '2026-12-25') },
+  ];
+  for (const draft of drafts) {
+    const root = new FormNode('div');
+    let focused: FormNode | undefined;
+    const app = { focusFirstControl(content: FormNode) {
+      // Obsidian focuses the first button after the modal's onOpen hook returns.
+      focused = content.querySelector('.ecn-date-trigger')!;
+      const title = content.querySelector('.ecn-edit-title')!;
+      title.focus = () => { focused = title; };
+    } };
+    const dialog = new TaskDialog(app, { ...draft, status: ' ' }, async () => {}, undefined, undefined,
+      { settings: {}, schedule: () => [] });
+    Object.assign(dialog, { containerEl: new FormNode('div'), contentEl: root, modalEl: { addClasses() {} }, setTitle() {} });
+    dialog.open();
+    assert.equal(focused?.options.cls, 'ecn-edit-title');
+    assert.equal(focused?.value, '');
+    dialog.onClose();
+  }
+});
 
 test('a blank click offers the current task name and keeps edits until a choice is made', async () => {
   const original = parseTask('- [ ] Plan 🛫 2026-12-14 11:00 📅 2026-12-14 11:30', 0)!;
