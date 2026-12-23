@@ -1,0 +1,30 @@
+tests/timeline-pointer.test.ts
+  s_0bcbb7e4978c78::t_27aad9d0264ffc 39-42,1971-1979,2015-2039
+  s_5d3954c3ec319e::t_ce2e96bd4b6ff6 2040
+src/dialogs.ts
+  s_0bcbb7e4978c78::t_b59815b3df0204 316-321
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.9",
+  "base_commit_sha": "d18483865df94fdedb3e8c9ccb0e5b9adba14b94",
+  "prompts": {},
+  "sessions": {
+    "s_0bcbb7e4978c78": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a29b61-7f03-7b13-b6d7-3dd58eba9db1",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "hhhynnn <74031205+hhhynnn@users.noreply.github.com>"
+    },
+    "s_5d3954c3ec319e": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2a30a-4c63-7450-a039-87707ab97c7a",
+        "model": "gpt-6.2-astra"
+      },
+      "human_author": "hhhynnn <74031205+hhhynnn@users.noreply.github.com>"
+    }
+  }
+}
