@@ -1,12 +1,13 @@
 import { ItemView, Notice, setIcon } from 'obsidian';
 import type { WorkspaceLeaf, ViewStateResult } from 'obsidian';
-import { AllDayGesture, registerDrop, timeTarget } from './all-day-drag.ts';
+import { AllDayGesture, registerTimeDrop, timeTarget } from './all-day-drag.ts';
 import { AllDayDivider } from './all-day-resize.ts';
-import { SlotEditor } from './task-date-picker.ts';
-import { DeleteDialog, TaskDialog, taskControls } from './dialogs.ts';
+import type { EditAnchor } from './subtask-dialog.ts';
+import { DeleteDialog, TaskDialog, openTaskEditor, taskControls, type DeletionHost } from './dialogs.ts';
 import { DRAG_PIXELS, HOLD_MS, pickGesture, slotAt, TOUCH_HOLD_MS } from './gestures.ts';
 import { chinese, language, t } from './labels.ts';
-import { activeSlots, arrange, dayEntry, entryDone, onDay, timelineTicks, type Entry } from './layout.ts';
+import { activeSlots, arrange, countedEntries, dayEntry, entryDone, onDay, timelineTicks, type Entry } from './layout.ts';
+import { drawChildProgress } from './task-card.ts';
 import { fieldValue, moveAllDayTask, taskTags, withoutTaskPrefix, type Draft } from './markdown.ts';
 import { arrangeBars, bandHeight, bandRow, cardDrop, dayCount, indexTasks, minimumDayWidth,
   selectionDraft, visibleBarRows, weekBand, WeekColumns, weekInset as inset, weekZoom, zoomHour, zoomScroll,
@@ -29,8 +30,7 @@ import { CardTooltip } from './task-tooltip.ts';
 import { DAY_MINUTES, calendarDate, clamp, clock, dateKey, parseStamp, plusDays, shiftMonth, stampAt, type DateKey, type Range, type Stamp } from './time.ts';
 import { dateSpan, editTodo } from './todos.ts';
 
-interface ParallelHost {
-  settings: Settings;
+interface ParallelHost extends DeletionHost {
   store: TaskStore;
   linkFocus: (entry: Entry) => void;
   setLabels: (labels: TimelineLabel[]) => Promise<void>;
@@ -294,7 +294,7 @@ export class ParallelView extends ItemView {
       save: (timelineLayout, timelineDayWidth) => void this.host.saveWeek({ timelineLayout, timelineDayWidth })
         .catch(error => this.error(error)),
       toggle: entry => void this.complete(entry),
-      edit: entry => this.edit(entry),
+      edit: (entry, anchor) => this.edit(entry, anchor),
       open: entry => void this.host.store.open(entry).catch(error => this.error(error)),
       menu: (entry, anchor) => this.taskMenu(entry, anchor),
       move: (entry, delta) => void this.change(entry, () =>
@@ -319,11 +319,11 @@ export class ParallelView extends ItemView {
         return this.taskTitle(entry);
       },
       complete: entry => this.complete(entry),
-      editSlot: entry => this.edit(entry),
-      edit: async (entry, title, date, toggle) => {
+      openEditor: (entry, anchor) => this.edit(entry, anchor),
+      edit: async (entry, title, date, toggle, onSaved) => {
         const draft = editTodo(entry.task, title, date);
         if (toggle && !entry.slot) draft.status = entryDone(entry) ? ' ' : 'x';
-        await this.host.store.edit(entry, draft, toggle && !!entry.slot);
+        await this.host.store.edit(entry, draft, toggle && !!entry.slot, undefined, onSaved);
       },
       open: entry => void this.host.store.open(entry).catch(error => this.error(error)),
       menu: (entry, anchor) => this.taskMenu(entry, anchor),
@@ -435,12 +435,12 @@ export class ParallelView extends ItemView {
       }
       weekArrow(event);
     });
-    registerDrop(this.clip, (entry, x, y) => {
+    registerTimeDrop(this.clip, (entry, x, y) => {
       const { date, minute } = this.point(x, y);
       const plane = this.grid.querySelector<HTMLElement>('[data-date="' + date + '"]');
       if (!plane || plane.inert) return;
       return timeTarget(plane, entry, date, minute, this.hours, time => this.y(time) + 'px',
-        range => void this.host.store.placeAllDay(entry, date, range).catch(error => this.error(error)));
+        (source, range) => void this.host.store.placeAllDay(source, date, range).catch(error => this.error(error)));
     });
     this.registerDomEvent(root.doc, 'keydown', event => {
       if (this.mode === 'timeline') {
@@ -855,7 +855,7 @@ export class ParallelView extends ItemView {
       const allDay = spans.filter(span => span.first <= date && date <= span.last)
         .map(span => dayEntry(span.entry, date));
       const tasks = [...entries, ...allDay];
-      this.drawDay(i, date, tasks);
+      this.drawDay(i, date, countedEntries(tasks, date));
       this.cell(this.bands, i, date);
       const plane = this.cell(this.grid, i, date);
       plane.createDiv({ cls: 'ep-now', attr: { 'aria-hidden': 'true' } });
@@ -939,8 +939,8 @@ export class ParallelView extends ItemView {
     const { task } = entry;
     const actions = taskActions(entryDone(entry), {
       status: status => void this.change(entry, () => this.host.store.status(entry, status)),
-      remove: () => new DeleteDialog(this.app, task.title, () => this.host.store.delete(entry)).open(),
-      edit: () => this.edit(entry),
+      remove: () => DeleteDialog.single(this.app, this.host, task, () => this.host.store.delete(entry), { fromSlot: !!entry.slot }),
+      edit: () => this.edit(entry, anchor),
       unassign: entry.slot ? () => void this.change(entry, () =>
         this.host.store.placeAllDay(entry, entry.slot!.date, null)) : undefined,
     });
@@ -959,6 +959,7 @@ export class ParallelView extends ItemView {
     styleTaskCard(card, done, label);
     if (entry.slot) card.dataset.ecnSlot = entry.slot.date;
     if (allDay) drawAllDayContent(card, title, !!fieldValue(task, 'repeat'));
+    if (allDay) drawChildProgress(card, task, () => this.edit(entry));
     this.cards.set(card, entry);
     card.addEventListener('pointerover', event => {
       if ((event.target as Element).closest('.ecn-card-edge, .ep-side')) {
@@ -981,7 +982,7 @@ export class ParallelView extends ItemView {
         open: () => void this.host.store.open(entry).catch(error => this.error(error)),
       });
     } else {
-      card.addEventListener('click', event => { if (!event.detail) this.edit(entry); });
+      card.addEventListener('click', event => { if (!event.detail) this.edit(entry, card); });
     }
     const menu = (anchor: MouseEvent | HTMLElement) => this.taskMenu(entry, anchor);
     card.addEventListener('keydown', event => {
@@ -1238,7 +1239,7 @@ export class ParallelView extends ItemView {
         const card = drag.card;
         if (card && !drag.moved) {
           if (!card.action || (card.action === 'move' && (event.altKey || event.metaKey || event.ctrlKey))) {
-            this.clickTask(card.entry, event);
+            this.clickTask(card.entry, event, card.el);
           }
         } else if (card?.action) {
           if (drop && drop.kind !== 'blocked') void this.saveDrop(card, drop);
@@ -1500,9 +1501,9 @@ export class ParallelView extends ItemView {
   }
 
   private createTask(initial: Draft) {
-    new TaskDialog(this.app, initial, async draft => {
-      await this.host.store.add(draft, this.host.settings.heading);
-      if (!this.loaded || !draft.start || !draft.end) return;
+    new TaskDialog(this.app, initial, async (draft, onSaved) => {
+      await this.host.store.add(draft, this.host.settings.heading, onSaved);
+      if (onSaved || !this.loaded || !draft.start || !draft.end) return;
       if (draft.start.minute === null && draft.end.minute === null) {
         if (this.mode === 'timeline') {
           this.timeline.reveal(draft.start.date);
@@ -1531,21 +1532,9 @@ export class ParallelView extends ItemView {
     }, undefined, undefined, taskControls(this.host)).open();
   }
 
-  private edit(entry: Entry) {
+  private edit(entry: Entry, anchor?: EditAnchor) {
     this.tooltip.clear();
-    if (entry.slot) {
-      const { date } = entry.slot;
-      new SlotEditor(this.app, entry, {
-        schedule: () => this.host.store.entries(), settings: this.host.settings,
-      }, range =>
-        void this.host.store.placeAllDay(entry, date, range).catch(error => this.error(error))).open();
-      return;
-    }
-    const task = { ...entry.task, title: withoutTaskPrefix(entry.task.title, this.host.settings.taskPrefix) };
-    const initial = { title: task.title, status: task.status,
-      start: parseStamp(fieldValue(task, 'start')), end: parseStamp(fieldValue(task, 'due')) };
-    new TaskDialog(this.app, initial, draft => this.host.store.edit(entry, draft), task,
-      () => this.host.store.delete(entry), taskControls(this.host, entry)).open();
+    openTaskEditor(this.app, this.host, entry, anchor);
   }
 
   private clearSingle() {
@@ -1553,14 +1542,14 @@ export class ParallelView extends ItemView {
     this.single = undefined;
   }
 
-  private clickTask(entry: Entry, event: MouseEvent) {
+  private clickTask(entry: Entry, event: MouseEvent, anchor: HTMLElement) {
     const previous = this.single;
     const modified = event.metaKey || event.ctrlKey || event.altKey;
     this.clearSingle();
     if (previous && previous.modified === modified && previous.entry.path === entry.path &&
       previous.entry.task === entry.task && previous.entry.slot?.date === entry.slot?.date) {
       if (modified) void this.host.store.open(entry).catch(error => this.error(error));
-      else this.edit(entry);
+      else this.edit(entry, anchor);
       return;
     }
     if (previous && !previous.modified) void this.complete(previous.entry);

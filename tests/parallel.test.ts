@@ -73,7 +73,7 @@ test('all-day height uses complete rows up to the saved limit, available rows an
 test('sidebar all-day rows fit the card gaps, task count and pane without changing the saved limit', () => {
   assert.equal(sidebarBand.height(1), 35);
   assert.equal(sidebarBand.height(5), 147);
-  assert.equal(sidebarBand.visibleRows(12, 900), 5);
+  assert.equal(sidebarBand.visibleRows(12, 900), 2);
   assert.equal(sidebarBand.visibleRows(12, 900, 9), 9);
   assert.equal(sidebarBand.visibleRows(12, 400, 9), 4);
   assert.equal(sidebarBand.visibleRows(2, 900, 9), 2);
@@ -151,11 +151,32 @@ test('vertical handles resize only the chosen edge and stay on the original day'
   const date = '2026-12-22', from = { date, minute: 547 };
   const to = { date: '2026-12-23', minute: 559 };
   assert.deepEqual(cardDrop('start', item, from, to, allDay, false, false),
-    { kind: 'time', date, range: { start: 555, end: 623 } });
+    { kind: 'time', date, range: { start: 570, end: 623 } });
   assert.deepEqual(cardDrop('start', item, from, to, allDay, false, true),
     { kind: 'time', date, range: { start: 560, end: 623 } });
   assert.deepEqual(cardDrop('end', item, from, { date, minute: 540 }, allDay, false, false),
-    { kind: 'time', date, range: { start: 547, end: 562 } });
+    { kind: 'time', date, range: { start: 547, end: 570 } });
+});
+
+test('week handles choose the nearest valid guide, including custom display limits', () => {
+  const date = '2026-12-22';
+  const item = entry('- [ ] Test 🛫 2026-12-22 09:07 📅 2026-12-22 11:23');
+  const hours = { start: 527, end: 701 };
+  const resize = (edge: 'start' | 'end', minute: number) => {
+    const from = { date, minute: edge === 'start' ? 547 : 683 };
+    const drop = cardDrop(edge, item, from, { date, minute }, hours, false, false);
+    assert.ok(drop?.kind === 'time');
+    return drop.range[edge];
+  };
+  for (const edge of ['start', 'end'] as const) {
+    assert.equal(resize(edge, 614.9), 600);
+    assert.equal(resize(edge, 615), 630);
+    assert.equal(resize(edge, 645.1), 660);
+  }
+  assert.equal(resize('start', 531), 527);
+  assert.equal(resize('end', 698), 701);
+  assert.equal(resize('start', 680), 660);
+  assert.equal(resize('end', 550), 570);
 });
 
 test('moving a card retains minute precision across columns and duration on a diagonal', () => {

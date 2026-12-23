@@ -4,12 +4,13 @@ import { chinese, language, t } from './labels.ts';
 import { convertLegacyFocus, focusData, writeFocus, type FocusRefs } from './pomodoro/journal.ts';
 import type { FocusRecord } from './pomodoro/records.ts';
 import { changeStatus, currentLine, editTaskFields, fieldValue, insertTask, isDone, linkTaskNote, nextTaskLine, parseTask, parseTasks, replaceLine, replaceTaskLines, replaceTaskTimes, resizeTask, revertTaskChange, shiftDeadline, setTaskLabel, updateAllDayTask, updateTask, validateAllDayEdit, validateDraft, validateExistingTaskEdit, validateNewTask, withoutTaskComments, withoutTaskPrefix, writeNewTask } from './markdown.ts';
-import type { Draft, Task, TaskChange, TaskEdit } from './markdown.ts';
-import { ISO_WEEK, calendarDate, dateKey, plusDays, weekDate, weekInfo, weekStart } from './time.ts';
+import type { ChildEdit, Draft, Task, TaskChange, TaskEdit } from './markdown.ts';
+import { childTitle, legacyChildren, renameChild, writeTreeChanges, syncTreeCheckboxes } from './subtasks.ts';
+import { DAY_MINUTES, ISO_WEEK, calendarDate, dateKey, plusDays, weekDate, weekInfo, weekStart } from './time.ts';
 import type { DateKey, Range, Stamp, WeekRule } from './time.ts';
 import { allDayOn, entryDone, spansDays, taskKey } from './layout.ts';
 import { markSlot, setSlot, slotOn } from './slots.ts';
-import { splitTodoText, timedSchedule, todoSchedule, type TodoDate } from './todos.ts';
+import { editTodo, splitTodoText, timedSchedule, todoSchedule, todoStamp, type TodoDate, type TodoSchedule } from './todos.ts';
 import type { Entry } from './layout.ts';
 import { taskNoteContent } from './task-note.ts';
 import { displayTitle } from './task-title.ts';
@@ -27,6 +28,14 @@ export interface JournalDate { day: DateKey; period: JournalPeriod }
 export interface JournalMarks { words: number; hasTasks: boolean; tags: string[] }
 export interface TodoCompletion { task: Task; today: DateKey; next: Task | null; undo: () => Promise<void> }
 type ReportCompletion = (result: TodoCompletion) => void;
+export type OnTaskSaved = (entry: Entry) => void;
+
+// A continuing editor needs the exact revision it wrote, even for identical task names.
+function savedEntry(path: string, text: string, line: number): Entry {
+  const task = parseTasks(text).find(item => item.line === line);
+  if (!task) throw new Error(t('Unable to locate the edited task.', '无法定位编辑后的任务。'));
+  return { path, task };
+}
 export interface MonthOptions { rule: WeekRule; showWeeks: boolean; locale?: string }
 const formatParts = /\[[^\]]*\]|\\.|ggggg|gggg|gg|wo|ww?/g;
 const hasLocalWeek = (format: string) => (format.match(formatParts) ?? []).some((token) => /^[gw]/.test(token));
@@ -71,7 +80,18 @@ export class TaskStore {
         }
       }
       if (this.pending.get(path) !== read) return;
-      const tasks = parseTasks(text);
+      let tasks = parseTasks(text);
+      const before = mode === 'change' && this.files.get(path);
+      if (before && tasks.some(task => task.children?.length)) {
+        const now = new Date();
+        const synced = syncTreeCheckboxes(text, before, tasks, { date: dateKey(now), minute: now.getHours() * 60 + now.getMinutes() });
+        if (synced !== text) {
+          await this.app.vault.process(file, current => current === text ? synced : current);
+          if (this.pending.get(path) !== read) return;
+          tasks = parseTasks(await this.app.vault.cachedRead(file));
+          if (this.pending.get(path) !== read) return;
+        }
+      }
       if (tasks.length) this.files.set(path, tasks);
       else this.files.delete(path);
       if (mode !== 'silent') this.changed();
@@ -201,11 +221,12 @@ export class TaskStore {
   }
 
   async mutate(entry: Entry, operation: (task: Task, today: DateKey) => string | null, complete = false,
-    continuation?: string[], report?: ReportCompletion) {
+    continuation?: string[], report?: ReportCompletion, children?: ChildEdit[], onSaved?: OnTaskSaved) {
     const file = this.file(entry);
     const now = new Date();
     const stamp = { date: dateKey(now), minute: now.getHours() * 60 + now.getMinutes() };
     let result: TodoCompletion | undefined;
+    let saved: Entry | undefined;
     await this.app.vault.process(file, (text) => {
       const line = operation(entry.task, stamp.date);
       const edited = complete && line ? parseTask(line, entry.task.line) : null;
@@ -214,9 +235,12 @@ export class TaskStore {
         result = { task: edited, today: stamp.date, next: successor ? parseTask(successor, -1) : null,
           undo: () => this.undoCompletion(file, change) };
       } : undefined;
-      return replaceTaskLines(text, [{ task: entry.task, replacement: line, successor, continuation, capture }]);
+      const updated = writeTreeChanges(text, [{ task: entry.task, replacement: line, successor, continuation, capture }], stamp, children, this.settings().taskPrefix);
+      if (onSaved) saved = savedEntry(file.path, updated, currentLine(text, entry.task));
+      return updated;
     });
     await this.refresh(file);
+    if (saved) onSaved?.(saved);
     if (result && !this.stopped) report?.(result);
   }
 
@@ -226,7 +250,7 @@ export class TaskStore {
     return this.mutate(entry, (task, today) => updateTask(task, marked, today), isDone(draft.status) && !isDone(entry.task.status));
   }
 
-  async edit(entry: Entry, draft: TaskEdit, toggleSlot = false, report?: ReportCompletion) {
+  async edit(entry: Entry, draft: TaskEdit, toggleSlot = false, report?: ReportCompletion, onSaved?: OnTaskSaved) {
     if (!validateExistingTaskEdit({ ...draft, title: draft.editorDescription ?? draft.title })) {
       throw new Error(t('Enter a description and a valid date order.', '请输入任务描述并检查日期顺序。'));
     }
@@ -237,14 +261,46 @@ export class TaskStore {
       line = markSlot(entry.task, entry.slot.date, !entry.slot.done, line);
     }
     const changedLines = draft.continuation && draft.continuation.join('\n') !== (entry.task.continuation ?? []).join('\n');
-    if (line !== entry.task.raw || changedLines) {
-      await this.mutate(entry, () => line, isDone(draft.status) && !isDone(entry.task.status), draft.continuation, report);
+    if (line !== entry.task.raw || changedLines || draft.children?.length) {
+      const children = draft.children?.map(child => child.source ? child : this.withTaskPrefix(child));
+      await this.mutate(entry, () => line, isDone(draft.status) && !isDone(entry.task.status), draft.continuation, report, children, onSaved);
+    } else onSaved?.(entry);
+  }
+
+  parentOf(entry: Entry) {
+    return entry.slot ? entry.task : this.files.get(entry.path)?.find(t => t.line === entry.task.parentLine);
+  }
+
+  async editSubtask(entry: Entry, name: string, schedule?: TodoSchedule, onSaved?: OnTaskSaved) {
+    const { task, slot } = entry;
+    if (!name.trim() || /[\r\n]/.test(name)) throw new Error(t('Enter a subtask title.', '请输入子任务标题。'));
+    if (!slot) {
+      if (task.parentLine === undefined) throw new Error(t('Not a subtask.', '该任务不是子任务。'));
+      const draft = editTodo(task, undefined, schedule ?? todoStamp(task)?.date ?? null);
+      return this.edit(entry, { ...draft, editorDescription: name }, false, undefined, onSaved);
     }
+    // Old time blocks have no independent name. Convert the active blocks in
+    // the original note, retaining their checks, tags and the parent's title.
+    const prefix = this.settings().taskPrefix;
+    const children = legacyChildren(task, prefix);
+    const target = children.find(child => child.legacyDate === slot.date);
+    if (!target) throw new Error(t('Time block not found.', '未找到对应时段。'));
+    renameChild(target, name, prefix);
+    if (schedule) Object.assign(target, schedule);
+    return this.mutate(entry, parent => parent.raw, false, undefined, undefined, children.map(c => this.withTaskPrefix(c)),
+      onSaved && (parent => {
+        // Converted time blocks follow any existing children in the source note.
+        const task = parent.task.children?.at(children.indexOf(target) - children.length);
+        if (!task) throw new Error(t('Time block not found.', '未找到对应时段。'));
+        onSaved({ path: parent.path, task });
+      }));
   }
 
   placeAllDay(entry: Entry, date: DateKey, range: Range | null) {
+    if (range && (!Number.isInteger(range.start) || !Number.isInteger(range.end) || range.start < 0 ||
+        range.start >= range.end || range.end > DAY_MINUTES)) throw new RangeError(t('Invalid time range.', '请输入有效的时段。'));
     const source = { path: entry.path, task: entry.task };
-    if (spansDays(source)) {
+    if (entry.slot || !range) {
       if (!allDayOn(source, date)) throw new Error(t('Outside the task dates.', '请放在任务覆盖的日期内。'));
       const previous = entry.slot?.date;
       if (previous && previous !== date && slotOn(entry.task, date)) {
@@ -252,7 +308,13 @@ export class TaskStore {
       }
       return this.mutate(source, task => setSlot(task, date, range, previous));
     }
-    if (!range) throw new Error(t('Missing time range.', '请选择时段。'));
+    if (spansDays(source) && !allDayOn(source, date)) throw new Error(t('Outside the task dates.', '请放在任务覆盖的日期内。'));
+    if (entry.task.parentLine === undefined) {
+      const prefix = this.settings().taskPrefix;
+      const additions = legacyChildren(entry.task, prefix);
+      additions.push({title: childTitle(entry.task, prefix), status: ' ', ...timedSchedule(date, range)});
+      return this.mutate(source, task => task.raw, false, undefined, undefined, additions);
+    }
     const { title, status } = entry.task;
     const edit = { title, status, ...timedSchedule(date, range) };
     if (!validateAllDayEdit(edit)) throw new Error(t('Invalid time range.', '请输入有效的时段。'));
@@ -283,20 +345,22 @@ export class TaskStore {
     if (!targets.length) return 0;
     const now = new Date();
     const stamp = { date: dateKey(now), minute: now.getHours() * 60 + now.getMinutes() };
-    await this.editTogether(targets, (before, edits) => replaceTaskLines(before, edits.map(({ task, slot }) => {
+    await this.editTogether(targets, (before, edits) => writeTreeChanges(before, edits.map(({ task, slot }) => {
       if (slot) {
         const replacement = status === '-' ? setSlot(task, slot.date, null) : markSlot(task, slot.date, status === 'x');
         return { task, replacement, successor: null };
       }
       return { task, replacement: changeStatus(task, status, stamp.date),
         successor: status === 'x' ? nextTaskLine(task, stamp) : null };
-    })));
+    }), stamp));
     return targets.length;
   }
 
-  deleteTogether(entries: Entry[]) {
+  deleteTogether(entries: Entry[], scope: 'selected' | 'main' = 'selected') {
     return this.editTogether(entries, (before, edits) =>
-      replaceTaskLines(before, edits.map(({ task }) => ({ task, replacement: null }))));
+      writeTreeChanges(before, edits.map(({ task, slot }) => ({
+        task, replacement: slot && scope === 'selected' ? setSlot(task, slot.date, null) : null,
+      })), { date: dateKey(new Date()), minute: null }));
   }
 
   private async editTogether<T extends Entry>(changes: T[], edit: (text: string, edits: T[]) => string) {
@@ -364,26 +428,40 @@ export class TaskStore {
 
   delete(entry: Entry) { return this.mutate(entry, () => null); }
 
-  async add(draft: TaskEdit, heading: string) {
+  async add(draft: TaskEdit, heading: string, onSaved?: OnTaskSaved) {
     if (!validateNewTask(draft)) throw new Error('Enter a task description and a valid date or time range.');
-    await this.insertInJournal(await this.journalTarget(draft.start.date, 'day'), draft, heading);
+    await this.insertInJournal(await this.journalTarget(draft.start.date, 'day'), draft, heading, onSaved);
   }
 
-  async addTodo(title: string, due: TodoDate, heading: string, confirm: (name: string) => Promise<boolean>) {
+  async addTodo(title: string, due: TodoDate, heading: string, confirm: (name: string) => Promise<boolean>, onSaved?: OnTaskSaved) {
     const draft = { ...splitTodoText(title), status: ' ', ...todoSchedule(due) };
     if (!validateExistingTaskEdit(draft)) throw new Error(t('Enter a task description.', '请输入任务描述。'));
     const target = await this.journalTarget(draft.start?.date ?? draft.end?.date ?? dateKey(new Date()), 'day');
     if (this.stopped || (!this.availableJournal(target) && !await confirm(target.name))) return false;
     if (this.stopped) return false;
-    await this.insertInJournal(target, draft, heading);
+    await this.insertInJournal(target, draft, heading, onSaved);
     return true;
   }
 
-  private async insertInJournal(target: JournalTarget, draft: TaskEdit, heading: string) {
+  private async insertInJournal(target: JournalTarget, draft: TaskEdit, heading: string, onSaved?: OnTaskSaved) {
     const file = await this.ensureJournal(target);
-    const line = writeNewTask(this.withTaskPrefix(draft), dateKey(new Date()));
-    await this.app.vault.process(file, text => insertTask(text, line, heading, draft.continuation, t('EssorN Schedule', 'EssorN 日程')));
+    const today = dateKey(new Date());
+    let line = writeNewTask(this.withTaskPrefix(draft), today);
+    if (draft.children?.length) {
+      line = writeTreeChanges(line, [{task: parseTask(line, 0)!, replacement: line, continuation: draft.continuation}], { date: today, minute: null },
+        draft.children.map(child => this.withTaskPrefix(child)));
+    }
+    let saved: Entry | undefined;
+    await this.app.vault.process(file, text => {
+      let index = -1;
+      const updated = insertTask(text, line.replace(/\n/g, text.includes('\r\n') ? '\r\n' : '\n'),
+        heading, draft.children?.length ? undefined : draft.continuation, t('EssorN Schedule', 'EssorN 日程'),
+        onSaved && (at => { index = at; }));
+      if (onSaved) saved = savedEntry(file.path, updated, index);
+      return updated;
+    });
     await this.refresh(file);
+    if (saved) onSaved?.(saved);
   }
 
   cancelJournalOpen() { this.journalRequest++; }

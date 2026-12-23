@@ -1,8 +1,10 @@
 import { setIcon } from 'obsidian';
+import { childProgress } from './subtasks.ts';
+import type { Task } from './markdown.ts';
 import { t } from './labels.ts';
 import { clock } from './time.ts';
 import type { DaySlot } from './slots.ts';
-import { laneGeometry, type Block } from './layout.ts';
+import { activeSlots, laneGeometry, type Block } from './layout.ts';
 import { applyPalette, palettes } from './palettes.ts';
 import { applyLabelColor, cardPalette, paletteFor, type TimelineLabel } from './settings.ts';
 
@@ -22,6 +24,31 @@ export function styleTaskCard(card: HTMLElement, done: boolean, label?: Timeline
 export function drawAllDayContent(card: HTMLElement, title: string, repeating: boolean) {
   card.createSpan({ cls: 'ecn-all-day-title', text: title });
   if (repeating) setIcon(card.createSpan({ cls: 'ecn-all-day-repeat', attr: { 'aria-hidden': 'true' } }), 'repeat');
+}
+
+export function drawChildProgress(card: HTMLElement, task: Task, open: () => void, todayDone = false) {
+  const legacy = !task.children && task.tail.includes('%%ecn-slot ') ? activeSlots({task, path:''}) : [];
+  if (!task.children?.length && !legacy.length) return;
+  const { done, total } = legacy.length ? {done: legacy.filter(slot => slot.done).length, total:legacy.length} : childProgress(task);
+  if (!total) return;
+  const label = t('Edit subtasks', '编辑子任务') + ' · ' + done + '/' + total;
+  const chip = card.createSpan({cls: 'ecn-child-progress', attr: {role:'button', tabindex:'0', 'aria-label':label}});
+  chip.title = label;
+  setIcon(chip.createSpan(), 'list-tree');
+  chip.createSpan({text: done + '/' + total});
+  if (todayDone) {
+    const tick = chip.createSpan({cls: 'ecn-child-today'});
+    tick.title = t('All subtasks for this day are done', '当天子任务已全部完成');
+    setIcon(tick, 'check');
+  }
+  for (const event of ['pointerdown', 'dblclick']) chip.addEventListener(event, e => e.stopPropagation());
+  chip.onclick = e => { e.stopPropagation(); open(); };
+  chip.onkeydown = e => {
+    if (e.key !== 'Enter' && e.key !== ' ') return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (!e.repeat) open();
+  };
 }
 
 export function drawSlotMark(card: HTMLElement, slot: DaySlot, toggle: () => void) {

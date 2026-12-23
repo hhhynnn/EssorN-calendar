@@ -9,6 +9,7 @@ export interface Settings {
   weekHourHeight?: number | 'fit';
   weekAllDayRows?: number;
   sidebarAllDayRows?: number;
+  sidebarAllDayLevel?: 1 | 2 | 3;
   timelineLayout?: TimelineLayout;
   timelineDayWidth?: number;
   range: Range;
@@ -22,6 +23,7 @@ export interface Settings {
   monthSettings?: MonthSettings;
   taskPrefix?: string;
   showTaskPrefix?: boolean;
+  confirmTaskDeletion?: boolean;
 }
 
 export function normalizeTaskPrefix(value: unknown): string {
@@ -183,7 +185,7 @@ export function applyLabelColor(element: HTMLElement, label: TimelineLabel) {
 
 export const allDay: Range = { start: 0, end: DAY_MINUTES };
 export const defaultRange: Range = { start: 510, end: 1320 };
-export const defaults: Settings = { range: defaultRange, usual: defaultRange, heading: '' };
+export const defaults: Settings = { range: defaultRange, usual: defaultRange, heading: '', confirmTaskDeletion: true };
 
 export function saneRange(value: Partial<Range> | null | undefined): Range | null {
   if (!value || typeof value.start !== 'number' || typeof value.end !== 'number' ||

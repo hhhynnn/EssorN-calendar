@@ -1,6 +1,7 @@
-import type { Entry } from './layout.ts';
+import { allDayOn, type Entry } from './layout.ts';
 import { fieldValue, isCancelled, isDone, taskTags, withoutTaskTags } from './markdown.ts';
 import type { Task, TaskEdit } from './markdown.ts';
+import { daysBetween } from './recurrence.ts';
 import { DAY_MINUTES, parseStamp, plusDays, writeStamp } from './time.ts';
 import type { DateKey, Stamp, Range } from './time.ts';
 
@@ -22,7 +23,9 @@ export function groupTodos(entries: Iterable<Entry>, today: DateKey) {
     const stamp = todoStamp(task);
     const date = stamp?.date;
     const minute = task.start?.date === date ? task.start?.minute ?? stamp?.minute : stamp?.minute;
-    const group = !date ? 'undated' : date < today ? 'overdue' : date === today ? 'today' : 'later';
+    // Keep the real deadline for sorting, display and editing even while the task is active.
+    const group = !date ? 'undated' : date < today ? 'overdue' :
+      date === today || (task.start && task.start.date <= today && allDayOn(entry, today)) ? 'today' : 'later';
     groups[group].push({ entry, date, minute });
   }
   for (const key of todoGroups) {
@@ -49,12 +52,25 @@ export function splitTodoText(text: string) {
 export interface TodoSchedule { start: Stamp | null; end: Stamp | null }
 export type TodoDate = DateKey | null | TodoSchedule;
 
+export function sameSchedule(a: TodoSchedule, b: TodoSchedule) {
+  return a.start?.date === b.start?.date && a.start?.minute === b.start?.minute &&
+    a.end?.date === b.end?.date && a.end?.minute === b.end?.minute;
+}
+
 export function endsAtMidnight({ start, end }: TodoSchedule) {
   return end?.minute === 0 && start?.minute != null && start.minute > 0 && end.date === plusDays(start.date, 1);
 }
 
 export function todoStamp(task: TodoSchedule) {
   return endsAtMidnight(task) ? task.start : task.end ?? task.start;
+}
+
+// Date-only deadlines include the last day. A timed end at 00:00 excludes it.
+export function todoSpan({ start, end }: TodoSchedule) {
+  if (!start || !end || start.date >= end.date) return;
+  const last = end.minute === 0 ? plusDays(end.date, -1) : end.date;
+  if (last <= start.date) return;
+  return { first: start.date, last, days: daysBetween(start.date, last) + 1 };
 }
 
 export function todoSchedule(value: TodoDate): TodoSchedule {

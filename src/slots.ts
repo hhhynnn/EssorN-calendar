@@ -7,6 +7,9 @@ export interface DaySlot extends Range { date: DateKey; done?: boolean }
 // Only a difference from the checkbox needs a flag in the hidden comment.
 const marker = / %%ecn-slot (\d{4}-\d{2}-\d{2}) (\d{2}:\d{2})-(\d{2}:\d{2})( done| open)?%%/g;
 const parentDone = (task: Task) => task.status.toLowerCase() === 'x';
+export function withoutSlots(tail: string, dates: Set<DateKey>) {
+  return tail.replace(marker, (text, day) => dates.has(day) ? '' : text);
+}
 const flagFor = (task: Task, done: boolean) => done === parentDone(task) ? '' : done ? ' done' : ' open';
 
 export function* slots(task: Task): Generator<DaySlot> {

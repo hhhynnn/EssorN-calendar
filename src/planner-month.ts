@@ -1,8 +1,8 @@
 import { setIcon, type App } from 'obsidian';
 import { DRAG_PIXELS } from './gestures.ts';
 import { chinese, language, t } from './labels.ts';
-import { activeSlots, entryDone, type Entry } from './layout.ts';
-import { drawSlotMark } from './task-card.ts';
+import { activeSlots, countedEntries, entryDone, type Entry } from './layout.ts';
+import { drawChildProgress, drawSlotMark } from './task-card.ts';
 import { drawLunarDate } from './month-date.ts';
 import { createTodoRows, type TodoRowActions } from './month-todos.ts';
 import { dailyItem, dayItems, layoutWeek, matchesStatus, monthDensity, monthRows, resizeMonthSpan, statuses, weekSegment,
@@ -17,6 +17,7 @@ type Edge = 'start' | 'end';
 interface BarDrag { span: DaySpan; edge: Edge; top: string }
 
 interface MonthActions extends TodoRowActions {
+  openEditor: NonNullable<TodoRowActions['openEditor']>;
   create: (from: DateKey, to: DateKey) => void;
   resize: (span: DaySpan, edge: Edge, stamp: Stamp) => void;
   week: (day: DateKey) => void;
@@ -55,7 +56,6 @@ export class PlannerMonth {
   private index!: TaskIndex;
   private status: Completion = 'all';
   private detail?: DateKey;
-  private highlight?: Entry;
   private rows: ReturnType<typeof createTodoRows>;
   private resize: ResizeObserver;
   private pendingDetail = false;
@@ -111,8 +111,7 @@ export class PlannerMonth {
       const { cells, bars } = layoutWeek(this.index, dates, this.status, capacity);
       for (const { date, picks, offset, extra } of cells) {
         const day = calendarDate(date);
-        const cell = row.createDiv({ cls: 'em-cell', attr: { 'data-date': date, tabindex: '0',
-          'aria-label': date } });
+        const cell = row.createDiv({ cls: 'em-cell', attr: { 'data-date': date } });
         days.set(date, cell);
         const other = date.slice(0, 7) !== month.slice(0, 7);
         cell.toggleClass('is-out', other);
@@ -121,21 +120,11 @@ export class PlannerMonth {
         this.drawDate(cell, date, day, day.getDate() === 1 || (other && date === rows[0][0]));
         const pile = cell.createDiv({ cls: 'em-entries' });
         pile.style.paddingTop = offset * pitch + 'px';
-        for (const item of picks) this.drawTask(pile, item, 'em-line', date);
+        for (const item of picks) this.drawTask(pile, item, 'em-line');
         if (extra) {
           const more = control(pile, '+ ' + extra + t(' more', ' 项'), () => this.showDay(date));
           more.addClass('em-more');
         }
-        cell.addEventListener('click', event => {
-          if (this.detail && !(event.target as HTMLElement).closest('.em-date')) this.closeDetail();
-          else this.showDay(date);
-        });
-        cell.addEventListener('keydown', event => {
-          if (event.target === cell && (event.key === 'Enter' || event.key === ' ')) {
-            event.preventDefault();
-            this.showDay(date);
-          }
-        });
       }
       for (const { span, left, right, lane } of bars) {
         const bar = this.drawBar(row, dates, span, left, right, (header + lane * pitch + 1) + 'px');
@@ -147,7 +136,13 @@ export class PlannerMonth {
   }
 
   private drawDate(cell: HTMLElement, date: DateKey, day: Date, showMonth: boolean) {
-    const head = cell.createDiv({ cls: 'em-date' });
+    const head = cell.createDiv({ cls: 'em-date', attr: { role: 'button', tabindex: '0', 'aria-label': date } });
+    head.addEventListener('click', () => this.showDay(date));
+    head.addEventListener('keydown', event => {
+      if (event.key !== 'Enter' && event.key !== ' ') return;
+      event.preventDefault();
+      if (!event.repeat) this.showDay(date);
+    });
     const number = head.createSpan({ cls: 'em-number' });
     if (showMonth) {
       number.createSpan({ cls: 'em-full-date', text: shortDate.format(day) });
@@ -156,30 +151,27 @@ export class PlannerMonth {
     if (!chinese) return;
     const detail = drawLunarDate(date, head);
     head.title = detail;
-    cell.setAttribute('aria-label', date + ' · ' + detail);
+    head.setAttribute('aria-label', date + ' · ' + detail);
   }
 
   private drawBar(row: HTMLElement, dates: DateKey[], span: DaySpan, left: number, right: number, top: string) {
-    const bar = this.drawTask(row, { span, entry: span.entry }, 'em-bar', dates[left]);
+    const bar = this.drawTask(row, { span, entry: span.entry }, 'em-bar');
     const before = span.first < dates[0], after = span.last > dates[6];
-    bar.style.left = 'calc(' + left * 100 / 7 + '% + ' + (before ? 0 : 5) + 'px)';
-    bar.style.right = 'calc(' + (6 - right) * 100 / 7 + '% + ' + (after ? 0 : 5) + 'px)';
+    bar.style.left = 'calc(' + left * 100 / 7 + '% + var(--em-start-gap))';
+    bar.style.right = 'calc(' + (6 - right) * 100 / 7 + '% + var(--em-end-gap))';
     bar.style.top = top;
     if (!this.drag) {
-      const count = right - left + 1;
-      let first = count + 1;
+      let first = Infinity;
       for (const slot of activeSlots(span.entry)) {
         const column = dates.indexOf(slot.date);
         if (column < left || column > right) continue;
         const mark = drawSlotMark(bar, slot, () => void this.actions.complete({ ...span.entry, slot }));
         const edge = column - left + 1;
-        const inset = after && edge === count ? 24 : 14;
-        mark.style.left = 'calc(' + edge / count * 100 + '% - ' + inset + 'px)';
-        if (edge < first) {
-          first = edge;
-          bar.style.setProperty('--ecn-slot-title', 'calc(' + edge / count * 100 + '% - ' + (inset + 30) + 'px)');
-        }
+        mark.style.setProperty('--em-slot-day', String(edge));
+        if (column === right) bar.addClass('has-end-slot');
+        first = Math.min(first, edge);
       }
+      if (Number.isFinite(first)) bar.style.setProperty('--em-first-slot', String(first));
     }
     if (before) {
       bar.addClass('is-before');
@@ -189,7 +181,7 @@ export class PlannerMonth {
     }
     if (after) {
       bar.addClass('is-after');
-      setIcon(bar.createSpan(), 'chevron-right');
+      setIcon(bar.createSpan({cls: 'em-next'}), 'chevron-right');
     }
     return bar;
   }
@@ -218,7 +210,7 @@ export class PlannerMonth {
     }
   }
 
-  private drawTask(parent: HTMLElement, item: MonthItem, cls: string, date: DateKey) {
+  private drawTask(parent: HTMLElement, item: MonthItem, cls: 'em-line' | 'em-bar') {
     const { entry } = item;
     const done = entryDone(entry);
     const row = parent.createDiv({ cls: 'em-task ' + cls });
@@ -232,10 +224,15 @@ export class PlannerMonth {
     check.setAttribute('aria-pressed', String(done));
     if (done) setIcon(check, 'check');
     row.createSpan({ cls: 'em-name', text: title });
-    if (cls !== 'em-bar') row.createEl('time', { text: timeText(item, false) });
+    const edit = () => {
+      this.closeDetail();
+      this.actions.openEditor(entry, row);
+    };
+    if (cls === 'em-bar') drawChildProgress(row, entry.task, edit);
+    else row.createEl('time', { text: timeText(item, false) });
     row.addEventListener('click', event => {
       event.stopPropagation();
-      this.showDay(this.dateAt(event) ?? date, entry);
+      edit();
     });
     row.addEventListener('contextmenu', event => {
       event.preventDefault();
@@ -249,7 +246,6 @@ export class PlannerMonth {
     if (!this.detail) return;
     this.days.get(this.detail)?.removeClass('is-selected');
     this.detail = undefined;
-    this.highlight = undefined;
     this.pendingDetail = false;
     this.rows.flushDrafts();
     if (this.popup.contains(this.el.doc.activeElement)) this.el.focus({ preventScroll: true });
@@ -289,16 +285,11 @@ export class PlannerMonth {
     this.closeDetail();
   }
 
-  private isHighlighted(entry: Entry) {
-    return entry.path === this.highlight?.path && entry.task.line === this.highlight.task.line;
-  }
-
-  private showDay(day: DateKey, focus?: Entry) {
-    const same = day === this.detail && (!focus || this.isHighlighted(focus));
+  private showDay(day: DateKey) {
+    const same = day === this.detail;
     this.closeDetail();
     if (same) return;
     this.detail = day;
-    this.highlight = focus;
     this.tab = this.status;
     this.actions.navigate(day);
     this.drawDetail();
@@ -309,7 +300,6 @@ export class PlannerMonth {
     const day = plusDays(this.detail!, amount);
     this.days.get(this.detail!)?.removeClass('is-selected');
     this.detail = day;
-    this.highlight = undefined;
     this.actions.navigate(day);
     this.drawDetail();
   }
@@ -325,7 +315,6 @@ export class PlannerMonth {
     const { entry } = item;
     const row = this.rows.createRow(list, this.detail!, { entry, date: todoStamp(entry.task)?.date }, timeText(item, true));
     row.addClass('em-item');
-    return row;
   }
 
   private drawDetail(keepScroll = false) {
@@ -340,7 +329,10 @@ export class PlannerMonth {
     this.rows.flushDrafts();
     this.rows.dispose();
     popup.empty();
-    const all = dayItems(this.index, date).map(item => dailyItem(item, date));
+    const items = dayItems(this.index, date);
+    const counted = new Set(countedEntries(items.map(item => item.entry), date));
+    const all = items.filter(item => counted.has(item.entry))
+      .map(item => dailyItem(item, date));
     const done = all.filter(item => entryDone(item.entry)).length;
     const header = popup.createDiv({ cls: 'em-heading' });
     const name = shortDate.format(calendarDate(date));
@@ -369,16 +361,12 @@ export class PlannerMonth {
       const finished = this.tab === 'all' && done < all.length && entryDone(item.entry);
       groups[finished ? 4 : item.start === undefined ? 0 : item.start < 720 ? 1 : item.start < 1080 ? 2 : 3].push(item);
     }
-    let target: HTMLElement | undefined;
     for (const [i, items] of groups.entries()) {
       if (!items.length) continue;
       const group = list.createDiv({ cls: 'em-group' });
       setIcon(group.createSpan(), ['sun', 'sunrise', 'sun', 'moon', 'check'][i]);
       group.createSpan({ text: grouped[i] + ' ' + items.length });
-      for (const item of items) {
-        const row = this.drawItem(list, item);
-        if (this.isHighlighted(item.entry)) { target = row; row.addClass('is-active'); }
-      }
+      for (const item of items) this.drawItem(list, item);
     }
     if (!list.childElementCount) list.createDiv({ cls: 'em-empty', text: t('No matching tasks', '暂无符合条件的任务') });
     const bottom = popup.createDiv({ cls: 'em-bottom' });
@@ -390,7 +378,7 @@ export class PlannerMonth {
     setIcon(jump.createSpan(), 'chevron-right');
     popup.hidden = false;
     this.positionDetail();
-    list.scrollTop = !keepScroll && target ? target.offsetTop - (list.clientHeight - target.offsetHeight) / 2 : top ?? 0;
+    list.scrollTop = top ?? 0;
     if (restoreFocus) popup.focus({ preventScroll: true });
   }
 
@@ -433,6 +421,7 @@ export class PlannerMonth {
     let suppressClick = false;
     grid.addEventListener('click', event => {
       if (suppressClick && event.detail) { event.preventDefault(); event.stopImmediatePropagation(); }
+      else if (this.detail && !(event.target as Element).closest('.em-date, .em-task, button')) this.closeDetail();
     }, true);
     grid.addEventListener('pointerdown', event => {
       if (event.button !== 0 || !event.isPrimary || this.drag) return;
@@ -440,16 +429,15 @@ export class PlannerMonth {
       suppressClick = taskMenuBlocksPointer(grid.doc, event);
       if (suppressClick || target.closest('button')) return;
       const grip = target.closest<HTMLElement>('.em-grip');
-      const bar = target.closest<HTMLElement>('.em-bar');
-      // A near miss on a grip must not start a new all-day selection.
-      if (bar && !grip) return;
+      if (!grip && target.closest('.em-task')) return;
+      const bar = grip?.closest<HTMLElement>('.em-bar');
       const day = this.dateAt(event);
       if (!day) return;
-      this.el.focus({ preventScroll: true });
+      // Wait for a click or drag before flushing any active inline edit.
+      if (!target.closest('.em-date')) event.preventDefault();
       this.drag = { id: event.pointerId, first: day, x: event.clientX, y: event.clientY, active: false };
       const span = bar && this.bars.get(bar);
       if (grip && bar && span) {
-        event.preventDefault();
         suppressClick = true;
         this.drag.bar = { span, edge: grip.dataset.edge as Edge, top: bar.style.top };
         grid.setPointerCapture(event.pointerId);
@@ -466,6 +454,7 @@ export class PlannerMonth {
         if (drag.bar) grid.addClass('is-resizing');
         else grid.setPointerCapture(drag.id);
         drag.active = suppressClick = true;
+        this.el.focus({ preventScroll: true });
         this.closeDetail();
       }
       if (drag.target !== date) {

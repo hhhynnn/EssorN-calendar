@@ -8,7 +8,7 @@ import { matchesStatus, type Completion } from './month-layout.ts';
 import { arrangeBars, type DaySpan } from './parallel-layout.ts';
 import { daysBetween } from './recurrence.ts';
 import { applyLabelColor, type Settings, type TimelineLabel } from './settings.ts';
-import { drawAllDayContent, drawSlotMark, styleTaskCard } from './task-card.ts';
+import { drawAllDayContent, drawChildProgress, drawSlotMark, styleTaskCard } from './task-card.ts';
 import { openTaskMenu, taskMenuBlocksPointer } from './task-menu.ts';
 import { CardTooltip } from './task-tooltip.ts';
 import { calendarDate, clamp, dateKey, plusDays, type DateKey, type Stamp } from './time.ts';
@@ -25,7 +25,7 @@ interface Actions {
   changed: () => void;
   save: (layout: TimelineLayout, width: number) => void;
   toggle: (entry: Entry) => void;
-  edit: (entry: Entry) => void;
+  edit: (entry: Entry, anchor?: HTMLElement) => void;
   open: (entry: Entry) => void;
   menu: (entry: Entry, anchor: MouseEvent | HTMLElement) => void;
   move: (entry: Entry, delta: number) => void;
@@ -331,7 +331,7 @@ export class PlannerTimeline {
       event.preventDefault();
       if (event.repeat) return;
       if (event.key === ' ') this.actions.toggle(span.entry);
-      else this.actions.edit(span.entry);
+      else this.actions.edit(span.entry, card);
     });
     card.addEventListener('click', event => { if (!event.detail && !event.pointerType) this.actions.toggle(span.entry); });
     return card;
@@ -353,6 +353,7 @@ export class PlannerTimeline {
     const showDays = days > 1 && width >= (list ? 153 : 170);
     const text = list ? (days > 1 && width < 114 ? lengthText(days) : dates) : title;
     drawAllDayContent(el, text, !!fieldValue(span.entry.task, 'repeat') && width > 80);
+    drawChildProgress(el, span.entry.task, () => this.actions.edit(span.entry));
     if (showDays) el.createSpan({ cls: 'et-length', text: lengthText(days) });
     if (end - this.width >= this.viewport) setIcon(el.createSpan({ cls: 'et-after' }), 'chevron-right');
     else el.createSpan({ cls: 'et-grip', attr: { 'data-edge': 'end' } });
@@ -462,7 +463,7 @@ export class PlannerTimeline {
     if (entry && !p.moved && event.timeStamp - p.at < HOLD_MS) {
       if (p.second) {
         if (event.ctrlKey || event.metaKey) this.actions.open(entry);
-        else this.actions.edit(entry);
+        else this.actions.edit(entry, p.card);
       } else this.queueToggle(p.span!);
     } else if (p.kind === 'create') {
       this.actions.create(plusDays(p.day, Math.min(0, p.delta)), plusDays(p.day, Math.max(0, p.delta)), p.label);

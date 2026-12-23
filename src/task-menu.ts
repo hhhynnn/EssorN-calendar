@@ -1,4 +1,4 @@
-import { Notice, Platform, setIcon } from 'obsidian';
+import { Platform, setIcon } from 'obsidian';
 import { t } from './labels.ts';
 import { pomodoroIcon } from './sidebar.ts';
 
@@ -11,37 +11,34 @@ export interface TaskMenuAction {
 }
 
 interface TaskActions {
-  status: (value: 'x' | ' ' | '-') => void;
+  status: (value: 'x' | ' ') => void;
   remove: () => void;
+  unassign?: () => void;
 }
 
-function taskCommands(actions: TaskActions, done = false) {
+function taskCommands(actions: TaskActions) {
   return {
     complete: { title: t('Complete task', '完成任务'), icon: 'check', run: () => actions.status('x') },
     undo: { title: t('Undo completion', '取消完成'), icon: 'rotate-ccw', run: () => actions.status(' ') },
-    cancel: { title: t('Cancel task', '取消任务'), icon: 'x', run: () => {
-      if (done) new Notice(t('Undo completion before cancelling this task.', '请先取消完成状态，再取消任务。'));
-      else actions.status('-');
-    } },
-    remove: { title: t('Delete task', '删除任务'), icon: 'trash', run: actions.remove },
+    removal: actions.unassign ? [
+      { title: t('Cancel subtask', '取消子任务'), icon: 'x', run: actions.unassign },
+      { title: t('Delete main task', '删除主任务'), icon: 'trash', run: actions.remove },
+    ] : [{ title: t('Delete task', '删除任务'), icon: 'trash', run: actions.remove }],
   };
 }
 
 export function selectionActions(actions: TaskActions): TaskMenuAction[][] {
-  const { complete, undo, cancel, remove } = taskCommands(actions);
-  return [[complete, undo], [cancel, remove]];
+  const { complete, undo, removal } = taskCommands(actions);
+  return [[complete, undo], removal];
 }
 
-export function taskActions(done: boolean, actions: TaskActions & { edit: () => void; unassign?: () => void }): TaskMenuAction[] {
-  const { complete, undo, cancel, remove } = taskCommands(actions, done);
-  if (actions.unassign) return [
-    done ? undo : { ...complete, title: t('Complete time block', '完成时段') },
-    { title: remove.title, icon: 'x', run: actions.unassign },
-    { ...remove, title: t('Delete main task', '删除主任务') },
-    { title: t('Edit time block', '编辑时段'), icon: 'pencil', run: actions.edit },
+export function taskActions(done: boolean, actions: TaskActions & { edit: () => void }): TaskMenuAction[] {
+  const { complete, undo, removal } = taskCommands(actions);
+  return [
+    done ? undo : actions.unassign ? { ...complete, title: t('Complete time block', '完成时段') } : complete,
+    ...removal,
+    { title: actions.unassign ? t('Edit time block', '编辑时段') : t('Edit task', '编辑任务'), icon: 'pencil', run: actions.edit },
   ];
-  return [done ? undo : complete, cancel, remove,
-    { title: t('Edit task', '编辑任务'), icon: 'pencil', run: actions.edit }];
 }
 
 export function focusActions(link: () => void): TaskMenuAction[] {

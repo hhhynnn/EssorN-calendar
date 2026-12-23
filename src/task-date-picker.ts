@@ -207,13 +207,6 @@ export class TaskRangeDialog extends Modal {
   }
 }
 
-export class SlotEditor extends TaskRangeDialog {
-  constructor(app: App, entry: Entry, source: ScheduleSource, apply: (range: Range | null) => void) {
-    const { date, start, end } = entry.slot!;
-    super(app, date, { start, end }, source, entry, apply, () => apply(null));
-  }
-}
-
 export function pickTodoDate(host: HTMLElement, anchor: HTMLButtonElement, current: TodoSchedule,
   source: ScheduleSource, editing: Entry | undefined, onClose: (choice: TodoSchedule | undefined) => void) {
   const panel = host.createDiv({ cls: 'ecn-date-popover ecn-todo-calendar', attr: {
@@ -230,6 +223,7 @@ export function pickTodoDate(host: HTMLElement, anchor: HTMLButtonElement, curre
   const times = panel.createDiv({ cls: 'ecn-todo-times' });
   times.hidden = true;
   const openTimes = (date: DateKey) => {
+    if (editing?.task.children?.length) return choose(dateSpan(date, date));
     calendar.hidden = true;
     times.empty();
     times.hidden = false;

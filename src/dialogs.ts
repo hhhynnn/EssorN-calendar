@@ -2,32 +2,312 @@ import { Modal, Notice, Scope, setIcon } from 'obsidian';
 import type { App } from 'obsidian';
 import { chinese, commandKey, language, t } from './labels.ts';
 import { editorTaskDescription, fieldValue, taskTags, validateNewTask, validateExistingTaskEdit, withoutTaskTags } from './markdown.ts';
-import type { Task, TaskEdit } from './markdown.ts';
+import type { ChildEdit, Task, TaskEdit } from './markdown.ts';
+import { isCancelled, isDone, withoutTaskPrefix } from './markdown.ts';
+import { childName, legacyChildren, renameChild } from './subtasks.ts';
+import { AllDayGesture } from './all-day-drag.ts';
 import { allDay, applyLabelColor, defaultLabels, defaults, findLabel, paletteFor, saneRange } from './settings.ts';
-import type { TimelineLabel } from './settings.ts';
-import type { JournalPeriod } from './store.ts';
+import type { Settings, TimelineLabel } from './settings.ts';
+import { slots } from './slots.ts';
+import { SubtaskDialog, type EditAnchor } from './subtask-dialog.ts';
+import type { JournalPeriod, OnTaskSaved, TaskStore } from './store.ts';
 import { applyPalette, palettes } from './palettes.ts';
 import { daysBetween } from './recurrence.ts';
-import { endsAtMidnight, timedSchedule, type TodoSchedule } from './todos.ts';
+import { endsAtMidnight, sameSchedule, timedSchedule, type TodoSchedule } from './todos.ts';
 import type { Entry } from './layout.ts';
 import type { ScheduleSource } from './time-range-picker.ts';
-import { spansDates, taskDay, TaskDayDialog, TaskRangeDialog } from './task-date-picker.ts';
+import { pickTodoDate, spansDates, taskDay, TaskDayDialog, TaskRangeDialog } from './task-date-picker.ts';
 import { taskLabelPicker } from './task-label.ts';
+import { bindTaskSave } from './task-editor-save.ts';
 import { taskRepeatEditor } from './task-repeat-editor.ts';
-import { DAY_MINUTES, STEP, calendarDate, clock } from './time.ts';
+import { DAY_MINUTES, STEP, calendarDate, clock, dateKey, parseStamp } from './time.ts';
 import type { Range } from './time.ts';
 
-interface TaskControls extends ScheduleSource {
+export interface DeletionHost {
+  settings: Settings;
+  setConfirmTaskDeletion: (enabled: boolean) => Promise<void>;
+}
+
+interface TaskControls extends ScheduleSource, DeletionHost {
   entry?: Entry;
+  store: TaskStore;
   setLabels: (labels: TimelineLabel[]) => Promise<void>;
 }
 
-export function taskControls(host: Pick<TaskControls, 'settings' | 'setLabels'> & { store: { entries: () => Entry[] } }, entry?: Entry): TaskControls {
-  return { settings: host.settings, schedule: () => host.store.entries(), setLabels: labels => host.setLabels(labels), entry };
+type EditorHost = DeletionHost & Pick<TaskControls, 'setLabels'> & { store: TaskStore };
+
+export function taskControls(host: EditorHost, entry?: Entry): TaskControls {
+  return { settings: host.settings, store: host.store, schedule: () => host.store.entries(), setLabels: labels => host.setLabels(labels),
+    setConfirmTaskDeletion: value => host.setConfirmTaskDeletion(value), entry };
+}
+
+function savedSchedule(task: Task) {
+  return { start: parseStamp(fieldValue(task, 'start')), end: parseStamp(fieldValue(task, 'due')) };
+}
+
+export function openTaskEditor(app: App, host: EditorHost, entry: Entry, anchor?: EditAnchor) {
+  const controls = taskControls(host, entry);
+  const { store } = host;
+  const full = (name?: string, schedule?: TodoSchedule, current = entry) => {
+    controls.entry = current;
+    const task = current.task;
+    const initial: TaskEdit = {
+      title: withoutTaskPrefix(task.title, host.settings.taskPrefix), status: task.status,
+      editorDescription: name, titleOnly: name !== undefined, ...(schedule ?? savedSchedule(task)),
+    };
+    new TaskDialog(app, initial, (draft, onSaved) => store.edit(current, draft, false, undefined, onSaved),
+      task, () => store.delete(current), controls).open();
+  };
+  if (entry.slot || entry.task.parentLine !== undefined) {
+    new SubtaskDialog(app, entry, controls, store, anchor, entry.slot ? undefined : full).open();
+  } else full();
+}
+
+function childEditor(form: HTMLElement, heading: HTMLElement, controls: TaskControls, refresh: () => void, overlay: HTMLElement, drag: AllDayGesture) {
+  let task = controls.entry?.task;
+  const prefix = controls.settings.taskPrefix;
+  const box = form.createDiv({ cls: 'ecn-children' });
+  const label = t('Complete parent and subtasks', '完成父任务和全部子任务');
+  const all = heading.createEl('input', { cls: 'ecn-parent-check', attr: {type:'checkbox', 'aria-label':label, title:label} });
+  const list = box.createDiv({cls: 'ecn-child-list'});
+  type Row = { item: ChildEdit; el: HTMLElement; check: HTMLInputElement; title: HTMLInputElement; show: () => void };
+  const rows: Row[] = [];
+  const removed: { row: Row; index: number }[] = [];
+  let changed = false;
+  let parentToggle: boolean | undefined;
+  const update = () => {
+    const done = rows.filter(r => isDone(r.item.status)).length;
+    all.hidden = !rows.length;
+    all.checked = parentToggle ?? ((changed || removed.length) && rows.length ? done === rows.length : isDone(task?.status ?? ' '));
+    all.indeterminate = !all.checked && done > 0 && done < rows.length;
+  };
+  all.onchange = () => {
+    parentToggle = all.checked;
+    const today = dateKey(new Date());
+    for (const {item, check} of rows) {
+      if (!all.checked && (item.start?.date ?? item.end?.date ?? today) < today) continue;
+      item.status = all.checked ? 'x' : ' ';
+      check.checked = all.checked;
+    }
+    changed = true;
+    update();
+  };
+  const place = (row: Row, index: number) => {
+    list.insertBefore(row.el, rows[index]?.el ?? null);
+    rows.splice(index, 0, row);
+  };
+  const reorder = (row: Row, x: number, y: number) => {
+    const bounds = list.getBoundingClientRect();
+    if (x < bounds.left || x > bounds.right || y < bounds.top - 5 || y > bounds.bottom + 5) return;
+    overlay.removeClass('ecn-placing-child');
+    if (y < bounds.top + 12) list.scrollTop -= 8;
+    else if (y > bounds.bottom - 12) list.scrollTop += 8;
+    const before = rows.find(r => {
+      const rect = r.el.getBoundingClientRect();
+      return y < rect.top + rect.height / 2;
+    });
+    const target = before ?? rows[rows.length - 1];
+    const mark = before ? 'is-drop-before' : 'is-drop-after';
+    return {
+      show: () => {
+        target.el.addClass(mark);
+        return () => target.el.removeClass(mark);
+      },
+      commit: () => {
+        if (before === row) return;
+        rows.splice(rows.indexOf(row), 1);
+        place(row, before ? rows.indexOf(before) : rows.length);
+        changed = true;
+      },
+    };
+  };
+  const add = (item: ChildEdit) => {
+    const el = list.createDiv({cls: 'ecn-child-row'});
+    const check = el.createEl('input', { attr: {type: 'checkbox', 'aria-label': t('Complete subtask', '完成子任务')} });
+    check.checked = isDone(item.status);
+    check.addEventListener('change', () => {
+      item.status = check.checked ? 'x' : ' ';
+      parentToggle = undefined;
+      changed = true;
+      update();
+    });
+    const title = el.createEl('input', { attr: {type: 'text', 'aria-label': t('Subtask title', '子任务标题')} });
+    title.value = childName(item, prefix);
+    title.oninput = () => { changed = true; renameChild(item, title.value, prefix); };
+    title.onkeydown = e => {
+      if (e.key !== 'Enter' || e.isComposing || e.metaKey || e.altKey || e.ctrlKey) return;
+      e.preventDefault();
+      (rows[rows.indexOf(row) + 1]?.title ?? input).focus();
+    };
+    const date = el.createEl('button', {cls: 'ecn-child-time', attr: {type: 'button'}});
+    const show = () => {
+      const stamp = item.start ?? item.end;
+      const end = endsAtMidnight(item) ? DAY_MINUTES : item.end?.minute;
+      date.setText(stamp ? stamp.date.slice(5).replace('-', '/') + (stamp.minute == null ? '' : '  ' + clock(stamp.minute) +
+        (item.start && end != null ? '–' + clock(end) : ''))
+        : t('Schedule', '待排期'));
+    };
+    const row = {item, el, check, title, show};
+    rows.push(row);
+    show();
+    const handle = t('Drag to reorder or schedule', '拖动排序或拖到日程中排期');
+    const grip = el.createEl('button', {cls: 'ecn-child-grip', attr: { type: 'button', title: handle, 'aria-label': handle }});
+    setIcon(grip, 'menu');
+    const removeLabel = t('Delete this subtask', '删除此子任务');
+    const remove = el.createEl('button', {cls:'ecn-child-remove', attr: {type:'button', title:removeLabel, 'aria-label':removeLabel}});
+    setIcon(remove, 'trash-2');
+    remove.hidden = true;
+    const editing = (active: boolean) => { grip.hidden = active; remove.hidden = !active; };
+    title.onfocus = () => editing(true);
+    el.addEventListener('focusout', e => {
+      if (e.relatedTarget !== remove && e.relatedTarget !== title && e.relatedTarget !== date) editing(false);
+    });
+    // Keep the caret until click has fired, including in themes where buttons do not take focus.
+    remove.onmousedown = e => e.preventDefault();
+    remove.onclick = () => {
+      const index = rows.indexOf(row);
+      if (index < 0) return;
+      removed.push({ row, index });
+      rows.splice(index, 1);
+      el.remove();
+      editing(false);
+      undo.hidden = false;
+      parentToggle = undefined;
+      update();
+      refresh();
+    };
+    drag.bind(grip, {
+      duration: () => {
+        const a = item.start?.minute, b = endsAtMidnight(item) ? DAY_MINUTES : item.end?.minute;
+        return a != null && b != null && b > a ? b - a : 30;
+      },
+      listTarget: (x, y) => reorder(row, x, y),
+      revealGrid: () => overlay.addClass('ecn-placing-child'),
+      schedule: (day, range) => {
+        Object.assign(item, timedSchedule(day, range));
+        changed = true;
+        show();
+      },
+    }, { start: () => true, toggle: () => date.click(), edit: () => date.click(), open: () => date.click() });
+    date.onclick = event => {
+      event.preventDefault();
+      const entry = item.source && controls.entry ? { path: controls.entry.path, task: item.source } : undefined;
+      pickTodoDate(form, date, item, controls, entry, choice => {
+        if (!choice) return;
+        changed = true;
+        Object.assign(item, choice);
+        show();
+      });
+    };
+  };
+  const visible = (parent?: Task): ChildEdit[] => [
+    ...(parent?.children ?? []).filter(source => !isCancelled(source)).map(source =>
+      ({source, title: source.title, status: source.status, start: source.start, end: source.end})),
+    ...(parent ? legacyChildren(parent, prefix) : []),
+  ];
+  visible(task).forEach(add);
+  const baseline = (item: ChildEdit, saved: ChildEdit) =>
+    ({item, name: childName(saved, prefix), status: saved.status, start: saved.start, end: saved.end});
+  let original = rows.map(({item}) => baseline(item, item));
+  const existingChanged = () => {
+    if (parentToggle !== undefined && parentToggle !== isDone(task?.status ?? ' ')) return true;
+    const savedRows = rows.filter(({ item }) => item.source || item.legacyDate);
+    return savedRows.length !== original.length || savedRows.some(({ item, title }, index) => {
+      const before = original[index];
+      return item !== before.item || title.value.trim() !== before.name || item.status !== before.status || !sameSchedule(item, before);
+    });
+  };
+  update();
+  const line = box.createDiv({cls: 'ecn-new-child'});
+  setIcon(line.createSpan(), 'plus');
+  const placeholder = t('Add a subtask', '添加子任务');
+  const input = line.createEl('input', {attr: {type: 'text', placeholder, 'aria-label': placeholder}});
+  const create = () => {
+    if (!input.value.trim()) return;
+    changed = true;
+    parentToggle = undefined;
+    add({title: input.value.trim(), status: ' ', start: null, end: null});
+    input.value = '';
+    button.hidden = true;
+    list.scrollTop = list.scrollHeight;
+    update();
+    refresh();
+  };
+  const button = line.createEl('button', {attr: {type:'button'}, text: t('Add', '添加')});
+  button.hidden = true;
+  button.onclick = () => { create(); input.focus(); };
+  input.oninput = () => { button.hidden = !input.value.trim(); };
+  input.onkeydown = e => {
+    if (e.key !== 'Enter' || e.isComposing || e.metaKey || e.ctrlKey || e.altKey) return;
+    e.preventDefault();
+    create();
+  };
+  const undo = line.createEl('button', {cls:'ecn-child-undo', attr:{type:'button'}});
+  setIcon(undo.createSpan(), 'undo-2');
+  undo.createSpan({text:t('Undo removal', '撤销删除')});
+  undo.hidden = true;
+  undo.onclick = () => {
+    const last = removed.pop();
+    if (!last) return;
+    place(last.row, last.index);
+    undo.hidden = !removed.length;
+    parentToggle = undefined;
+    update();
+    refresh();
+    last.row.title.focus();
+  };
+  return {
+    box, hasChildren: () => !!rows.length, existingChanged,
+    hasAdditions: () => !box.hidden && (!!input.value.trim() || rows.some(({ item }) => !item.source && !item.legacyDate)),
+    parentStatus: () => parentToggle === undefined ? undefined : parentToggle ? 'x' : ' ',
+    read: () => {
+      if (!box.hidden) create();
+      const submitted = rows.map(row => ({ row, name: row.title.value, value: {...row.item} }));
+      const toggle = parentToggle;
+      const removals = new Set(removed);
+      const deleted = removed.flatMap(({row}) => row.item.source || row.item.legacyDate ? [{...row.item, removed: true}] : []);
+      return {
+        items: changed || deleted.length ? [...submitted.map(s => s.value), ...deleted] : undefined,
+        saved(parent: Task) {
+          task = parent;
+          const stored = visible(parent);
+          // Reuse the inputs to preserve focus, selection and edits made while writing.
+          original = submitted.map(({row, name, value}, index) => {
+            const actual = stored[index] ?? value;
+            const {item, title, check} = row;
+            const edited = title.value !== name;
+            if (item.status === value.status) {
+              item.status = actual.status;
+              check.checked = isDone(item.status);
+            }
+            if (sameSchedule(item, value)) {
+              item.start = actual.start;
+              item.end = actual.end;
+              row.show();
+            }
+            item.source = actual.source;
+            item.legacyDate = actual.legacyDate;
+            item.title = actual.title;
+            item.editorDescription = undefined;
+            if (edited) renameChild(item, title.value, prefix);
+            else if (title.value !== childName(actual, prefix)) title.value = childName(actual, prefix);
+            return baseline(item, actual);
+          });
+          if (parentToggle === toggle) parentToggle = undefined;
+          for (let i = removed.length - 1; i >= 0; i--) if (removals.has(removed[i])) removed.splice(i, 1);
+          undo.hidden = !removed.length;
+          changed = existingChanged() || rows.some(({item}) => !item.source && !item.legacyDate);
+          update();
+        },
+      };
+    },
+  };
 }
 
 export class TaskDialog extends Modal {
-  constructor(app: App, private initial: TaskEdit, private save: (draft: TaskEdit) => Promise<void>,
+  private readonly childDrag = new AllDayGesture(() => this.containerEl.removeClass('ecn-placing-child'));
+  private blankClick?: AbortController;
+  constructor(app: App, private initial: TaskEdit, private save: (draft: TaskEdit, onSaved?: OnTaskSaved) => Promise<void>,
     private existing?: Task, private remove?: () => Promise<void>, private controls?: TaskControls) {
     super(app);
     this.scope = new Scope(this.scope);
@@ -40,14 +320,20 @@ export class TaskDialog extends Modal {
     this.modalEl.addClasses(['ecn-modal', 'ecn-task-modal']);
     const form = this.contentEl.createEl('form', { cls: 'ecn-task-form' });
     const hero = form.createDiv({ cls: 'ecn-edit-card' });
-    const head = hero.createDiv({ cls: 'ecn-edit-heading' });
-    setIcon(head.createSpan(), 'calendar-days');
-    head.createSpan({ text: this.existing ? t('Edit task', '编辑任务') : t('New task', '创建任务') });
-    const title = hero.createEl('textarea', { cls: 'ecn-edit-title', attr: {
+    const child = this.existing?.parentLine !== undefined;
+    const times = hero.createDiv({ cls: 'ecn-edit-times' });
+    const heading = hero.createDiv({ cls: 'ecn-edit-heading' });
+    const controls = this.controls;
+    let schedule: TodoSchedule = { start: this.initial.start, end: this.initial.end };
+    const children = controls && !child ? childEditor(hero, heading, controls, () => refreshDates(schedule), this.containerEl, this.childDrag) : undefined;
+    const title = heading.createEl('textarea', { cls: 'ecn-edit-title', attr: {
       rows: '1', required: '', placeholder: t('Enter task description…', '输入任务描述…'), 'aria-label': t('Description', '任务描述'),
     } });
-    title.value = this.existing ? editorTaskDescription(this.existing, this.controls?.settings.taskPrefix) : withoutTaskTags(this.initial.title);
-    const times = hero.createDiv({ cls: 'ecn-edit-times' });
+    // Expanding the quick editor can bring unsaved text and dates into this card.
+    let originalTitle = this.existing
+      ? editorTaskDescription(this.existing, controls?.settings.taskPrefix, this.initial.titleOnly) : withoutTaskTags(this.initial.title);
+    let originalSchedule = this.existing ? savedSchedule(this.existing) : this.initial;
+    title.value = this.initial.editorDescription ?? originalTitle;
     const button = (cls: string, icon: string) => {
       const el = times.createEl('button', { cls, attr: { type: 'button' } });
       setIcon(el.createSpan(), icon);
@@ -55,26 +341,40 @@ export class TaskDialog extends Modal {
     };
     const date = button('ecn-date-trigger', 'calendar');
     const time = button('ecn-adjust-time', 'clock');
-    const controls = this.controls;
+    const tagSection = form.createDiv({cls:'ecn-edit-labels'});
+    const tagToggle = tagSection.createEl('button', { cls:'ecn-label-toggle', attr: {type:'button', 'aria-expanded':'false'} });
+    setIcon(tagToggle.createSpan(), 'tag');
+    const tagName = tagToggle.createSpan();
+    setIcon(tagToggle.createSpan(), 'chevron-down');
+    const tagPanel = tagSection.createDiv({ cls: 'ecn-label-panel' });
+    tagPanel.hidden = true;
+    tagToggle.onclick = () => {
+      tagPanel.hidden = !tagPanel.hidden;
+      tagToggle.setAttribute('aria-expanded', String(!tagPanel.hidden));
+    };
     const initialLabels = controls?.settings.labels ?? defaultLabels(chinese);
     let selected: TimelineLabel | undefined;
+    let selectedName = '';
     const tint = () => {
-      const chosen = findLabel(taskTags(title.value), controls?.settings.labels ?? initialLabels) ?? selected;
+      const typed = taskTags(title.value);
+      const chosen = findLabel(typed, controls?.settings.labels ?? initialLabels) ?? selected;
+      tagName.textContent = typed[0] || selected?.name || selectedName || t('Add label', '添加标签');
       const p = chosen && paletteFor(chosen);
-      applyPalette(hero, p ?? palettes[1]);
-      hero.toggleClass('is-custom', !!chosen && !p);
-      if (chosen && !p) applyLabelColor(hero, chosen);
+      applyPalette(tagToggle, p ?? palettes[1]);
+      tagToggle.toggleClass('is-custom', !!chosen && !p);
+      tagToggle.toggleClass('is-empty', !typed.length && !selected && !selectedName);
+      if (chosen && !p) applyLabelColor(tagToggle, chosen);
     };
     title.addEventListener('input', tint);
-    const readLabel = taskLabelPicker(form, initialLabels, taskTags(this.existing ?? this.initial.title),
-      controls && { app: this.app, setLabels: controls.setLabels }, label => { selected = label; tint(); });
+    const readLabel = taskLabelPicker(tagPanel, initialLabels, taskTags(this.existing ?? this.initial.title, controls?.settings.taskPrefix),
+      controls && { app: this.app, setLabels: controls.setLabels }, (label, name) => { selected = label; selectedName = name; tint(); });
     this.scope.register(null, 'Escape', event => {
+      if (this.childDrag.active) { this.childDrag.cancel(); return false; }
       if (!event.isComposing && !event.repeat && !readLabel.cancelInput()) this.close();
       return false;
     });
-    const originalRepeat = this.existing ? fieldValue(this.existing, 'repeat').trim() : '';
-    let schedule: TodoSchedule = { start: this.initial.start, end: this.initial.end };
-    const repeat = taskRepeatEditor(form, this.app, originalRepeat, () => schedule.end?.date ?? taskDay(schedule));
+    let originalRepeat = this.existing ? fieldValue(this.existing, 'repeat').trim() : '';
+    const repeat = taskRepeatEditor(times, this.app, originalRepeat, () => schedule.end?.date ?? taskDay(schedule));
     const refreshDates = (value: TodoSchedule) => {
       schedule = value;
       const { start, end } = value;
@@ -87,7 +387,8 @@ export class TaskDialog extends Modal {
       date.caption.textContent = multiple ? format(day) + ' – ' + format(end!.date) :
         start || end ? format(day, true) : t('Set date', '选择日期');
       const a = start?.minute, b = endsAtMidnight(value) ? DAY_MINUTES : end?.minute;
-      time.el.disabled = multiple;
+      if (children) children.box.hidden = !children.hasChildren() && (start?.minute != null || end?.minute != null);
+      time.el.disabled = multiple || !!children?.hasChildren();
       time.el.title = multiple ? t('Select a single day to edit time', '选回单日后可调整时段') : t('Adjust time', '调整时段');
       const days = multiple ? daysBetween(day, end!.date) + 1 : 1;
       time.caption.textContent = multiple ? t('All day · ' + days + ' days', '跨天 · 共 ' + days + ' 天') :
@@ -108,20 +409,26 @@ export class TaskDialog extends Modal {
     refreshDates(schedule);
     const error = form.createDiv({ cls: 'ecn-error', attr: { role: 'alert' } });
     const footer = form.createDiv({ cls: 'ecn-edit-actions' });
-    if (this.remove) {
-      const remove = footer.createEl('button', { cls: 'ecn-delete', attr: { type: 'button' } });
-      setIcon(remove.createSpan(), 'trash-2');
-      remove.createSpan({ text: t('Delete', '删除') });
-      remove.addEventListener('click', () => new DeleteDialog(this.app, this.initial.title, async () => {
+    const remove = footer.createEl('button', { cls: 'ecn-delete', attr: { type: 'button' } });
+    setIcon(remove.createSpan(), 'trash-2');
+    const removeCaption = remove.createSpan();
+    const refreshRemove = () => {
+      remove.hidden = !this.remove;
+      removeCaption.textContent = children?.hasChildren() ? t('Delete parent', '删除主任务') : t('Delete', '删除');
+    };
+    refreshRemove();
+    remove.addEventListener('click', () => DeleteDialog.single(this.app, controls, this.existing, async () => {
+      remove.disabled = true;
+      try {
         await this.remove?.();
         this.close();
-      }).open());
-    }
+      } finally { remove.disabled = false; }
+    }, { title: this.initial.title, draftChildren: children?.hasChildren() }));
     const cancel = footer.createEl('button', { text: t('Cancel', '取消'), cls: 'ecn-edit-cancel', attr: { type: 'button' } });
     cancel.addEventListener('click', () => this.close());
     const submit = footer.createEl('button', { cls: 'mod-cta', attr: { type: 'submit' } });
-    submit.createSpan({ text: this.existing ? t('Save', '保存') : t('Add', '添加') });
-    submit.createEl('kbd', { text: commandKey === 'Command' ? '⌘ ↵' : 'Ctrl ↵' });
+    const submitCaption = submit.createSpan({ text: this.existing ? t('Save', '保存') : t('Add', '添加') });
+    submit.createEl('kbd', { text: commandKey === 'Command' ? '⌘ S' : 'Ctrl S' });
     form.addEventListener('submit', (event) => { event.preventDefault(); void persist(); });
     form.addEventListener('keydown', (event) => {
       if (!event.isComposing && event.key === 'Enter' && (event.metaKey || event.altKey || event.ctrlKey)) {
@@ -129,11 +436,18 @@ export class TaskDialog extends Modal {
         void persist();
       }
     });
-    const persist = async () => {
+    const changed = () => title.value.trim() !== originalTitle || !sameSchedule(schedule, originalSchedule) ||
+      repeat.read() !== originalRepeat || readLabel.changed() || !!children?.existingChanged();
+    const persist = async (keepOpen = false) => {
       if (submit.disabled) return;
       error.textContent = '';
+      if (this.existing && !changed() && !children?.hasAdditions()) {
+        if (!keepOpen) this.close();
+        return;
+      }
       const label = readLabel();
-      const description = title.value.trim().replace(/\s*\n\s*/g, ' ');
+      const submitted = title.value;
+      const description = submitted.trim().replace(/\s*\n\s*/g, ' ');
       const typed = taskTags(description);
       if (!label || typed.length > 1 || (typed.length && label.changed && label.selected &&
           typed[0].toLowerCase() !== label.selected.toLowerCase())) {
@@ -148,6 +462,7 @@ export class TaskDialog extends Modal {
       const draft: TaskEdit = {
         title: this.existing && !tagsChanged ? this.initial.title : [body, chosen && '#' + chosen].filter(Boolean).join(' '),
         editorDescription: this.existing ? cleanTitle : undefined,
+        titleOnly: this.initial.titleOnly,
         start: schedule.start, end: schedule.end,
         status: this.initial.status,
         replaceTagSuffixes: Boolean(this.existing && tagsChanged),
@@ -162,19 +477,59 @@ export class TaskDialog extends Modal {
       const extra: NonNullable<TaskEdit['extra']> = {};
       const recurrence = repeat.read();
       if (recurrence !== originalRepeat) extra.repeat = recurrence || null;
-      submit.disabled = true;
+      submit.disabled = remove.disabled = true;
       try {
+        const childDraft = children?.read();
+        const items = childDraft?.items;
+        draft.status = children?.parentStatus() ?? draft.status;
+        if (items?.some(item => !item.removed && !(item.editorDescription ?? childName(item, controls?.settings.taskPrefix)).trim())) {
+          error.textContent = t('Enter a subtask title.', '请输入子任务标题。');
+          return;
+        }
         await readLabel.flush();
-        await this.save({ ...draft, extra });
-        this.close();
+        let written: Entry | undefined;
+        await this.save({ ...draft, extra, ...(items && {children: items}) }, keepOpen ? entry => { written = entry; } : undefined);
+        if (!keepOpen) { this.close(); return; }
+        originalTitle = cleanTitle;
+        originalSchedule = draft;
+        originalRepeat = recurrence;
+        if (written && controls) {
+          const entry = written;
+          controls.entry = entry;
+          this.existing = entry.task;
+          originalSchedule = savedSchedule(entry.task);
+          originalTitle = editorTaskDescription(entry.task, controls.settings.taskPrefix, draft.titleOnly);
+          this.initial = { ...originalSchedule, title: withoutTaskPrefix(entry.task.title, controls.settings.taskPrefix),
+            status: entry.task.status, titleOnly: draft.titleOnly };
+          this.save = (edit, onSaved) => controls.store.edit(entry, edit, false, undefined, onSaved);
+          this.remove = () => controls.store.delete(entry);
+          this.setTitle(t('Edit task', '编辑任务'));
+          submitCaption.textContent = t('Save', '保存');
+          childDraft?.saved(entry.task);
+          refreshRemove();
+          refreshDates(sameSchedule(schedule, draft) ? originalSchedule : schedule);
+          readLabel.saved(taskTags(entry.task, controls.settings.taskPrefix), label.selected);
+        }
+        if (title.value === submitted && submitted !== originalTitle) title.value = originalTitle;
+        tint();
+        return true;
       } catch (failure) {
         error.textContent = failure instanceof Error ? failure.message : String(failure);
-      } finally { submit.disabled = false; }
+      } finally { submit.disabled = remove.disabled = false; }
     };
+    this.blankClick = bindTaskSave(this, form, submit, {
+      title,
+      save: persist,
+      changed,
+      autoSave: children?.hasAdditions,
+      dragging: () => this.childDrag.active,
+    });
     if (!this.existing) title.focus();
   }
 
   onClose() {
+    this.blankClick?.abort();
+    this.childDrag.cancel();
     this.contentEl.empty();
   }
 }
@@ -214,29 +569,101 @@ export class CreateJournalDialog extends Modal {
   }
 }
 
+type DeleteAction = () => Promise<void | boolean>;
+type BatchScope = 'task' | 'main' | 'mixed' | 'blocks';
+
 export class DeleteDialog extends Modal {
-  constructor(app: App, private taskTitle: string | string[], private confirm: () => Promise<void | boolean>) { super(app); }
+  private constructor(app: App, private taskTitle: string | string[], private confirm: DeleteAction,
+    private scopeOfDeletion: BatchScope | 'parent' | 'both', private preference?: DeletionHost) { super(app); }
+
+  static single(app: App, host: DeletionHost | undefined, task: Task | undefined, remove: DeleteAction,
+    options: { title?: string; fromSlot?: boolean; draftChildren?: boolean } = {}) {
+    // Inspect the saved task even if the editor has hidden or removed some children.
+    const nested = !!task?.children?.length;
+    const legacy = options.fromSlot || (task && !slots(task).next().done);
+    const scope = legacy ? (nested ? 'both' : 'main') : nested ? 'parent' : 'task';
+    const preference = task && scope === 'task' && !options.draftChildren ? host : undefined;
+    if (preference?.settings.confirmTaskDeletion === false) {
+      void remove().catch(DeleteDialog.reportError);
+      return;
+    }
+    new DeleteDialog(app, options.title ?? task?.title ?? '', remove, scope, preference).open();
+  }
+
+  static batch(app: App, titles: string[], remove: DeleteAction, scope: BatchScope) {
+    new DeleteDialog(app, titles, remove, scope).open();
+  }
+
+  private static reportError(error: unknown) {
+    new Notice(error instanceof Error ? error.message : String(error));
+  }
+
   onOpen() {
+    const main = ['main', 'parent', 'both'].includes(this.scopeOfDeletion);
+    const blocks = this.scopeOfDeletion === 'blocks';
     if (Array.isArray(this.taskTitle)) {
       const count = this.taskTitle.length;
-      this.setTitle(t(`Delete ${count} tasks?`, `删除选中的 ${count} 项任务？`));
+      this.setTitle(blocks ? t(`Remove ${count} time blocks?`, `取消选中的 ${count} 个子任务？`)
+        : main ? t(`Delete ${count} main tasks?`, `删除选中的 ${count} 项主任务？`)
+        : t(`Delete ${count} tasks?`, `删除选中的 ${count} 项任务？`));
       const list = this.contentEl.createEl('ul');
       for (const title of this.taskTitle) list.createEl('li', { text: title });
-      this.contentEl.createEl('p', { text: t('This removes these tasks from their Markdown notes.', '这会从 Markdown 笔记中删除以上任务。') });
     } else {
-      this.setTitle(t('Delete task?', '删除任务？'));
+      this.setTitle(main ? t('Delete main task?', '删除主任务？') : t('Delete task?', '删除任务？'));
       this.contentEl.createEl('p', { text: this.taskTitle });
-      this.contentEl.createEl('p', { text: t('This removes the task line from its Markdown note.', '这会从 Markdown 笔记中删除这行任务。') });
     }
-    const footer = this.contentEl.createDiv({ cls: 'modal-button-container' });
+    this.contentEl.createEl('p', { text: this.deletionMessage() });
+    const footer = this.contentEl.createDiv({ cls: 'modal-button-container ecn-delete-footer' });
+    let checkbox: HTMLInputElement | undefined;
+    if (this.preference) {
+      const label = footer.createEl('label', { cls: 'ecn-delete-skip', attr: {
+        title: t('Restore in Settings → EssorN Calendar → Confirm before deleting a task',
+          '可在「设置 → EssorN Calendar → 删除任务前确认」中恢复'),
+      } });
+      checkbox = label.createEl('input', { type: 'checkbox' });
+      label.createSpan({ text: t("Don't ask again", '不再提示') });
+    }
     footer.createEl('button', { text: t('Cancel', '取消') }).addEventListener('click', () => this.close());
-    const button = footer.createEl('button', { text: t('Delete', '删除'), cls: 'mod-warning' });
-    button.addEventListener('click', () => {
+    const button = footer.createEl('button', { text: blocks ? t('Remove blocks', '取消子任务') : t('Delete', '删除'), cls: 'mod-warning' });
+    button.addEventListener('click', async () => {
+      if (button.disabled) return;
       button.disabled = true;
-      void this.confirm().then(saved => { if (saved !== false) this.close(); }).catch((error: unknown) => {
-        new Notice(error instanceof Error ? error.message : String(error));
-      }).finally(() => { button.disabled = false; });
+      const remember = checkbox?.checked;
+      if (checkbox) checkbox.disabled = true;
+      try {
+        if (await this.confirm() === false) return;
+        this.close();
+        if (remember && this.preference) {
+          try { await this.preference.setConfirmTaskDeletion(false); }
+          catch { new Notice(t('Task deleted. Could not save the confirmation setting.', '任务已删除，未能保存确认设置。')); }
+        }
+      } catch (error) { DeleteDialog.reportError(error); }
+      finally {
+        button.disabled = false;
+        if (checkbox) checkbox.disabled = false;
+      }
     });
+  }
+  private deletionMessage() {
+    if (this.scopeOfDeletion === 'parent') {
+      return t('The subtasks will remain in the note as independent tasks.', '删除主任务后，子任务会保留在笔记中，成为独立任务。');
+    }
+    if (this.scopeOfDeletion === 'both') {
+      return t('Subtasks will become independent tasks. All legacy time blocks will be removed.',
+        '删除主任务后，子任务会保留为独立任务，旧版时段会全部移除。');
+    }
+    if (this.scopeOfDeletion === 'blocks') {
+      return t('Only the selected time blocks will be removed. Their main tasks will be kept.', '只移除选中的时段，保留主任务和其他时段。');
+    }
+    if (this.scopeOfDeletion === 'main') {
+      return t('Deleting a main task removes all its time blocks across all dates.', '删除主任务会同时移除它在所有日期的时段。');
+    }
+    if (this.scopeOfDeletion === 'mixed') {
+      return t('Only the selected time blocks will be removed. Other selected tasks will be deleted from their notes.',
+        '标有【时段】的项目只移除当天时段，保留主任务。其余选中任务将从笔记中删除。');
+    }
+    return Array.isArray(this.taskTitle) ? t('This removes these tasks from their Markdown notes.', '这会从 Markdown 笔记中删除以上任务。')
+      : t('This removes the task line from its Markdown note.', '这会从 Markdown 笔记中删除这行任务。');
   }
   onClose() { this.contentEl.empty(); }
 }
@@ -274,10 +701,11 @@ export class RangePopover {
   private saving = false;
 
   constructor(private anchor: HTMLElement, private range: Range, private usual: Range,
-    private save: (range: Range, usual: Range) => Promise<void>, private dismissed: () => void) {}
+    private save: (range: Range, usual: Range, level: 1 | 2 | 3) => Promise<void>, private dismissed: () => void,
+    private level: 1 | 2 | 3 = 2) {}
 
   open(parent: HTMLElement, timeline: HTMLElement, openedWithMouse: boolean) {
-    const title = t('Timeline display range', '时间线显示范围');
+    const title = t('Schedule settings', '日程设置');
     const id = `ecn-range-${++nextRangePopoverId}`;
     const form = parent.createEl('form', { cls: 'ecn-range-popup', attr: {
       id, role: 'dialog', 'aria-labelledby': `${id}-title`, 'aria-busy': 'false',
@@ -291,6 +719,37 @@ export class RangePopover {
     const dismiss = heading.createEl('button', { cls: 'ecn-range-close clickable-icon', attr: { type: 'button', 'aria-label': closeLabel, title: closeLabel } });
     setIcon(dismiss, 'x');
     dismiss.addEventListener('click', () => this.close());
+
+    const filter = form.createDiv({cls: 'ecn-band-filter'});
+    const filterName = t('All-day tasks', '全天任务显示范围');
+    filter.createEl('strong', {text: filterName});
+    const track = filter.createDiv({cls:'ecn-band-track'});
+    const slider = track.createEl('input', {attr: {type: 'range', min: '1', max: '3', step: '1', 'aria-label': filterName}});
+    const dots = Array.from({length: 3}, () => track.createSpan({attr:{'aria-hidden':'true'}}));
+    const stops = filter.createDiv({cls: 'ecn-band-stops'});
+    const hint = filter.createDiv({cls: 'ecn-band-hint', attr: {'aria-live': 'polite'}});
+    const options = [t('Pending', '仅待办'), t('+ Day done', '＋子项已完成'), t('+ All done', '＋父项已完成')];
+    const detail = [t('Hide completed tasks and parents with all scheduled subtasks done today.', '隐藏已完成的父任务和当天子项已全部完成的任务。'),
+      t('Keep open parents even when all subtasks for the day are done.', '当天子项已做完，仍保留未结束的父任务。'),
+      t('Include completed parents as well.', '显示全部全天任务，包含已完成的父任务。')];
+    const choose = (value: number) => {
+      this.level = value === 1 || value === 3 ? value : 2;
+      slider.value = String(this.level);
+      track.style.setProperty('--ecn-fill', (this.level - 1) * 50 + '%');
+      dots.forEach((dot, i) => {
+        dot.toggleClass('is-past', i + 1 < this.level);
+        dot.toggleClass('is-selected', i + 1 === this.level);
+      });
+      slider.setAttribute('aria-valuetext', detail[this.level - 1]);
+      hint.setText(detail[this.level - 1]);
+      Array.from(stops.children).forEach((el, i) => el.setAttribute('aria-pressed', String(i === this.level - 1)));
+    };
+    options.forEach((text, i) => {
+      const stop = stops.createEl('button', { text, attr: {type: 'button'} });
+      stop.onclick = () => choose(i + 1);
+    });
+    slider.oninput = () => choose(Number(slider.value));
+    choose(this.level);
 
     const fields = form.createDiv({ cls: 'ecn-range-fields' });
     const select = (label: string, key: keyof Range, first: number) => {
@@ -348,7 +807,7 @@ export class RangePopover {
       this.saving = true;
       update();
       try {
-        await this.save(range, range.start === 0 && range.end === DAY_MINUTES ? this.usual : range);
+        await this.save(range, range.start === 0 && range.end === DAY_MINUTES ? this.usual : range, this.level);
       } catch (failure) {
         this.saving = false;
         update(t('Could not save. Try again.', '保存失败，请重试'));

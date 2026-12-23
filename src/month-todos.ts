@@ -1,22 +1,25 @@
-import { Menu, Notice, Scope, setIcon } from 'obsidian';
+import { Menu, Notice, Scope, setIcon, setTooltip } from 'obsidian';
 import type { App } from 'obsidian';
 import { language, t } from './labels.ts';
-import { entryDone, taskKey } from './layout.ts';
+import { allDayOn, entryDone, taskKey } from './layout.ts';
 import type { Entry } from './layout.ts';
+import type { OnTaskSaved } from './store.ts';
 import { editorTaskDescription, taskTags } from './markdown.ts';
 import { withMonthModifier } from './month.ts';
 import type { ScheduleSource } from './time-range-picker.ts';
 import { pickTodoDate } from './task-date-picker.ts';
+import { slotOn } from './slots.ts';
 import { calendarDate, clock, dateKey } from './time.ts';
 import type { DateKey } from './time.ts';
-import { todoSchedule, groupTodos, todoDateField, todoGroups, todoText } from './todos.ts';
+import { todoSchedule, groupTodos, todoDateField, todoGroups, todoSpan, todoText } from './todos.ts';
 import type { Todo, TodoDate, TodoGroup } from './todos.ts';
 import { todoCompletionBubble, todoRepeatHint } from './todo-repeat.ts';
+import { childProgress } from './subtasks.ts';
 
 export interface TodoRowActions extends ScheduleSource {
   title: (entry: Entry, row: HTMLElement) => string;
-  edit: (entry: Entry, title: string | undefined, date: TodoDate, complete: boolean) => Promise<void>;
-  editSlot?: (entry: Entry) => void;
+  edit: (entry: Entry, title: string | undefined, date: TodoDate, complete: boolean, onSaved?: OnTaskSaved) => Promise<void>;
+  openEditor?: (entry: Entry, anchor?: HTMLElement) => void;
   complete: (entry: Entry) => Promise<boolean | void>;
   open: (entry: Entry) => void;
   menu: (entry: Entry, event: MouseEvent) => void;
@@ -24,7 +27,7 @@ export interface TodoRowActions extends ScheduleSource {
 
 interface TodoActions extends TodoRowActions {
   entries: () => Iterable<Entry>;
-  add: (title: string, date: TodoDate) => Promise<boolean>;
+  add: (title: string, date: TodoDate, onSaved?: OnTaskSaved) => Promise<boolean>;
 }
 
 const headings = {
@@ -33,13 +36,37 @@ const headings = {
 };
 const dateLabel = new Intl.DateTimeFormat(language, { month: 'short', day: 'numeric' });
 const fullDateLabel = new Intl.DateTimeFormat(language, { year: 'numeric', month: 'short', day: 'numeric' });
+const monthDay = (day: DateKey) => Number(day.slice(5, 7)) + '/' + Number(day.slice(8));
+
+function sidebarDate(today: DateKey, day: DateKey, minute: number | null | undefined,
+  span: ReturnType<typeof todoSpan>, entry?: Entry): { text: string; tone?: 'slot' | 'last' } {
+  const active = entry
+    ? day >= today && (entry.task.start?.date ?? day) <= today && allDayOn(entry, today)
+    : span && span.first <= today && today <= span.last;
+  if (span && !active && day > today) return { text: monthDay(span.first) + '–' + monthDay(span.last) };
+  if (span && active) {
+    // Only the label follows today's allocation. Edits and completion still target the parent.
+    const slot = entry && slotOn(entry.task, today);
+    if (slot) return { text: clock(slot.start) + '–' + clock(slot.end), tone: 'slot' };
+    if (span.last === today) return { text: t('Last day', '最后一天'), tone: 'last' };
+    const deadline = monthDay(span.last);
+    return { text: t('Due ' + deadline, deadline + ' 截止') };
+  }
+  if (active || (day === today && minute == null)) return { text: t('All day', '全天') };
+  if (day === today && minute != null) return { text: clock(minute) };
+  const format = day.slice(0, 4) === today.slice(0, 4) ? dateLabel : fullDateLabel;
+  return { text: format.format(calendarDate(day)) };
+}
 
 // The sidebar and the workspace month view share one editing and saving path.
 export function createTodoRows(app: App, panel: HTMLElement, actions: TodoRowActions, update: () => void,
   add?: TodoActions['add']) {
-  // Obsidian can handle Mod+Enter before a textarea receives the DOM keydown.
-  let shortcut: { editor: HTMLTextAreaElement; scope: Scope } | undefined;
+  // Obsidian can handle save shortcuts before a textarea receives the DOM keydown.
+  let shortcut: { editor: HTMLTextAreaElement; scope: Scope; finishIfClean?: (target: Node) => void } | undefined;
   const drafts = new WeakMap<HTMLTextAreaElement, () => void>();
+  // Clicking a non-focusable area in an inactive window can skip focusout.
+  const clickAway = (event: MouseEvent) => shortcut?.finishIfClean?.(event.target as Node);
+  panel.addEventListener('click', clickAway);
   function releaseShortcut(editor?: HTMLTextAreaElement) {
     if (!shortcut || (editor && shortcut.editor !== editor)) return;
     app.keymap.popScope(shortcut.scope);
@@ -48,7 +75,8 @@ export function createTodoRows(app: App, panel: HTMLElement, actions: TodoRowAct
 
   function createRow(parent: HTMLElement, today: DateKey, todo?: Todo, scheduleLabel?: string) {
     const entry = todo?.entry;
-    const initialDay = todo ? todo.date ?? null : today;
+    let current = entry;
+    let initialDay: TodoDate = todo ? todo.date ?? null : today;
     let selected: TodoDate = initialDay;
     let input: HTMLTextAreaElement | undefined;
     let saving = false;
@@ -64,6 +92,16 @@ export function createTodoRows(app: App, panel: HTMLElement, actions: TodoRowAct
     row.toggleClass('is-done', done);
     const body = row.createDiv({ cls: 'ecn-todo-body' });
     const name = body.createEl('button', { cls: 'ecn-todo-title', text: title, attr: { type: 'button' } });
+    const span = entry && !scheduleLabel && !entry.slot ? todoSpan(entry.task) : undefined;
+    if (span) {
+      const badge = name.createSpan({ cls: 'ecn-todo-span' });
+      setIcon(badge.createSpan({ attr: { 'aria-hidden': 'true' } }), 'move-horizontal');
+      const days = t(span.days + ' days', span.days + '天');
+      badge.createSpan({ text: days });
+      const from = fullDateLabel.format(calendarDate(span.first));
+      const to = fullDateLabel.format(calendarDate(span.last));
+      setTooltip(badge, from + ' – ' + to + ' · ' + days);
+    }
     if (entry && !scheduleLabel && !done && !entry.slot) {
       const repeat = todoRepeatHint(entry.task, title, today);
       if (repeat) {
@@ -80,7 +118,8 @@ export function createTodoRows(app: App, panel: HTMLElement, actions: TodoRowAct
     const label = field === 'start' ? t('Start date', '开始日期') :
       field === 'scheduled' ? t('Scheduled date', '计划日期') : t('Due date', '截止日期');
     const showDate = () => {
-      const { start, end } = todoSchedule(selected);
+      const schedule = todoSchedule(selected);
+      const { start, end } = schedule;
       const day = end?.date;
       const minute = typeof selected === 'object' ? start?.minute : todo?.minute;
       date.empty();
@@ -89,11 +128,16 @@ export function createTodoRows(app: App, panel: HTMLElement, actions: TodoRowAct
         date.setAttribute('aria-label', t('Change date and time', '修改日期和时间') + ' · ' + scheduleLabel);
         return;
       }
-      date.setAttribute('aria-label', day ? label + ' ' + day : t('Set date', '设置日期'));
-      if (!day) { setIcon(date, 'calendar-plus'); return; }
-      const format = day.slice(0, 4) === today.slice(0, 4) ? dateLabel : fullDateLabel;
-      const text = day !== today ? format.format(calendarDate(day)) :
-        minute != null ? clock(minute) : headings.today;
+      if (!day) {
+        date.setAttribute('aria-label', t('Set date', '设置日期'));
+        setIcon(date, 'calendar-plus');
+        return;
+      }
+      const { text, tone } = sidebarDate(today, day, minute, entry ? span : todoSpan(schedule), entry);
+      const detail = tone === 'slot' ? headings.today + ' ' + text : text;
+      date.setAttribute('aria-label', label + ' ' + day + ' · ' + detail);
+      date.toggleClass('is-allocated', tone === 'slot');
+      date.toggleClass('is-last-day', tone === 'last');
       setIcon(date.createSpan({ cls: 'ecn-todo-date-icon', attr: { 'aria-hidden': 'true' } }), 'calendar-days');
       date.createSpan({ cls: 'ecn-todo-date-label', text });
     };
@@ -112,12 +156,15 @@ export function createTodoRows(app: App, panel: HTMLElement, actions: TodoRowAct
       else if (focused) name.focus({ preventScroll: true });
       update();
     };
-    const commit = async (complete = false, value = selected) => {
+    const commit = async (complete = false, value = selected, keepOpen = false) => {
       if (saving || picking) return;
       const text = input?.value.trim() ?? '';
       const description = text && text !== input?.defaultValue ? text : undefined;
       const unchanged = !description && value === initialDay;
-      if ((!entry && !text) || (unchanged && !complete)) { finish(); return; }
+      if ((!current && !text) || (unchanged && !complete)) {
+        if (!keepOpen) finish();
+        return;
+      }
       saving = true;
       row.addClass('is-editing');
       if (input) input.readOnly = true;
@@ -127,11 +174,18 @@ export function createTodoRows(app: App, panel: HTMLElement, actions: TodoRowAct
         if (description && taskTags(description.split('\n', 1)[0]).length > 1) {
           throw new Error(t('Enter just one task label.', '每个任务只能设置一个标签。'));
         }
-        if (entry) {
-          if (complete && unchanged) await actions.complete(entry);
-          else await actions.edit(entry, description, value, complete);
-        } else if (!add || !await add(text, value)) return;
-        finish();
+        const remember = keepOpen ? (saved: Entry) => { current = saved; } : undefined;
+        if (current) {
+          if (complete && unchanged) await actions.complete(current);
+          else await actions.edit(current, description, value, complete, remember);
+        } else if (!add || !await add(text, value, remember)) return;
+        if (keepOpen && input && current && input.doc.activeElement === input) {
+          input.defaultValue = text;
+          initialDay = value;
+          if (shortcut?.editor === input) shortcut.finishIfClean = target => {
+            if (!saving && !picking && input && !row.contains(target) && input.value.trim() === input.defaultValue) finish();
+          };
+        } else finish();
       } catch (failure) {
         if (!row.isConnected) {
           new Notice(failure instanceof Error ? failure.message : String(failure));
@@ -143,7 +197,7 @@ export function createTodoRows(app: App, panel: HTMLElement, actions: TodoRowAct
       } finally {
         saving = false;
         check.checked = done;
-        check.disabled = !entry;
+        check.disabled = !current;
         date.disabled = false;
         if (input) input.readOnly = false;
       }
@@ -151,6 +205,7 @@ export function createTodoRows(app: App, panel: HTMLElement, actions: TodoRowAct
 
     const edit = (caret?: number) => {
       if (saving || input) return;
+      if (entry?.slot && actions.openEditor) { actions.openEditor(entry, name); return; }
       row.addClass('is-editing');
       name.hidden = true;
       const editor = body.createEl('textarea', { cls: 'ecn-todo-input', attr: {
@@ -163,9 +218,9 @@ export function createTodoRows(app: App, panel: HTMLElement, actions: TodoRowAct
       });
       editor.defaultValue = entry ? todoText(entry.task, editorTaskDescription(entry.task, actions.settings.taskPrefix, true)) : '';
       const scope = new Scope(app.scope);
-      scope.register(['Mod'], 'Enter', (event) => {
+      for (const key of ['Enter', 's']) scope.register(['Mod'], key, (event) => {
         if (event.target !== editor) return;
-        if (!event.isComposing) void commit();
+        if (!event.isComposing && !event.repeat) void commit(false, selected, key === 's');
         return false;
       });
       const bindShortcut = () => {
@@ -201,17 +256,17 @@ export function createTodoRows(app: App, panel: HTMLElement, actions: TodoRowAct
       if (saving || picking) return;
       // We open the picker here. A second click uses the button's native popover toggle.
       event.preventDefault();
-      if (entry?.slot && actions.editSlot) {
-        actions.editSlot(entry);
+      if (entry?.slot && actions.openEditor) {
+        actions.openEditor(entry, date);
         return;
       }
       picking = true;
       row.addClass('is-editing');
-      const current = entry ? { start: entry.task.start, end: entry.task.end } : todoSchedule(selected);
-      pickTodoDate(panel, date, current, actions, entry, (choice) => {
+      const schedule = current ? { start: current.task.start, end: current.task.end } : todoSchedule(selected);
+      pickTodoDate(panel, date, schedule, actions, current, (choice) => {
         picking = false;
         if (choice !== undefined) {
-          if (entry) { void commit(false, choice); return; }
+          if (current) { void commit(false, choice); return; }
           selected = choice;
           showDate();
         }
@@ -246,10 +301,15 @@ export function createTodoRows(app: App, panel: HTMLElement, actions: TodoRowAct
       drafts.get(editor)?.();
     }
   }
-  return { createRow, flushDrafts, dispose: () => releaseShortcut() };
+  return { createRow, flushDrafts, dispose: () => {
+    panel.removeEventListener('click', clickAway);
+    releaseShortcut();
+  } };
 }
 
 export function renderMonthTodos(app: App, panel: HTMLElement, actions: TodoActions, collapsed: Set<TodoGroup>) {
+  const expanded = new Set<string>();
+  const treeKey = (entry: Entry, line = entry.task.line) => JSON.stringify([entry.path, line]);
   const section = panel.createDiv({ cls: 'ecn-todos' });
   const header = section.createDiv({ cls: 'ecn-todo-head' });
   header.createEl('h3', { text: t('All tasks', '全部待办') });
@@ -299,7 +359,8 @@ export function renderMonthTodos(app: App, panel: HTMLElement, actions: TodoActi
     return { group, update(items: Todo[], today: DateKey) {
       // Retain focused controls and scroll position when unrelated notes are saved.
       const incoming = new Map(items.map((item) => [
-        taskKey(item.entry) + (item.entry.task.duplicateLines?.join(',') ?? ''), item,
+        taskKey(item.entry) + (item.entry.task.duplicateLines?.join(',') ?? '') +
+          (item.entry.task.children?.map(c => c.raw).join('\n') ?? ''), item,
       ]));
       // A save or an external edit can change the line key before the editor closes.
       // Keep a pending draft mounted until save succeeds or the user cancels.
@@ -318,6 +379,24 @@ export function renderMonthTodos(app: App, panel: HTMLElement, actions: TodoActi
         let row = rendered.get(key);
         if (!row) {
           row = createRow(rows, today, item);
+          const { entry } = item;
+          if (entry.task.parentLine !== undefined) row.addClass('ecn-nested-todo');
+          if (entry.task.children?.length) {
+            const { done, total } = childProgress(entry.task);
+            const id = treeKey(entry);
+            const toggle = row.createEl('button', {cls:'ecn-expand-children', attr:{type:'button',
+              'aria-label': t('Toggle subtasks', '展开或收起子任务'), 'aria-expanded': String(expanded.has(id))}});
+            toggle.createSpan({text: done + '/' + total});
+            const arrow = toggle.createSpan();
+            setIcon(arrow, 'chevron-down');
+            toggle.onclick = event => {
+              event.stopPropagation();
+              if (expanded.has(id)) expanded.delete(id);
+              else expanded.add(id);
+              toggle.setAttribute('aria-expanded', String(expanded.has(id)));
+              update();
+            };
+          }
           rendered.set(key, row);
           rowsByEntry.set(item.entry, row);
         }
@@ -328,13 +407,30 @@ export function renderMonthTodos(app: App, panel: HTMLElement, actions: TodoActi
   });
   const empty = list.createDiv({ cls: 'ecn-todo-empty', text: t('No open tasks', '暂无待办') });
   const update = () => {
+    // A newly saved draft stays at the top until its editor loses focus.
+    if (list.querySelector(':scope > .ecn-todo-row.is-editing')) return;
     const today = dateKey(new Date());
     const grouped = groupTodos(actions.entries(), today);
+    const nested = new Map<string, Todo[]>();
+    const tree = new Set<string>();
+    for (const item of Object.values(grouped).flat()) {
+      const {entry} = item;
+      if (entry.task.children) tree.add(treeKey(entry));
+      if (entry.task.parentLine === undefined) continue;
+      const key = treeKey(entry, entry.task.parentLine);
+      const children = nested.get(key) ?? [];
+      children.push(item);
+      nested.set(key, children);
+    }
     let size = 0;
     for (const section of sections) {
-      const items = grouped[section.group];
+      const items = grouped[section.group].filter(({entry}) => entry.task.parentLine === undefined ||
+        !tree.has(treeKey(entry, entry.task.parentLine)));
       size += items.length;
-      section.update(items, today);
+      section.update(items.flatMap(item => {
+        const key = treeKey(item.entry);
+        return expanded.has(key) ? [item, ...nested.get(key) ?? []] : [item];
+      }), today);
     }
     if (total.textContent !== String(size)) total.textContent = String(size);
     if (empty.hidden !== (size > 0)) empty.hidden = size > 0;

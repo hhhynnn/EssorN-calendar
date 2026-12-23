@@ -7,7 +7,7 @@ import { applyPalette } from './palettes.ts';
 
 export function taskLabelPicker(parent: HTMLElement, labels: readonly TimelineLabel[], original: string[],
   editor?: { app: App; setLabels: (labels: TimelineLabel[]) => Promise<void> },
-  onSelect?: (label?: TimelineLabel) => void) {
+  onSelect?: (label: TimelineLabel | undefined, name: string) => void) {
   const section = parent.createDiv({ cls: 'ecn-task-tags' });
   const caption = t('Task label', '任务标签');
   const heading = section.createDiv({ cls: 'ecn-task-section-label ecn-field-caption', text: caption });
@@ -44,7 +44,7 @@ export function taskLabelPicker(parent: HTMLElement, labels: readonly TimelineLa
     const label = findLabel([value], labels);
     selected = label?.name ?? value;
     for (const [name, button] of items) button.setAttribute('aria-pressed', String(name === selected));
-    onSelect?.(label);
+    onSelect?.(label, selected);
   };
   const remove = (label: TimelineLabel) => {
     const index = labels.indexOf(label);
@@ -165,6 +165,14 @@ export function taskLabelPicker(parent: HTMLElement, labels: readonly TimelineLa
     return { selected, changed: selected !== initial() };
   };
   return Object.assign(read, {
+    changed: () => selected !== initial() || !!input?.value.trim(),
+    saved(tags: string[], submitted: string) {
+      original = tags;
+      if (selected === submitted && !input && selected !== initial()) {
+        selected = initial();
+        render();
+      }
+    },
     flush: () => pending,
     cancelInput() {
       if (!input) return false;

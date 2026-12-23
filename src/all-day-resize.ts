@@ -4,6 +4,7 @@ import type { allDaySizing } from './layout.ts';
 import { clamp } from './time.ts';
 
 interface DividerActions {
+  continuous?: boolean;
   total: () => number;
   blocked: () => boolean;
   start: () => void;
@@ -87,7 +88,7 @@ export class AllDayDivider {
     handle.win.addEventListener('pointermove', event => {
       if (event.pointerId !== id) return;
       if (event.pointerType === 'mouse' && !(event.buttons & 1)) return this.cancel();
-      if (!moved && Math.abs(event.clientY - down.clientY) < DRAG_PIXELS) return;
+      if (!moved && Math.abs(event.clientY - down.clientY) < (this.actions.continuous ? 1 : DRAG_PIXELS)) return;
       moved = true;
       this.root.toggleClass('ecn-band-sizing', true);
       this.setHeight(height(event));

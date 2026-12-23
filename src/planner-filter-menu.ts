@@ -55,6 +55,7 @@ export function openPlannerFilter(anchor: HTMLElement, filter: PlannerFilter,
     const btn = button(states, 'ef-status', statusNames[status]);
     icon(btn, 'check');
     btn.onclick = () => {
+      close(true);
       if (filter.status === status) return;
       filter.status = status;
       changed();

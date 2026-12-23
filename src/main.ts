@@ -44,6 +44,7 @@ export default class EssorNCalendar extends Plugin {
         saved.weekHourHeight > 0 && saved.weekHourHeight <= maxHour) ? saved.weekHourHeight : undefined,
       weekAllDayRows: rowLimit(saved?.weekAllDayRows),
       sidebarAllDayRows: rowLimit(saved?.sidebarAllDayRows),
+      sidebarAllDayLevel: saved?.sidebarAllDayLevel === 1 || saved?.sidebarAllDayLevel === 3 ? saved.sidebarAllDayLevel : 2,
       range,
       usual: usualRange(saved?.usual, range),
       heading: typeof saved?.heading === 'string' ? saved.heading : defaults.heading,
@@ -56,6 +57,7 @@ export default class EssorNCalendar extends Plugin {
       monthSettings: normalizeMonthSettings(saved?.monthSettings),
       taskPrefix: normalizeTaskPrefix(savedPrefix ?? marker?.taskPrefix),
       showTaskPrefix: (saved?.showTaskPrefix ?? marker?.showTaskPrefix) !== false,
+      confirmTaskDeletion: saved?.confirmTaskDeletion !== false,
     };
     if (marker?.taskPrefix !== undefined) {
       const { taskPrefix, showTaskPrefix } = this.preferences;
@@ -73,6 +75,7 @@ export default class EssorNCalendar extends Plugin {
     });
     this.registerView(parallelViewType, leaf => new ParallelView(leaf, {
       store: this.store, settings: this.preferences, linkFocus,
+      setConfirmTaskDeletion: value => this.setConfirmTaskDeletion(value),
       setLabels: labels => this.setLabels(labels),
       saveWeek: changes => this.saveSettings(changes),
     }));
@@ -80,7 +83,8 @@ export default class EssorNCalendar extends Plugin {
       this.registerView(viewTypes[kind], (leaf) => new CalendarView(leaf, {
         store: this.store, linkFocus,
         settings: this.preferences,
-        setHours: (range, usual) => this.setHours(range, usual),
+        setConfirmTaskDeletion: value => this.setConfirmTaskDeletion(value),
+        setHours: (range, usual, level) => this.setHours(range, usual, level),
         setAllDayRows: sidebarAllDayRows => this.saveSettings({ sidebarAllDayRows }),
         setLabels: (labels) => this.setLabels(labels),
         setOrder: (date, keys) => this.saveSettings(saved => ({
@@ -147,8 +151,8 @@ export default class EssorNCalendar extends Plugin {
     dialog.open();
   }
 
-  private async setHours(range: Range, usual: Range) {
-    await this.saveSettings({ range, usual });
+  private async setHours(range: Range, usual: Range, sidebarAllDayLevel: 1 | 2 | 3) {
+    await this.saveSettings({ range, usual, sidebarAllDayLevel });
     this.refreshParallel();
   }
 
@@ -162,6 +166,10 @@ export default class EssorNCalendar extends Plugin {
 
   setHeading(heading: string) {
     return this.saveSettings({ heading });
+  }
+
+  setConfirmTaskDeletion(confirmTaskDeletion: boolean) {
+    return this.saveSettings({ confirmTaskDeletion });
   }
 
   openLabels() {
@@ -304,6 +312,22 @@ class CalendarSettings extends PluginSettingTab {
         render: (setting) => {
           setting.addToggle((field) => field.setValue(this.plugin.preferences.showTaskPrefix !== false).onChange((showTaskPrefix) =>
             this.plugin.setTaskMarker({ showTaskPrefix }).catch((error: unknown) => this.settingError(error))));
+        },
+      },
+      {
+        name: t('Confirm before deleting a task', '删除任务前确认'),
+        aliases: [t("Don't ask again", '不再提示')],
+        desc: t('Turn off to delete a single task without asking. Deleting a parent with subtasks or multiple tasks always requires confirmation.',
+          '关闭后，单个普通任务会直接删除。删除含子任务的主任务或批量删除仍需确认。'),
+        render: setting => {
+          const current = () => this.plugin.preferences.confirmTaskDeletion !== false;
+          setting.addToggle(field => field.setValue(current()).onChange(async value => {
+            try { await this.plugin.setConfirmTaskDeletion(value); }
+            catch (error) {
+              field.setValue(current());
+              this.settingError(error);
+            }
+          }));
         },
       },
       {

@@ -38,9 +38,23 @@ export interface Task {
   tokens: Token[];
   tail: string;
   duplicateLines?: number[];
+  children?: Task[];
+  parentLine?: number;
+}
+export interface ChildEdit {
+  removed?: boolean;
+  legacyDate?: DateKey;
+  source?: Task;
+  inheritedCompletion?: boolean;
+  editorDescription?: string;
+  title: string;
+  status: string;
+  start: Stamp | null;
+  end: Stamp | null;
 }
 export type ExtraField = 'created' | 'scheduled' | 'completion' | 'cancelled' | 'repeat';
 export interface TaskEdit {
+  children?: ChildEdit[];
   title: string;
   continuation?: string[];
   start: Stamp | null;
@@ -263,7 +277,7 @@ function readContinuation(lines: string[], line: number): string[] {
   return result;
 }
 
-function taskLines(first: string, continuation?: string[]): string[] {
+export function taskLines(first: string, continuation?: string[]): string[] {
   if (!continuation?.length) return [first];
   const indent = contentIndent(first);
   const lines = [first];
@@ -296,6 +310,26 @@ export function parseTasks(text: string): Task[] {
     if (repeated) repeated.push(task);
     else occurrences.set(key, [task]);
   }
+  // Only explicitly split tasks own a list. Never infer a third level or
+  // make an ordinary nested checklist participate in completion updates.
+  for (let i = 0; i < tasks.length; i++) {
+    const parent = tasks[i];
+    if (parent.parentLine !== undefined || !parent.tail.includes('%%ecn-tree%%')) continue;
+    parent.children = [];
+    const base = taskIndent(parent);
+    let next = afterTask(parent);
+    let indent: string | undefined;
+    for (let j = i + 1; j < tasks.length; j++) {
+      const child = tasks[j];
+      const spaces = taskIndent(child);
+      if (child.line !== next || !spaces.startsWith(base) || spaces.length <= base.length ||
+          (indent && indent !== spaces)) break;
+      indent = spaces;
+      child.parentLine = parent.line;
+      parent.children.push(child);
+      next = afterTask(child);
+    }
+  }
   for (const repeated of occurrences.values()) {
     if (repeated.length < 2) continue;
     const lines = repeated.map((task) => task.line);
@@ -303,6 +337,9 @@ export function parseTasks(text: string): Task[] {
   }
   return tasks;
 }
+
+export function taskIndent(task: Task) { return /^[\t >]*/.exec(task.prefix)![0]; }
+export function afterTask(task: Task) { return task.line + (task.continuation?.length ?? 0) + 1; }
 
 function fieldText(style: Style, field: Field, value: string): string {
   if (style === 'dataview') return `[${completionFields[field] ?? field}:: ${value}]`;
@@ -509,7 +546,7 @@ export function currentLine(text: string, task: TaskLocation): number {
   return findCurrentLine(parseTasks(text), task);
 }
 
-function findCurrentLine(tasks: Task[], task: TaskLocation): number {
+export function findCurrentLine(tasks: Task[], task: TaskLocation): number {
   const matches = tasks.filter((candidate) => candidate.raw === task.raw &&
     candidate.continuation?.join('\n') === task.continuation?.join('\n'));
   const duplicates = task.duplicateLines;
@@ -543,10 +580,12 @@ export function revertTaskChange(text: string, change: TaskChange): string | nul
   return segments.join('');
 }
 
-export function replaceTaskLines(text: string, changes: Array<{
+export interface LineChange {
   task: Task; replacement: string | null; successor?: string | null; continuation?: string[];
+  append?: string[];
   capture?: (change: TaskChange) => void;
-}>): string {
+}
+export function replaceTaskLines(text: string, changes: LineChange[]): string {
   // Locate every task in the same snapshot before insertions or deletions shift lines.
   const tasks = parseTasks(text);
   const edits = changes.map(change => ({ ...change, line: findCurrentLine(tasks, change.task) }))
@@ -554,7 +593,7 @@ export function replaceTaskLines(text: string, changes: Array<{
   // Keep original line endings, including mixed CRLF/LF and the final newline.
   const segments = text.match(/[^\n]*(?:\n|$)/g) ?? [];
   const ending = (index: number) => /\r?\n$/.exec(segments[index])?.[0];
-  for (const [index, { task, line, replacement, successor, continuation = task.continuation, capture }] of edits.entries()) {
+  for (const [index, { task, line, replacement, successor, continuation = task.continuation, capture, append }] of edits.entries()) {
     if (edits[index - 1]?.line === line) throw new Error('Two selected items match the same task line.');
     const count = 1 + (task.continuation?.length ?? 0);
     if (replacement === null) {
@@ -571,6 +610,7 @@ export function replaceTaskLines(text: string, changes: Array<{
     if (add) tasks.push(next);
     const separator = ending(line) ?? (text.includes('\r\n') ? '\r\n' : '\n');
     const updated = taskLines(replacement, continuation);
+    if (append) updated.push(...append);
     const block = updated.map((raw, i) => {
       if (i === updated.length - 1) return raw;
       return raw + (i < count - 1 ? ending(line + i) : separator);
@@ -598,7 +638,8 @@ export function replaceTaskTimes(text: string, changes: Array<{ task: Task; draf
   return { text: segments.join(''), moved };
 }
 
-export function insertTask(text: string, task: string, heading: string, continuation?: string[], defaultSection = ''): string {
+export function insertTask(text: string, task: string, heading: string, continuation?: string[], defaultSection = '',
+  inserted?: (line: number) => void): string {
   const lastEnding = /\r?\n$/.exec(text)?.[0];
   const newline = lastEnding ?? (text.includes('\r\n') ? '\r\n' : '\n');
   const block = taskLines(task, continuation).join(newline);
@@ -631,11 +672,14 @@ export function insertTask(text: string, task: string, heading: string, continua
     while (insertion > headingLine + 1 && lines[insertion - 1].trim() === '') insertion--;
     const previous = segments[insertion - 1];
     const ending = /\r?\n$/.exec(previous)?.[0];
+    inserted?.(insertion);
     segments.splice(insertion, 0, `${ending ? '' : newline}${block}${ending ?? newline}`);
     return segments.join('');
   }
   const suffix = text === '' || /\r?\n\r?\n$/.test(text) ? '' : lastEnding ? newline : newline + newline;
   const title = marker ? wanted : defaultSection;
   const header = title ? `${/^#+\s|^%%/.test(title) ? title : `## ${title}`}${newline}` : '';
-  return `${text}${suffix}${header}${block}${newline}`;
+  const before = text + suffix + header;
+  inserted?.(before.split('\n').length - 1);
+  return before + block + newline;
 }

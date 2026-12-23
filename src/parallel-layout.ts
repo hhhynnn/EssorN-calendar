@@ -86,6 +86,18 @@ export type CardDrop =
   | { kind: 'all-day'; first: DateKey; last: DateKey }
   | { kind: 'blocked'; reason: 'outside' | 'occupied' };
 
+// Week columns show hour lines and half-hour guides, including the two ends
+// of a custom display range. Keep the opposite edge at its exact minute.
+function resizeToGuide(edge: 'start' | 'end', to: number, hours: Range, original: Range): Range {
+  const earliest = edge === 'end' ? Math.min(original.start + STEP, hours.end) : hours.start;
+  const latest = edge === 'start' ? Math.max(original.end - STEP, hours.start) : hours.end;
+  const target = clamp(to, earliest, latest);
+  const before = clamp(Math.floor(target / 30) * 30, hours.start, hours.end);
+  const after = clamp(Math.ceil(target / 30) * 30, hours.start, hours.end);
+  const minute = after > latest || (before >= earliest && target - before < after - target) ? before : after;
+  return { start: original.start, end: original.end, [edge]: minute };
+}
+
 export function cardDrop(action: CardAction, entry: Entry, from: GridPoint, to: GridPoint,
   hours: Range, inBand: boolean, fine: boolean): CardDrop | undefined {
   if (action === 'span') {
@@ -97,7 +109,8 @@ export function cardDrop(action: CardAction, entry: Entry, from: GridPoint, to: 
   const original = onDay(entry, from.date);
   if (!interval || !original) return;
   if (action === 'start' || action === 'end') {
-    const range = resizeRange(action, to.minute, hours, original, fine);
+    const range = fine ? resizeRange(action, to.minute, hours, original, true)
+      : resizeToGuide(action, to.minute, hours, original);
     if (range[action] === original[action]) return;
     return { kind: 'time', date: from.date, range };
   }

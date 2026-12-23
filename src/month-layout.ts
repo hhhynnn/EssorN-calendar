@@ -1,4 +1,4 @@
-import { dayEntry, entryDone, onDay, taskInterval, type Entry } from './layout.ts';
+import { countedEntries, dayEntry, entryDone, onDay, taskInterval, type Entry } from './layout.ts';
 import type { DaySpan, indexTasks } from './parallel-layout.ts';
 import { daysBetween } from './recurrence.ts';
 import { DAY_MINUTES, calendarWeeks, clamp, plusDays, shiftMonth, type DateKey, type WeekRule } from './time.ts';
@@ -85,14 +85,18 @@ export function layoutWeek(index: TaskIndex, dates: DateKey[], filter: Completio
   const spans = index.spans.filter(span => span.first <= dates[6] && span.last >= dates[0]);
   const days = dates.map(date => {
     const all = dayItems(index, date, spans);
+    const grouped = new Set(all.filter(item => item.span && item.entry.task.children && matchesStatus(item.entry, filter))
+      .map(item => JSON.stringify([item.entry.path, item.entry.task.line])));
     const matches = all.map(item => matchesStatus(item.entry, filter) ? item : dailyItem(item, date))
-      .filter(item => matchesStatus(item.entry, filter));
+      .filter(item => matchesStatus(item.entry, filter) &&
+        (item.entry.task.parentLine === undefined || !grouped.has(JSON.stringify([item.entry.path, item.entry.task.parentLine]))));
     return { all, matches };
   });
   const bars: { span: DaySpan; left: number; right: number; lane: number }[] = [];
   const reserved = dates.map(() => 0), shown = dates.map(() => 0);
   // A bar can fill the last row only when every day it covers fits without a "more" button.
-  const visible = spans.filter(span => matchesStatus(span.entry, filter))
+  const matched = new Set(days.flatMap(day => day.matches.map(item => item.span)));
+  const visible = spans.filter(span => matched.has(span))
     .sort((a, b) => Number(entryDone(a.entry)) - Number(entryDone(b.entry))
       || Number(a.first === a.last) - Number(b.first === b.last));
   for (const span of visible) {
@@ -114,7 +118,8 @@ export function layoutWeek(index: TaskIndex, dates: DateKey[], filter: Completio
     const remaining = matches.length - shown[i];
     const needsMore = remaining > space || timed.length < remaining;
     const picks = timed.slice(0, needsMore ? Math.max(0, space - 1) : space);
-    return { date, total: all.length, done: all.filter(item => entryDone(dayEntry(item.entry, date))).length,
+    const counted = countedEntries(all.map(item => item.entry), date);
+    return { date, total: counted.length, done: counted.filter(entry => entryDone(dayEntry(entry, date))).length,
       picks, offset: reserved[i], extra: remaining - picks.length };
   });
   return { cells, bars };

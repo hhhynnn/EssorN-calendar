@@ -93,13 +93,10 @@ function action(host: HTMLElement, text: string, cls: string, run: () => void, p
 export function taskRepeatEditor(form: HTMLElement, app: App, original: string, day: () => DateKey) {
   let rule = original;
   const row = form.createDiv({ cls: 'ecn-repeat' });
-  const heading = row.createDiv({ cls: 'ecn-repeat-heading' });
-  setIcon(heading.createSpan(), 'repeat-2');
-  heading.createSpan({ text: t('Repeat', '重复') });
   const apply = (next: string) => { rule = next; refresh(); };
   const toggle = action(row, '', 'ecn-repeat-toggle', () => new RepeatDialog(app, rule, day(), apply).open());
+  setIcon(toggle.createSpan(), 'repeat-2');
   const text = toggle.createSpan({ cls: 'ecn-repeat-summary' });
-  setIcon(toggle.createSpan(), 'chevron-right');
   const clear = action(row, '', 'ecn-repeat-clear', () => apply(''));
   clear.setAttribute('aria-label', t('Clear repeat', '清除重复'));
   setIcon(clear, 'x');

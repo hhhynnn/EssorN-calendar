@@ -10,7 +10,8 @@ test('all vault tasks appear once, in the order of their due, scheduled or start
   const entries = [
     ...note('A.md', [
       '- [ ] No date ➕ 2020-01-01',
-      '- [ ] Tomorrow 🛫 2026-12-15 ⏳ 2026-12-16 📅 2026-12-18',
+      '- [ ] In progress until tomorrow 🛫 2026-12-15 ⏳ 2026-12-16 📅 2026-12-18',
+      '- [ ] Future 📅 2026-12-19',
       '- [ ] Date only 📅 2026-12-17',
       '- [/] In progress ⏳ 2026-12-17 09:00',
       '- [ ] Timed 🛫 2026-12-17 08:20 📅 2026-12-17 12:00',
@@ -32,13 +33,43 @@ test('all vault tasks appear once, in the order of their due, scheduled or start
   assert.deepEqual(groups.overdue.map(({ entry }) => entry.task.title), ['Start only', 'Overdue']);
   assert.deepEqual(groups.today.map(({ entry, minute }) => [entry.task.title, minute]), [
     ['Midnight', 0], ['Overnight', 60], ['Timed', 500], ['In progress', 540], ['Date only', null],
+    ['In progress until tomorrow', null],
   ]);
-  assert.deepEqual(groups.later.map(({ entry }) => entry.task.title), ['Tomorrow']);
+  assert.deepEqual(groups.later.map(({ entry }) => entry.task.title), ['Future']);
   assert.deepEqual(groups.undated.map(({ entry }) => entry.task.title), ['No date', 'Identical', 'Identical']);
   const tomorrow = groupTodos(entries, '2026-12-18');
   assert.equal(tomorrow.overdue.length, 7);
-  assert.equal(tomorrow.today[0].entry.task.title, 'Tomorrow');
+  assert.equal(tomorrow.today[0].entry.task.title, 'In progress until tomorrow');
   assert.equal(tomorrow.undated.length, 3);
+});
+
+test('an all-day span appears once in Today from start through deadline without changing its dates', () => {
+  const line = '- [ ] Exhibition 🛫 2026-12-30 📅 2027-01-02';
+  const entries = note('A.md', [line]);
+  for (const [day, expected] of [
+    ['2026-12-29', 'later'], ['2026-12-30', 'today'], ['2026-12-31', 'today'],
+    ['2027-01-01', 'today'], ['2027-01-02', 'today'], ['2027-01-03', 'overdue'],
+  ] as const) {
+    const groups = groupTodos(entries, day);
+    assert.equal(Object.values(groups).flat().length, 1);
+    const [item] = groups[expected];
+    assert.equal(item.date, '2027-01-02');
+    const edit = editTodo(item.entry.task, 'Show', item.date!);
+    assert.equal(editTaskFields(item.entry.task, edit, day), line.replace('Exhibition', 'Show'));
+  }
+});
+
+test('only intervals that qualify for the all-day list move into Today before their deadline', () => {
+  const groups = groupTodos(note('A.md', [
+    '- [ ] Full day 🛫 2026-12-17 09:00 📅 2026-12-18 09:00',
+    '- [ ] Overnight 🛫 2026-12-17 23:00 📅 2026-12-18 01:00',
+    '- [ ] Future 🛫 2026-12-18 📅 2026-12-20',
+    '- [ ] Scheduled [scheduled:: 2026-12-16] [due:: 2026-12-19]',
+    '- [x] Finished 🛫 2026-12-16 📅 2026-12-19',
+    '- [-] Cancelled 🛫 2026-12-16 📅 2026-12-19',
+  ]), today);
+  assert.deepEqual(groups.today.map(item => item.entry.task.title), ['Full day', 'Scheduled']);
+  assert.deepEqual(groups.later.map(item => item.entry.task.title), ['Overnight', 'Future']);
 });
 
 test('inline edits preserve time, task format and other Markdown fields', () => {

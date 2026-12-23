@@ -1,5 +1,5 @@
 import { DRAG_PIXELS, HOLD_MS } from './gestures.ts';
-import { dropRange, type Entry } from './layout.ts';
+import { dropRange, placementRange, type Entry } from './layout.ts';
 import { t } from './labels.ts';
 import { clock, type DateKey, type Range } from './time.ts';
 
@@ -7,17 +7,28 @@ interface Target {
   show: () => () => void;
   commit: () => void;
 }
-type HitTest = (entry: Entry, x: number, y: number) => Target | undefined;
+// A child being edited has no durable line until the user saves the dialog.
+interface DraftDrop {
+  duration: () => number;
+  schedule: (date: DateKey, range: Range) => void;
+  revealGrid: () => void;
+  listTarget?: (x: number, y: number) => Target | undefined;
+}
+type HitTest = (entry: Entry | DraftDrop, x: number, y: number) => Target | undefined;
 const targets = new WeakMap<Element, HitTest>();
 
-export function registerDrop(area: HTMLElement, hit: HitTest) {
+export function registerDrop(area: HTMLElement, hit: (entry: Entry, x: number, y: number) => Target | undefined) {
+  registerTimeDrop(area, (entry, x, y) => 'task' in entry ? hit(entry, x, y) : undefined);
+}
+
+export function registerTimeDrop(area: HTMLElement, hit: HitTest) {
   area.dataset.ecnDrop = '';
   targets.set(area, hit);
 }
 
-export function timeTarget(plane: HTMLElement, entry: Entry, date: DateKey, minute: number, hours: Range,
-  y: (time: number) => string, save: (range: Range) => void): Target {
-  const range = dropRange(entry, date, minute, hours);
+export function timeTarget(plane: HTMLElement, entry: Entry | DraftDrop, date: DateKey, minute: number, hours: Range,
+  y: (time: number) => string, save: (source: Entry, range: Range) => void): Target {
+  const range = 'task' in entry ? dropRange(entry, date, minute, hours) : placementRange(minute, hours, entry.duration());
   return {
     show() {
       const ghost = plane.createDiv({ cls: 'ecn-time-drop', text: range ? clock(range.start) + '–' + clock(range.end)
@@ -27,7 +38,11 @@ export function timeTarget(plane: HTMLElement, entry: Entry, date: DateKey, minu
       if (range) ghost.style.bottom = 'calc(100% - ' + y(range.end) + ')';
       return () => ghost.remove();
     },
-    commit() { if (range) save(range); },
+    commit() {
+      if (!range) return;
+      if ('task' in entry) save(entry, range);
+      else entry.schedule(date, range);
+    },
   };
 }
 
@@ -56,7 +71,7 @@ export class AllDayGesture {
     if (active) this.finish();
   }
 
-  bind(source: HTMLButtonElement, entry: Entry, actions: Actions) {
+  bind(source: HTMLButtonElement, entry: Entry | DraftDrop, actions: Actions) {
     source.addEventListener('click', event => {
       if (!event.detail && !this.active) actions.toggle();
     });
@@ -82,12 +97,17 @@ export class AllDayGesture {
       const point = (event: PointerEvent) => {
         clear?.();
         const { clientX: x, clientY: y } = event;
-        const area = doc.elementFromPoint(x, y)?.closest('[data-ecn-drop]');
-        const target = area && targets.get(area)?.(entry, x, y);
+        let target = 'listTarget' in entry ? entry.listTarget?.(x, y) : undefined;
+        if (!target) {
+          if ('revealGrid' in entry) entry.revealGrid();
+          const area = doc.elementFromPoint(x, y)?.closest('[data-ecn-drop]');
+          target = area ? targets.get(area)?.(entry, x, y) : undefined;
+        }
         clear = target?.show();
         return target;
       };
       const mark = () => {
+        if ('revealGrid' in entry && !entry.listTarget) entry.revealGrid();
         source.addClass('is-drag-source');
         doc.body.addClass('ecn-placing');
       };

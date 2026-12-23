@@ -1,16 +1,17 @@
 import { ItemView, Menu, Notice, setIcon, setTooltip } from 'obsidian';
 import type { HoverPopover, TAbstractFile, TFile, WorkspaceLeaf, ViewStateResult } from 'obsidian';
 import { TimelineLabelsDialog } from './label-dialog.ts';
-import { CreateJournalDialog, DeleteDialog, RangePopover, TaskDialog, TaskNoteNameDialog, taskControls } from './dialogs.ts';
+import { CreateJournalDialog, DeleteDialog, RangePopover, TaskDialog, TaskNoteNameDialog, openTaskEditor, taskControls, type DeletionHost } from './dialogs.ts';
 import { DRAG_PIXELS, HOLD_MS, TOUCH_HOLD_MS, cardClickMode, cardCreationRange, creationRange, dragPlacement, extendSlot, groupDelta, marqueeBounds, pickGesture, placeTaskInterval, resizeRange, slotAt, touchesCard } from './gestures.ts';
 import type { CardClickMode, Gesture } from './gestures.ts';
 import { chinese, language, t, timelineOpenKey } from './labels.ts';
-import { AllDayGesture, registerDrop, timeTarget } from './all-day-drag.ts';
+import { AllDayGesture, registerDrop, registerTimeDrop, timeTarget } from './all-day-drag.ts';
+import { drawChildProgress } from './task-card.ts';
 import { AllDayDivider } from './all-day-resize.ts';
-import { SlotEditor } from './task-date-picker.ts';
-import { allDayKeys, arrange, allDayOn, dayEntry, entryDone, laneGeometry, onDay, orderedAllDay, sidebarBand, taskInterval, taskKey, timelineTicks } from './layout.ts';
+import type { EditAnchor } from './subtask-dialog.ts';
+import { allDayLevel, countedEntries, allDayKeys, arrange, allDayOn, dayEntry, entryDone, laneGeometry, onDay, orderedAllDay, sidebarBand, taskInterval, taskKey, timelineTicks } from './layout.ts';
 import type { Block, DayNoteTask, Entry, TaskInterval } from './layout.ts';
-import { fieldValue, isCancelled, isDone, taskTags, withoutTaskPrefix } from './markdown.ts';
+import { fieldValue, isCancelled, isDone, taskTags } from './markdown.ts';
 import { monthModifier, renderMonth, selectMonthNote } from './month.ts';
 import { renderMonthTodos } from './month-todos.ts';
 import { editTodo } from './todos.ts';
@@ -23,8 +24,8 @@ import { CardTooltip } from './task-tooltip.ts';
 import type { Draft, Task } from './markdown.ts';
 import { defaultLabels, findLabel } from './settings.ts';
 import type { Settings, TimelineLabel } from './settings.ts';
-import type { JournalDate, JournalPeriod, TaskStore } from './store.ts';
-import { DAY_MINUTES, ISO_WEEK, STEP, calendarDate, clamp, clock, compareStamp, dateKey, parseStamp, plusDays, shiftMonth, snap, stampAt, weekStart } from './time.ts';
+import type { JournalDate, JournalPeriod, OnTaskSaved, TaskStore } from './store.ts';
+import { DAY_MINUTES, ISO_WEEK, STEP, calendarDate, clamp, clock, compareStamp, dateKey, plusDays, shiftMonth, snap, stampAt, weekStart } from './time.ts';
 import type { DateKey, Range, Stamp } from './time.ts';
 import { viewTypes, type CalendarKind } from './sidebar.ts';
 
@@ -33,12 +34,11 @@ const minimumSlotHeight = 10.86;
 const cardToggleDelay = 250;
 const cardOpenWindow = 500;
 const cardEdgeSelector = '.ecn-card-edge';
-interface CalendarHost {
+interface CalendarHost extends DeletionHost {
   syncDay: (day: DateKey) => void;
   store: TaskStore;
   linkFocus: (entry: Entry) => void;
-  settings: Settings;
-  setHours: (range: Range, usual: Range) => Promise<void>;
+  setHours: (range: Range, usual: Range, level: 1 | 2 | 3) => Promise<void>;
   setAllDayRows: (limit?: number) => Promise<void>;
   setOrder: (date: DateKey, keys: string[]) => Promise<void>;
   setLabels: (labels: TimelineLabel[]) => Promise<void>;
@@ -109,7 +109,6 @@ export class CalendarView extends ItemView {
   private cardMap = new Map<HTMLElement, Block>();
   private slotCards = new Map<HTMLElement, Block>();
   private readonly allDayId = `ecn-all-day-${crypto.randomUUID()}`;
-  private expandedAllDay?: DateKey;
   private allDaySection?: HTMLElement;
   private divider?: AllDayDivider;
   private rowLimit?: number;
@@ -189,7 +188,7 @@ export class CalendarView extends ItemView {
       if (!this.loaded) return;
       this.divider?.cancel();
       if (!this.root.isShown()) this.onHidden();
-      else if (!this.allDaySection?.inert) this.divider?.layout(this.rowLimit);
+      else this.divider?.layout(this.rowLimit);
     });
     visibility.observe(this.root);
     this.register(() => visibility.disconnect());
@@ -443,13 +442,13 @@ export class CalendarView extends ItemView {
     this.clearClickMove();
     this.clearHover();
     const { range, usual } = this.host.settings;
-    this.rangePopover = new RangePopover(anchor, range, usual, async (next, preferred) => {
-      await this.host.setHours(next, preferred);
+    this.rangePopover = new RangePopover(anchor, range, usual, async (next, preferred, level) => {
+      await this.host.setHours(next, preferred, level);
       this.refresh();
     }, () => {
       this.rangePopover = undefined;
       if (this.needsRefresh) this.root.win.requestAnimationFrame(() => { if (this.needsRefresh) this.refresh(); });
-    });
+    }, this.host.settings.sidebarAllDayLevel ?? 2);
     const pointerType = (event as PointerEvent).pointerType;
     this.rangePopover.open(actions, this.scroller, event.detail > 0 && (!pointerType || pointerType === 'mouse'));
   }
@@ -542,11 +541,11 @@ export class CalendarView extends ItemView {
         schedule: () => store.entries(),
         title: ({ task }) => this.taskTitle(task),
         settings,
-        add: (title, date) => this.addMonthTodo(panel, title, date),
-        edit: async (entry, title, date, complete) => {
+        add: (title, date, onSaved) => this.addMonthTodo(panel, title, date, onSaved),
+        edit: async (entry, title, date, complete, onSaved) => {
           const draft = editTodo(entry.task, title, date);
           if (complete) draft.status = 'x';
-          await store.edit(entry, draft, false, complete ? this.monthTodos?.completionFor(entry) : undefined);
+          await store.edit(entry, draft, false, complete ? this.monthTodos?.completionFor(entry) : undefined, onSaved);
         },
         complete: (entry) => this.perform(entry, () => store.status(entry, 'x', this.monthTodos?.completionFor(entry))),
         open: (entry) => { void this.run(() => store.open(entry)); },
@@ -560,7 +559,7 @@ export class CalendarView extends ItemView {
     }
   }
 
-  private async addMonthTodo(panel: HTMLElement, title: string, due: TodoDate) {
+  private async addMonthTodo(panel: HTMLElement, title: string, due: TodoDate, onSaved?: OnTaskSaved) {
     let dialog: CreateJournalDialog | undefined;
     try {
       return await this.host.store.addTodo(title, due, this.host.settings.heading, (name) => new Promise((respond) => {
@@ -570,7 +569,7 @@ export class CalendarView extends ItemView {
         }
         dialog = this.journalDialog = new CreateJournalDialog(this.app, name, 'day', respond);
         dialog.open();
-      }));
+      }), onSaved);
     } finally {
       if (dialog && this.journalDialog === dialog) {
         this.journalDialog = undefined;
@@ -596,8 +595,9 @@ export class CalendarView extends ItemView {
     const allDay = orderedAllDay(storedEntries.map(entry => allDayOn(entry, this.day)).filter(entry => entry !== null),
       this.host.settings.allDayOrder?.[this.day]);
     const tasks = [...entries, ...allDay];
-    const done = tasks.filter(entry => entryDone(dayEntry(entry, this.day))).length;
-    this.drawTimelineHeader(date, tasks.length, done, allDay, scroll.allDay);
+    const counted = countedEntries(tasks, this.day);
+    const done = counted.filter(entry => entryDone(dayEntry(entry, this.day))).length;
+    this.drawTimelineHeader(date, counted.length, done, allDay, scroll.allDay);
 
     const scroller = this.root.createDiv({ cls: 'ecn-scroll' });
     this.scroller = scroller;
@@ -668,11 +668,11 @@ export class CalendarView extends ItemView {
     this.plane.addEventListener('pointermove', (event) => { if (!this.pointer) this.showHoverSlot(event); });
     this.plane.addEventListener('lostpointercapture', (event) => this.cancelIfActive(event));
     this.plane.addEventListener('click', (event) => this.finishClickMove(event), { capture: true });
-    registerDrop(this.plane, (entry, x, y) => {
+    registerTimeDrop(this.plane, (entry, x, y) => {
       if (x < this.plane.getBoundingClientRect().left) return;
       const date = this.day;
       return timeTarget(this.plane, entry, date, this.minuteAt(y), hours, time => this.percent(time),
-        range => void this.perform(entry, () => this.host.store.placeAllDay(entry, date, range)));
+        (source, range) => void this.perform(source, () => this.host.store.placeAllDay(source, date, range)));
     });
     const clearSlot = () => { if (!this.pointer || this.pointer.cancelled === 'hover') this.drawPreview(); };
     this.plane.addEventListener('pointerleave', clearSlot);
@@ -799,12 +799,11 @@ export class CalendarView extends ItemView {
       progress.setText(t('No plans', '暂无安排'));
     }
     const tools = stats.createDiv({ cls: 'ecn-stats-tools' });
-    if (allDay.length) this.drawAllDay(tools, allDay, scrollTop);
-    else this.expandedAllDay = undefined;
+    this.drawAllDay(allDay, scrollTop);
 
     const hours = this.host.settings.range;
     const actions = tools.createDiv({ cls: 'ecn-actions' });
-    const label = `${t('Timeline display range', '时间线显示范围')} · ${clock(hours.start)}–${clock(hours.end)}`;
+    const label = `${t('Schedule settings', '日程设置')} · ${clock(hours.start)}–${clock(hours.end)}`;
     const range = this.iconButton(actions, 'settings', label, (event) => this.toggleRangePopover(range, actions, event));
     range.setAttribute('aria-haspopup', 'dialog');
     range.setAttribute('aria-expanded', 'false');
@@ -817,24 +816,21 @@ export class CalendarView extends ItemView {
     });
   }
 
-  private drawAllDay(tools: HTMLElement, entries: DayNoteTask[], scrollTop: number) {
-    const toggle = tools.createEl('button', { cls: 'ecn-all-day-toggle', attr: {
-      type: 'button', 'aria-controls': this.allDayId, 'data-ecn-focus': 'all-day',
-    } });
-    setIcon(toggle.createSpan({ cls: 'ecn-all-day-sun', attr: { 'aria-hidden': 'true' } }), 'sun');
-    const caption = toggle.createSpan();
-    const count = t(`All day ${entries.length}`, entries.length < 100 ? `全天 ${entries.length} 项` : `全天 ${entries.length}`);
-    setIcon(toggle.createSpan({ cls: 'ecn-all-day-arrow', attr: { 'aria-hidden': 'true' } }), 'chevron-down');
-
+  private drawAllDay(all: DayNoteTask[], scrollTop: number) {
+    const level = this.host.settings.sidebarAllDayLevel ?? 2;
+    const entries = all.filter(entry => allDayLevel(entry, this.day) <= level);
     const label = t('All day', '全天');
     const section = this.root.createEl('section', { cls: 'ecn-all-day', attr: { id: this.allDayId, 'aria-label': label } });
     this.allDaySection = section;
     const body = section.createDiv({ cls: 'ecn-all-day-body' });
-    body.createDiv({ cls: 'ecn-all-day-label', text: label });
+    const gutter = body.createDiv({ cls: 'ecn-all-day-label' });
+    gutter.createSpan({text: label});
+    gutter.createEl('small', {text: t(String(entries.length), entries.length + ' 项')});
     const rows = body.createDiv({ cls: 'ecn-all-day-rows' });
     this.divider = new AllDayDivider(this.root, section, sidebarBand, {
+      continuous: true,
       total: () => entries.length,
-      blocked: () => section.inert || !!this.pointer || this.allDayDrag.active,
+      blocked: () => !!this.pointer || this.allDayDrag.active,
       start: () => { this.clearClickMove(); this.clearHover(); },
       save: limit => {
         this.rowLimit = limit;
@@ -844,25 +840,13 @@ export class CalendarView extends ItemView {
       },
       flush: () => this.flushAllDay(),
     });
-    const setExpanded = (expanded: boolean) => {
-      this.expandedAllDay = expanded ? this.day : undefined;
-      section.inert = !expanded;
-      toggle.setAttribute('aria-expanded', String(expanded));
-      caption.setText(expanded ? t('Collapse', '收起全天') : count);
-      if (expanded && !rows.childElementCount) this.drawAllDayRows(rows, entries);
-      if (expanded) this.divider?.layout(this.rowLimit);
-    };
-    setExpanded(this.expandedAllDay === this.day);
+    if (entries.length) this.drawAllDayRows(rows, entries, all);
+    else rows.createDiv({cls: 'ecn-band-empty', text: all.length ? t('No matching tasks', '暂无匹配任务') : t('No all-day tasks', '暂无全天任务')});
+    this.divider.layout(this.rowLimit);
     rows.scrollTop = scrollTop;
-    toggle.addEventListener('click', () => {
-      if (this.allDayDrag.active || this.pointer || this.divider?.active) return;
-      this.clearHover();
-      setExpanded(section.inert);
-      rows.scrollTop = 0;
-    });
   }
 
-  private drawAllDayRows(rows: HTMLElement, entries: DayNoteTask[]) {
+  private drawAllDayRows(rows: HTMLElement, entries: DayNoteTask[], all: DayNoteTask[]) {
     registerDrop(rows, (entry, _x, y) => {
       const from = entries.indexOf(entry);
       if (from < 0) return;
@@ -878,10 +862,14 @@ export class CalendarView extends ItemView {
         show: () => { target.addClass(marker); return () => target.removeClass(marker); },
         commit: () => {
           if (at === from || at === from + 1) return;
-          const keys = allDayKeys(entries);
+          const order = allDayKeys(all);
+          const visible = new Set(entries);
+          const keys = order.filter((_, i) => visible.has(all[i]));
           const [key] = keys.splice(from, 1);
           keys.splice(at > from ? at - 1 : at, 0, key);
-          void this.run(() => this.host.setOrder(this.day, keys)).then(saved => { if (saved) this.refresh(); });
+          let index = 0;
+          const merged = order.map((key, i) => visible.has(all[i]) ? keys[index++] : key);
+          void this.run(() => this.host.setOrder(this.day, merged)).then(saved => { if (saved) this.refresh(); });
         },
       };
     });
@@ -896,6 +884,7 @@ export class CalendarView extends ItemView {
       const color = findLabel(tags, this.labels);
       styleTaskCard(button, isDone(task.status), color);
       drawAllDayContent(button, title, !!fieldValue(task, 'repeat'));
+      drawChildProgress(button, task, () => this.editTask(entry), allDayLevel(entry, this.day) === 2);
       const scheduled = dayEntry(entry, this.day);
       if (scheduled.slot) drawSlotMark(button, scheduled.slot, () => void this.perform(scheduled,
         () => this.host.store.status(scheduled, entryDone(scheduled) ? ' ' : 'x')));
@@ -1001,9 +990,9 @@ export class CalendarView extends ItemView {
       const pending = this.clicks.get(card);
       this.cancelClicks(card);
       if (!mode || event.button !== 0) return;
-      if (event.detail === 0 && mode === 'plain') { this.editTask(block); return; }
+      if (event.detail === 0 && mode === 'plain') { this.editTask(block, card); return; }
       if (event.detail === 2 && pending?.mode === mode) {
-        if (mode === 'plain') this.editTask(block);
+        if (mode === 'plain') this.editTask(block, card);
         else void this.run(() => this.host.store.open(block));
         return;
       }
@@ -1027,7 +1016,8 @@ export class CalendarView extends ItemView {
       if (this.moveByClick) return;
       if (event.key === 'Delete' || event.key === 'Backspace') {
         event.preventDefault();
-        if (block.slot) this.editTask(block);
+        if (event.repeat) return;
+        if (block.slot) this.editTask(block, card);
         else this.confirmDelete(block);
       } else if (event.key === ' ') { event.preventDefault(); if (!event.repeat) void this.perform(block, () => this.host.store.status(block, done ? ' ' : 'x')); }
       else if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) { event.preventDefault(); this.taskMenu(block, card); }
@@ -1069,24 +1059,26 @@ export class CalendarView extends ItemView {
   }
 
   private selectionMenu(entries: Entry[]) {
+    const onlySlots = entries.length > 0 && entries.every(entry => entry.slot);
+    const mixed = !onlySlots && entries.some(entry => entry.slot);
+    const remove = (scope: 'selected' | 'main') => this.perform(entries, async () => {
+      await this.host.store.deleteTogether(entries, scope);
+      this.clearSelection();
+    });
     return selectionActions({
       status: status => void this.perform(entries, async () => {
         const changed = await this.host.store.statusTogether(entries, status);
         if (changed) this.clearSelection();
-        if (status === '-' && changed < entries.length) {
-          const skipped = entries.length - changed;
-          new Notice(t(`Skipped ${skipped} completed tasks. Undo completion to cancel them.`,
-            `已跳过 ${skipped} 项已完成任务。如需取消，请先取消完成。`));
-        } else if (!changed) {
+        else {
           new Notice(status === 'x' ? t('All selected tasks are complete.', '选中的任务均已完成。')
             : t('No selected tasks are complete.', '选中的任务均未完成。'));
         }
       }),
-      remove: () => new DeleteDialog(this.app, entries.map(({ task }) => this.taskTitle(task)),
-        () => this.perform(entries, async () => {
-          await this.host.store.deleteTogether(entries);
-          this.clearSelection();
-        })).open(),
+      unassign: onlySlots ? () => DeleteDialog.batch(this.app, entries.map(({ task }) => this.taskTitle(task)),
+        () => remove('selected'), 'blocks') : undefined,
+      remove: () => DeleteDialog.batch(this.app, entries.map(({ task, slot }) =>
+        (mixed && slot ? t('[Time block] ', '【时段】') : '') + this.taskTitle(task)),
+        () => remove(onlySlots ? 'main' : 'selected'), onlySlots ? 'main' : mixed ? 'mixed' : 'task'),
     });
   }
 
@@ -1108,7 +1100,7 @@ export class CalendarView extends ItemView {
     const actions = taskActions(done, {
       status: updateStatus,
       remove: () => this.confirmDelete(block),
-      edit: () => this.editTask(block),
+      edit: () => this.editTask(block, anchor),
       unassign: block.slot ? () => void this.perform(block, () =>
         this.host.store.placeAllDay(block, block.slot!.date, null)) : undefined,
     });
@@ -1164,7 +1156,7 @@ export class CalendarView extends ItemView {
   }
 
   private confirmDelete(block: Entry) {
-    new DeleteDialog(this.app, block.task.title, () => this.host.store.delete(block)).open();
+    DeleteDialog.single(this.app, this.host, block.task, () => this.host.store.delete(block), { fromSlot: !!block.slot });
   }
 
   private beginClickMove(block: Block) {
@@ -1228,25 +1220,15 @@ export class CalendarView extends ItemView {
     this.clearClickMove();
     this.clearHover();
     const initial = { title: '', status: ' ', start: this.stamp(interval.start), end: this.stamp(interval.end) };
-    new TaskDialog(this.app, initial, (draft) => this.host.store.add(draft, this.host.settings.heading), undefined, undefined, taskControls(this.host)).open();
+    new TaskDialog(this.app, initial, (draft, onSaved) => this.host.store.add(draft, this.host.settings.heading, onSaved),
+      undefined, undefined, taskControls(this.host)).open();
   }
 
-  private editTask(entry: Entry) {
+  private editTask(entry: Entry, anchor?: EditAnchor) {
     this.clearClickMove();
     this.clearHover();
-    if (entry.slot) {
-      const { date } = entry.slot;
-      new SlotEditor(this.app, entry, {
-        schedule: () => this.host.store.entries(), settings: this.host.settings,
-      },
-        range => void this.perform(entry, () => this.host.store.placeAllDay(entry, date, range))).open();
-      return;
-    }
-    const task = { ...entry.task, title: withoutTaskPrefix(entry.task.title, this.host.settings.taskPrefix) };
-    const initial = { title: task.title, status: task.status,
-      start: parseStamp(fieldValue(task, 'start')), end: parseStamp(fieldValue(task, 'due')) };
-    new TaskDialog(this.app, initial, (draft) => this.host.store.edit(entry, draft),
-      task, () => this.host.store.delete(entry), taskControls(this.host, entry)).open();
+    this.tooltip.clear();
+    openTaskEditor(this.app, this.host, entry, anchor);
   }
 
   private async run(operation: () => Promise<void>) {

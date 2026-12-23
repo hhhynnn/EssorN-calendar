@@ -2,7 +2,7 @@ import { daysBetween } from './recurrence.ts';
 import { slotOn, slots, type DaySlot } from './slots.ts';
 import { DAY_MINUTES, STEP, clamp, clock, plusDays, snap } from './time.ts';
 import type { DateKey, Range, Stamp } from './time.ts';
-import { isDone, type Task } from './markdown.ts';
+import { isCancelled, isDone, type Task } from './markdown.ts';
 
 export interface Entry { path: string; task: Task; slot?: DaySlot }
 export interface Block extends Entry, Range { lane: number; lanes: number; span: number }
@@ -23,7 +23,7 @@ export function allDaySizing(row: number, padding: number, automatic: number) {
 }
 
 // Sidebar buttons are 24px tall with 4px gaps and 5px / 6px outer margins.
-export const sidebarBand = allDaySizing(24 + 4, 5 + 6 - 4, 5);
+export const sidebarBand = allDaySizing(24 + 4, 5 + 6 - 4, 2);
 
 export function timelineTicks({ start, end }: Range, height: number): number[] {
   const ticks = [start];
@@ -113,6 +113,31 @@ export function dayEntry(entry: Entry, day: DateKey): Entry {
   return slot && allDayOn(entry, day) ? { ...entry, slot } : entry;
 }
 
+export function childrenOn(task: Task, day: DateKey) {
+  return task.children?.filter(child => {
+    if (isCancelled(child)) return false;
+    const item = {task: child, path: ''};
+    return onDay(item, day) || allDayOn(item, day);
+  }) ?? [];
+}
+
+export function allDayLevel(entry: Entry, day: DateKey): 1 | 2 | 3 {
+  if (isDone(entry.task.status)) return 3;
+  const children = childrenOn(entry.task, day);
+  if (children.length) return children.every(child => isDone(child.status)) ? 2 : 1;
+  return dayEntry(entry, day).slot?.done ? 2 : 1;
+}
+
+// Count a scheduled child once. Its all-day parent remains a separate visual summary.
+export function countedEntries(entries: Entry[], day: DateKey) {
+  const parents = new Set<string>();
+  for (const item of entries) {
+    const line = item.task.parentLine;
+    if (line !== undefined && (onDay(item, day) || allDayOn(item, day))) parents.add(JSON.stringify([item.path, line]));
+  }
+  return entries.filter(entry => !entry.task.children || !parents.has(JSON.stringify([entry.path, entry.task.line])));
+}
+
 export function activeSlots(entry: Entry): DaySlot[] {
   if (entry.slot || !spansDays(entry)) return [];
   return [...slots(entry.task)].filter(slot => allDayOn(entry, slot.date));
@@ -121,7 +146,10 @@ export function activeSlots(entry: Entry): DaySlot[] {
 export function dropRange(entry: Entry, day: DateKey, minute: number, hours: Range): Range | null {
   if (spansDays(entry) && !allDayOn(entry, day)) return null;
   const previous = slotOn(entry.task, day);
-  const length = previous ? previous.end - previous.start : 30;
+  return placementRange(minute, hours, previous ? previous.end - previous.start : 30);
+}
+
+export function placementRange(minute: number, hours: Range, length: number): Range {
   const start = clamp(snap(minute), hours.start, Math.max(hours.start, hours.end - STEP));
   return { start, end: Math.min(start + length, hours.end) };
 }
