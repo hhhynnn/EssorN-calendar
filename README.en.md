@@ -1,6 +1,6 @@
 # EssorN Calendar
 
-[简体中文](README.md) · [Download](https://github.com/hhhynnn/EssorN-calendar/releases/latest) · [Release notes](docs/releases/1.5.1.md) · [Installation](#manual-installation) · [Week](#week-view) · [Month](#month-view) · [All-day timeline](#all-day-timeline) · [Sidebar](#timeline-gestures) · [Editor](#task-editor)
+[简体中文](README.md) · [Download](https://github.com/hhhynnn/EssorN-calendar/releases/latest) · [Release notes](docs/releases/1.5.2.md) · [Installation](#manual-installation) · [Week](#week-view) · [Month](#month-view) · [All-day timeline](#all-day-timeline) · [Sidebar](#timeline-gestures) · [Editor](#task-editor)
 
 EssorN Calendar shows **Week view**, **Month view** and **All-day timeline** in one workspace tab. A Pomodoro timer, a daily task timeline and a smaller month calendar live in Obsidian’s right sidebar. The plugin reads Markdown checkboxes from your vault. New tasks go into your daily notes, where you can also edit them by hand.
 
@@ -11,9 +11,9 @@ EssorN Calendar shows **Week view**, **Month view** and **All-day timeline** in 
 
 *These screenshots show a fictional community book festival in the Chinese interface. The five-day preparation task has a Tuesday subtask scheduled for 14:00–15:00.*
 
-## Fixed in 1.5.1
+## Fixed in 1.5.2
 
-**Drag to select a time, release and start typing.** The new task dialog opens with the cursor in the task name field, ready for the first keystroke. This works in the sidebar timeline, Week view, Month view, the all-day timeline and the command palette. [Read the release notes](docs/releases/1.5.1.md).
+**The task description now shows up to five lines.** The dialog grows smoothly as you press Enter or text wraps. For longer descriptions, scroll inside the field. Hovering over your text no longer shows a “Description” tooltip. [Read the release notes](docs/releases/1.5.2.md).
 
 ### What's new in 1.5.0
 
@@ -206,6 +206,10 @@ If you have EssorN Pomodoro installed, finish your current session and disable t
 ## Task editor
 
 <img src="docs/screenshots/editor.png" width="510" alt="The book festival task with four subtasks and a red delete button beside the active title">
+
+Start typing as soon as the new task dialog opens from the sidebar timeline, Week view, Month view, the all-day timeline or the command palette. Press Enter to start a new line. The field grows and shrinks between one and five lines.
+
+Command+S or Ctrl+S keeps manual line breaks visible while you continue editing. In the note, the plugin joins the lines with spaces so each Markdown task stays on one line. When you reopen the task, the text wraps to fit the field.
 
 The card shows the task name and schedule above the subtask list. Choose one label, or click the selected label again to clear it. Choose **Custom** to enter a name in the same row. Enter or moving focus saves the label to the picker, assigns a preset color, and selects it. Escape cancels the input. A matching name or alias reuses the existing label. Hover or focus a custom label to reveal **×**. You can undo removal. Picker changes persist independently of saving the task.
 

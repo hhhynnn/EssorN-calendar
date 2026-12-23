@@ -304,6 +304,34 @@ function childEditor(form: HTMLElement, heading: HTMLElement, controls: TaskCont
   };
 }
 
+function taskLine(value: string) {
+  return value.trim().replace(/\s*\n\s*/g, ' ');
+}
+
+function sizeTaskTitle(title: HTMLTextAreaElement, heading: HTMLElement, signal: AbortSignal) {
+  if (typeof ResizeObserver === 'undefined') return;
+  // Older WebViews need explicit rows for both hard breaks and wrapped text.
+  if (!CSS.supports('field-sizing: content')) {
+    const fitRows = () => {
+      const top = title.scrollTop;
+      title.rows = 1;
+      const line = parseFloat(title.win.getComputedStyle(title).lineHeight);
+      title.rows = Math.max(1, Math.round(title.scrollHeight / line));
+      title.scrollTop = top;
+    };
+    fitRows();
+    title.addEventListener('input', fitRows, { signal });
+    title.win.addEventListener('resize', fitRows, { signal });
+  }
+  // Animate the container so the textarea can lay out the caret at its final height immediately.
+  const size = new ResizeObserver(([entry]) => {
+    const height = entry.contentRect.height;
+    if (height > 0) heading.style.setProperty('--ecn-title-height', height + 'px');
+  });
+  size.observe(title);
+  signal.addEventListener('abort', () => size.disconnect(), { once: true });
+}
+
 export class TaskDialog extends Modal {
   private readonly childDrag = new AllDayGesture(() => this.containerEl.removeClass('ecn-placing-child'));
   private blankClick?: AbortController;
@@ -332,8 +360,11 @@ export class TaskDialog extends Modal {
     const controls = this.controls;
     let schedule: TodoSchedule = { start: this.initial.start, end: this.initial.end };
     const children = controls && !child ? childEditor(hero, heading, controls, () => refreshDates(schedule), this.containerEl, this.childDrag) : undefined;
+    // Obsidian also displays aria-label as a hover tooltip over the text being edited.
+    const descriptionId = `ecn-description-${crypto.randomUUID()}`;
+    heading.createSpan({ text: t('Description', '任务描述'), attr: { id: descriptionId, hidden: '' } });
     const title = heading.createEl('textarea', { cls: 'ecn-edit-title', attr: {
-      rows: '1', required: '', placeholder: t('Enter task description…', '输入任务描述…'), 'aria-label': t('Description', '任务描述'),
+      rows: '1', required: '', placeholder: t('Enter task description…', '输入任务描述…'), 'aria-labelledby': descriptionId,
     } });
     // Expanding the quick editor can bring unsaved text and dates into this card.
     let originalTitle = this.existing
@@ -453,7 +484,7 @@ export class TaskDialog extends Modal {
       }
       const label = readLabel();
       const submitted = title.value;
-      const description = submitted.trim().replace(/\s*\n\s*/g, ' ');
+      const description = taskLine(submitted);
       const typed = taskTags(description);
       if (!label || typed.length > 1 || (typed.length && label.changed && label.selected &&
           typed[0].toLowerCase() !== label.selected.toLowerCase())) {
@@ -516,7 +547,10 @@ export class TaskDialog extends Modal {
           refreshDates(sameSchedule(schedule, draft) ? originalSchedule : schedule);
           readLabel.saved(taskTags(entry.task, controls.settings.taskPrefix), label.selected);
         }
-        if (title.value === submitted && submitted !== originalTitle) title.value = originalTitle;
+        // A Markdown task occupies one line. Keep the editor's line breaks after an in-place save.
+        const visible = typed.length ? withoutTaskTags(submitted) : submitted;
+        if (visible.includes('\n') && taskLine(visible) === originalTitle) originalTitle = visible.trim();
+        if (title.value === submitted && submitted.trim() !== originalTitle) title.value = originalTitle;
         tint();
         return true;
       } catch (failure) {
@@ -530,6 +564,7 @@ export class TaskDialog extends Modal {
       autoSave: children?.hasAdditions,
       dragging: () => this.childDrag.active,
     });
+    sizeTaskTitle(title, heading, this.blankClick.signal);
   }
 
   onClose() {

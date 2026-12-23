@@ -1961,7 +1961,7 @@ class FormNode extends EventTarget {
   onclick?: () => void;
   click() { this.onclick?.(); }
   readonly tag: string;
-  readonly options: { cls?: string; text?: string; value?: string; attr?: { type?: string } };
+  readonly options: { cls?: string; text?: string; value?: string; attr?: Record<string, string> };
   value: string;
   textContent: string;
   style = { setProperty() {} };
@@ -2034,6 +2034,14 @@ test('new timed, all-day and pre-labelled tasks accept typing as soon as the hos
     dialog.open();
     assert.equal(focused?.options.cls, 'ecn-edit-title');
     assert.equal(focused?.value, '');
+    const attrs = focused?.options.attr;
+    assert.equal(attrs?.['aria-label'], undefined);
+    assert.equal(attrs?.title, undefined);
+    const labelId = attrs?.['aria-labelledby'];
+    assert.ok(labelId);
+    const label = root.querySelector('.ecn-edit-heading')?.children.find(el => el.options.attr?.id === labelId);
+    assert.equal(label?.options.text, 'Description');
+    assert.equal(label?.options.attr?.hidden, '');
     dialog.onClose();
   }
 });
@@ -2127,10 +2135,14 @@ test('Mod+S keeps editing, saves each revision once and dismisses a clean card w
   shortcut({});
   await new Promise(resolve => setImmediate(resolve));
   assert.deepEqual(saves, ['Updated']);
-  title.value = 'Updated again';
+  title.value = 'Updated\nagain';
   shortcut({});
   await new Promise(resolve => setImmediate(resolve));
   assert.deepEqual(saves, ['Updated', 'Updated again']);
+  assert.equal(title.value, 'Updated\nagain');
+  shortcut({});
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(saves.length, 2);
   assert.equal(closed, false);
   clickTaskEditor(container, bg);
   assert.equal(closed, true);
@@ -2199,14 +2211,15 @@ test('repeated in-place saves edit only the newly inserted duplicate and retain 
   title.value = 'Plan';
   await save();
   assert.deepEqual(parseTasks(note.text).map(t => t.title), ['Plan', 'Plan']);
-  title.value = 'Updated';
+  title.value = 'Updated\nplan';
   input.value = 'First';
   await save();
   input.value = 'Second';
   await save();
   await save();
   const tasks = parseTasks(note.text);
-  assert.deepEqual(tasks.map(t => t.title), ['Plan', 'Updated', 'First', 'Second']);
+  assert.deepEqual(tasks.map(t => t.title), ['Plan', 'Updated plan', 'First', 'Second']);
+  assert.equal(title.value, 'Updated\nplan');
   assert.equal(tasks[1].children?.length, 2);
   assert.ok(note.text.endsWith('\r\n\r\n## Next'));
   clickTaskEditor(container, new FormNode('div', { cls: 'modal-bg' }));
