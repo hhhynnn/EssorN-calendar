@@ -8,6 +8,7 @@ export interface Settings {
   parallelReturnTop?: number;
   weekHourHeight?: number | 'fit';
   weekAllDayRows?: number;
+  sidebarAllDayRows?: number;
   timelineLayout?: TimelineLayout;
   timelineDayWidth?: number;
   range: Range;
@@ -15,6 +16,9 @@ export interface Settings {
   heading: string;
   labels?: TimelineLabel[];
   weeklyNotes?: WeeklyNoteSettings;
+  journalOverrides?: JournalOverrides;
+  templateFolder?: string;
+  templatePromptSeen?: boolean;
   monthSettings?: MonthSettings;
   taskPrefix?: string;
   showTaskPrefix?: boolean;
@@ -30,6 +34,7 @@ export type WeekStart = 'locale' | typeof weekdays[number];
 export interface MonthSettings {
   wordsPerDot?: number;
   weekStart?: WeekStart;
+  showWeeks?: boolean;
   locale?: string;
 }
 
@@ -37,6 +42,7 @@ export function normalizeMonthSettings(value: unknown): MonthSettings | undefine
   if (!value || typeof value !== 'object') return;
   const raw = value as Partial<MonthSettings>;
   const settings: MonthSettings = {};
+  if (typeof raw.showWeeks === 'boolean') settings.showWeeks = raw.showWeeks;
   if (typeof raw.wordsPerDot === 'number' && Number.isFinite(raw.wordsPerDot) && raw.wordsPerDot >= 0) {
     settings.wordsPerDot = raw.wordsPerDot;
   }
@@ -52,10 +58,29 @@ export function normalizeMonthSettings(value: unknown): MonthSettings | undefine
   return Object.values(settings).some((value) => value !== undefined) ? settings : undefined;
 }
 
-export interface WeeklyNoteSettings {
-  folder: string;
-  format: string;
-  template: string;
+export const journalSections = { day: 'daily', week: 'weekly', month: 'monthly', year: 'yearly' } as const;
+export type JournalPeriod = keyof typeof journalSections;
+export const journalPeriods = Object.keys(journalSections) as JournalPeriod[];
+export interface JournalFields { folder: string; format: string; template: string }
+export type JournalOverrides = Partial<Record<JournalPeriod, Partial<JournalFields>>>;
+
+export function normalizeJournalOverrides(value: unknown): JournalOverrides {
+  const result: JournalOverrides = {};
+  if (!value || typeof value !== 'object') return result;
+  for (const period of journalPeriods) {
+    const item = (value as JournalOverrides)[period];
+    if (!item || typeof item !== 'object') continue;
+    const fields: Partial<JournalFields> = {};
+    for (const field of ['folder', 'format', 'template'] as const) {
+      const text = item[field];
+      if (typeof text === 'string' && (field !== 'format' || text.trim())) fields[field] = text.trim();
+    }
+    if (Object.keys(fields).length) result[period] = fields;
+  }
+  return result;
+}
+
+export interface WeeklyNoteSettings extends JournalFields {
   showWeeks: boolean;
 }
 

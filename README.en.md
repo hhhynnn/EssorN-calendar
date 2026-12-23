@@ -1,8 +1,8 @@
 # EssorN Calendar
 
-[简体中文](README.md) · [Download](https://github.com/hhhynnn/EssorN-calendar/releases/latest) · [Installation](#manual-installation) · [Week](#week-view) · [Month](#month-view) · [All-day timeline](#all-day-timeline) · [Sidebar](#timeline-gestures) · [Editor](#task-editor)
+[简体中文](README.md) · [Download](https://github.com/hhhynnn/EssorN-calendar/releases/latest) · [Release notes](docs/releases/1.4.0.md) · [Installation](#manual-installation) · [Week](#week-view) · [Month](#month-view) · [All-day timeline](#all-day-timeline) · [Sidebar](#timeline-gestures) · [Editor](#task-editor)
 
-EssorN Calendar shows **Week view**, **Month view** and **All-day timeline** in one workspace tab. A daily task timeline and a smaller month calendar live in Obsidian’s right sidebar. The plugin reads Markdown checkboxes from your vault. New tasks go into your daily notes, where you can also edit them by hand.
+EssorN Calendar shows **Week view**, **Month view** and **All-day timeline** in one workspace tab. A Pomodoro timer, a daily task timeline and a smaller month calendar live in Obsidian’s right sidebar. The plugin reads Markdown checkboxes from your vault. New tasks go into your daily notes, where you can also edit them by hand.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/hhhynnn/EssorN-calendar/main/docs/screenshots/week-dark.png">
@@ -11,14 +11,21 @@ EssorN Calendar shows **Week view**, **Month view** and **All-day timeline** in 
 
 *These screenshots use a fictional community book festival and the Chinese interface. The five-day preparation bar and the Tuesday 14:00–15:00 block belong to the same Markdown task.*
 
+## What's new in 1.4.0
+
+- **[Journal templates](#journal-templates)** let you choose files and folders for daily, weekly, monthly and yearly notes. Click a month or year in the sidebar calendar to open its note.
+- **[Pomodoro](#pomodoro-and-focus-history)** lets you link a task to a focus session and review the time spent in your daily note.
+- **[Multi-day tasks](#timeline-gestures)** now track completion for each scheduled day. Checking off Tuesday's block leaves Wednesday's block and the main task unchanged.
+- **[Repeating tasks](#all-tasks-in-month)** show the next occurrence after completion and let you undo an accidental click.
+
 ## Get started
 
-1. Click **EssorN Calendar** in the left ribbon to open **Month** and **Timeline** in the right sidebar and **Week view** in a main tab. Switch between **Week view**, **Month view** and **All-day timeline** at the top right. Click the ribbon again to close the main calendar tab and return to the previous tab. Both sidebar views stay open. If you switch to another tab first, the ribbon brings the existing calendar tab forward.
+1. Click **EssorN Calendar** in the left ribbon to open **Month**, **Timeline** and **Pomodoro** in the right sidebar and **Week view** in a main tab. Switch between **Week view**, **Month view** and **All-day timeline** at the top right. Click the ribbon again to close the main calendar tab and return to the previous tab. All three sidebar views stay open. If you switch to another tab first, the ribbon brings the existing calendar tab forward.
 2. Hover over open time and click its 15-minute preview. Drag to select a longer range, or run **EssorN Calendar: Add a timeline task**.
 3. Use the arrow buttons to browse dates and the gear beside the progress count to set visible hours. Saving a custom range updates the **Usual** preset. Choosing **All day** keeps the previous **Usual** preset available.
-4. In **Month**, click a date to open its daily note, or click a week number to open its weekly note. If the note is missing, choose **Create** to create and open it. Opening a daily note also selects that date in **Timeline**.
+4. In the sidebar calendar, click a date, week number, month or year to open the corresponding note. If the note is missing, choose **Create** to create and open it. Opening a daily note also selects that date in **Timeline**.
 
-In **Month**, Command-click on macOS or Ctrl-click elsewhere opens the note in a split pane. Hold the same key while hovering for Obsidian’s Page preview. Right-click a date or week with an existing note for its file menu. Solid dots follow the Calendar plugin’s words-per-dot setting when available. A hollow dot mirrors the `- [ ]` and `* [ ]` markers in the journal. Use **EssorN Calendar: Open this week’s note** from the command palette to open the current weekly note, or **EssorN Calendar: Reveal the active note in the month calendar** to locate the open journal.
+In **Month**, Command-click on macOS or Ctrl-click elsewhere opens the note in a split pane. Hold the same key while hovering for Obsidian’s Page preview. Right-click a date, week number, month or year with an existing note for its file menu. Solid dots follow the Calendar plugin’s words-per-dot setting when available. A hollow dot mirrors the `- [ ]` and `* [ ]` markers in the journal. Use **EssorN Calendar: Open this week’s note** from the command palette to open the current weekly note, or **EssorN Calendar: Reveal the active note in the month calendar** to locate the open journal.
 
 ## All-day timeline
 
@@ -135,7 +142,13 @@ Each card in a shared row can be selected independently. To move all three activ
 
 Tasks with a date-only deadline and timed spans of 24 hours or more count toward the daily progress ring. Click **All day** next to the progress ring to show these tasks above the grid. Click the same button to collapse the list. Each new day starts collapsed. Each row uses a single line. Click an all-day task to toggle completion, double-click to edit it, or Alt-double-click to open its source. Drag within the sidebar list to reorder tasks for the selected day. The plugin saves that order in its settings.
 
-Drag an all-day row or bar to a time in either grid, or Alt-click and then click the destination. A single-day task becomes a timed task. A multi-day task keeps its dates and top bar. Drop it on a day within its span to allocate time for that day only. A new block defaults to 30 minutes within the visible hours. Dropping again on the same day moves the block. Double-click a block to edit its time or remove that day's allocation. Completion applies to the whole task, counted once per day. Allocations live on the original checkbox as hidden comments such as `%%ecn-slot 2026-12-22 09:07-10:23%%`.
+Drag the divider below the all-day list to resize it. Release to snap to a whole row, press `Esc` to cancel, or double-click the divider to restore automatic sizing. The list shows up to five rows by default. You can expand it to 30% of the sidebar height and scroll within it to see more tasks. The sidebar and Week view remember their row limits separately.
+
+Drag an all-day row or bar to a time in either grid, or Alt-click and then click the destination. A single-day task becomes a timed task. A multi-day task keeps its dates and top bar. Drop it on a day within its span to allocate time for that day only. A new block defaults to 30 minutes within the visible hours. Dropping again on the same day moves the block. Double-click a block to edit its time or remove that day's allocation. Each task counts once per day, using the time block's completion state on scheduled days.
+
+- An empty circle on the all-day bar marks a scheduled day. A check inside it means the block is complete. Click the circle or the block to toggle just that day. Even after all blocks are complete, check off the main task manually.
+- Checking the main task completes every block immediately. Reopening it marks blocks from today onward as incomplete and preserves earlier completion states. All dates use local time.
+- Older blocks without a separate status inherit the main checkbox. Allocations live on the original checkbox as hidden comments such as `%%ecn-slot 2026-12-22 09:07-10:23%%`.
 
 The task-note actions create a Markdown note in `Tasks` and link it from the task. If the task already links to an existing note, the action opens it.
 
@@ -147,6 +160,22 @@ Press Escape before releasing the mouse to cancel the current drag.
 When moving with Command or Ctrl, releasing the mouse or key applies the last preview. Moving outside the grid clears the preview. When moving with Alt, you can release Alt after the card enters move mode. The mouse position on release determines the destination, with drops accepted inside the grid.
 
 To move a sidebar task from the extended menu, hold Command or Ctrl and right-click the card, choose **Move task** and click its new start time. Press Escape to leave it in place.
+
+## Pomodoro and focus history
+
+Click the calendar ribbon button to restore all three sidebar tabs or run **Open Pomodoro**. Right-click a single task and choose **Link to Pomodoro**. Check the title, then start the timer. End your current focus session before switching tasks. The × beside the title clears the link. Timing a task leaves its schedule and checkbox untouched.
+
+Click the daily totals to browse previous weeks, select a date or open its daily note. Active time includes overtime and partial sessions and excludes pauses and breaks. Time splits at local midnight. Each completed session counts once on the day the countdown reaches zero.
+
+**Reset** next to the settings gear restores the default durations (25, 5 and 15 minutes), wood block tone, volume 3/5, 60-second alarm and visible daily totals. Active and paused sessions keep their remaining time. The next round uses the defaults. Linked tasks and focus records stay intact.
+
+The timer follows Obsidian’s light or dark theme. The footer shows `Shift + ←` and `Shift + →` to switch modes. Space still controls the timer while the panel has focus.
+
+The timer uses the calendar’s daily note settings and template. It creates a missing note when saving and adds a plain list under **Focus sessions**. If the section is missing, the timer creates it at the end of the note. Totals come from the three visible fields. Duration includes overtime. Only completed sessions count toward the daily session count. The timer merges active and pending records by ID and retries failed writes from local storage.
+
+Keep each entry on one line, for example `- 10:39:22–10:39:25 · No task [Duration:: 3.36s] [Overtime:: 2.36s] [Status:: Completed] %%Focus#01%%`. You can change the field order, spacing and values. Valid statuses are Completed, Ended early, Continued and Overtime. Keep numbers unique within each day. History flags invalid or repeated entries and counts only the first valid entry for each number. Older encoded records remain readable.
+
+If you have EssorN Pomodoro installed, finish your current session and disable the standalone plugin to keep one ribbon button. On first load the integrated timer imports preferences and durations. Undated lifetime totals stay in the original local storage.
 
 ## Task editor
 
@@ -183,6 +212,10 @@ Click the title to type in place. Enter inserts a line break. Press Command+Ente
 
 Click a checkbox to complete a task in its source note. Click the date, time, or calendar icon at the right of the row to choose or clear a date. Drag between two dates in either direction to set an inclusive multi-day span. Hold Command on macOS or Ctrl elsewhere to underline the title under the pointer, then click it to open the task’s original line. Right-click for the full task menu.
 
+Repeating tasks show their frequency next to the title. Hover over the checkbox to preview the next date. When you check it, a bubble appears above the checkbox or below it if space is tight. The bubble confirms which occurrence you completed and shows the next date and time. If the next occurrence is also overdue, the same title stays in **Overdue** with its new date. The final occurrence is marked **Last time**.
+
+Choose **Undo** in the bubble to restore the occurrence and remove the task created by that action. You can undo successive completions in reverse order. If the affected tasks have changed, the plugin leaves your edits intact and reports that it could not undo the action. Click outside the bubble or press Escape to dismiss it. It closes automatically after 10 seconds. Hover or focus the bubble to pause the timer.
+
 Click a single date to open the time picker or choose **All day**. The picker displays the day's other tasks as a read-only background, including time allocated to multi-day tasks. Each card uses the full lane unless it overlaps another task. Drawing over a card changes only the selection. Choose a duration and hover to preview a matching block. Click to place it or drag vertically to draw a new range in five-minute steps. Hold Alt for one-minute steps. Drag the block to move it or its upper and lower edges to resize it. Pinch or use Ctrl + scroll to zoom around the pointer.
 
 Click either clock to open hour and minute wheels. Scroll over a number to adjust it directly, or type `09:07` or `0907` and use the arrow keys for one-minute adjustments. Changing the start shifts the end by the same amount, up to midnight. Choose **Apply** to save.
@@ -191,14 +224,28 @@ Right-click the **All tasks** heading and choose **Add task**. The date defaults
 
 ## Daily notes
 
-Opening a daily note from the month calendar and creating a task in the timeline use the same folder, filename format, and template. The plugin uses Periodic Notes' daily settings when enabled there, or the Daily Notes core plugin settings otherwise. The **Daily note task section** setting can point to a heading such as `## Agenda` or to an existing Markdown comment marker. Leave it blank to append tasks. Previously written tasks stay in their source notes when you edit or move them.
+Opening a daily note from the month calendar and creating a task in the timeline use the same folder, filename format, and template. The plugin uses Periodic Notes' daily settings when enabled there, or the Daily Notes core plugin settings otherwise. The **Daily note task section** setting can point to a heading such as `## Agenda` or to an existing Markdown comment marker. Leave it blank to use **EssorN Schedule**. The plugin adds this section at the end of the note if it is missing. Previously written tasks stay in their source notes when you edit or move them.
 
 **Timeline task prefix** limits the timeline to checkboxes that begin with that text. A new timeline task gets the same prefix in Markdown. You can also choose whether the prefix appears on the cards. EssorN imports these choices from Wunderland Calendar if you haven't saved a prefix setting. Clear the prefix to show every scheduled task.
 
+### Journal templates
+
+Go to **Settings → EssorN Calendar → Journal templates** to manage daily, weekly, monthly and yearly notes. Select a Markdown file for each period or use the pencil to edit its path and preview the filename. Clear the template path to create blank notes. Changes apply only to fields edited here. **Restore defaults** returns that period to inherited settings.
+
+On first installation, an empty template folder with no linked templates triggers a one-time offer. Choose periods, edit filenames or select **Maybe later**. The settings panel can create missing templates at any time. Existing files are never overwritten. The template folder is used for new templates only. Choose each note folder separately. All four bundled templates work without Templater.
+
+<img src="docs/screenshots/journal-templates.png" width="800" alt="Journal settings with an existing daily template and three missing templates, shown in Chinese">
+
+Browse the built-in English templates for [daily](templates/daily.en.md), [weekly](templates/weekly.en.md), [monthly](templates/monthly.en.md) and [yearly](templates/yearly.en.md) notes. The daily template leaves room for writing above the report, schedule and focus log. It creates no recurring checklists and makes no AI requests.
+
+Use `{{created}}` in any of the four templates for the local creation timestamp. It defaults to `YYYY-MM-DD HH:mm` and accepts formats such as `{{created:YYYY-MM-DD HH:mm:ss}}`. For the selected day's ISO week use `{{date:GGGG-WW}}`. The [Chinese daily template](templates/daily.zh-CN.md) reserves separate sections for a report, scheduled tasks and focus sessions after the handwritten notes.
+
 Daily templates support `{{title}}`, `{{date}}`, `{{time}}`, `{{yesterday}}`, and `{{tomorrow}}`. Formatted and relative dates such as `{{date+1d:YYYY-MM-DD}}` use the day selected in the calendar. Templater expressions run when Templater is enabled with **Trigger Templater on new file creation**.
 
+In the sidebar calendar heading, click the month or year to open its note. **Today** returns to the current month. Each period uses the corresponding enabled Periodic Notes folder, filename format, and template. Without those settings, monthly and yearly notes use the daily folder and filenames `YYYY-MM.md` and `YYYY.md`. Template dates refer to the first day of the month or year.
+
 By default, weekly notes use the settings from Periodic Notes or Calendar when available. Without either configuration, Month uses one Markdown file per ISO week in your daily note folder, such as `2026-W53.md`.
-Enable **Configure weekly notes in EssorN Calendar** in the plugin settings to set the folder, filename format, template, and week-number visibility directly. The first time you enable it, the fields start with the settings Month is currently using.
+Use **Show week numbers** in **Month calendar** to control week-number visibility.
 In **Month calendar** settings, save your own words-per-dot threshold, first weekday, and display language. Inherited fields use the existing Calendar settings when available. Set the word threshold to 0 to hide solid dots. The first weekday and language also apply to localized week numbering in filenames and weekly templates. Moment’s ISO week tokens (`GGGG` and `W` or `WW`) retain ISO numbering.
 
 Weekly templates support Calendar’s weekday fields such as `{{monday:YYYY-MM-DD}}` and relative fields such as `{{date+1w:gggg-[W]ww}}`. The date and time fields use the selected week’s first day and the current clock time. With no explicit format, `{{title}}`, `{{date}}`, and `{{time}}` use the weekly filename format, including any folder segments in that format. Use `{{time:HH:mm}}` for the clock time alone.
@@ -221,7 +268,7 @@ Cancelled tasks remain in their Markdown notes and are excluded from the timelin
 
 ## Manual installation
 
-Use Obsidian 1.13.0 or later. Download `main.js`, `manifest.json`, and `styles.css` from the same [GitHub release](https://github.com/hhhynnn/EssorN-calendar/releases/latest). Put them in `.obsidian/plugins/essorn-calendar/` inside the vault where you want the plugin, then enable it under **Settings → Community plugins**.
+Use Obsidian 1.13.0 or later. When upgrading, keep the existing `data.json` to preserve your settings. Download `main.js`, `manifest.json`, and `styles.css` from the same [GitHub release](https://github.com/hhhynnn/EssorN-calendar/releases/latest). Put them in `.obsidian/plugins/essorn-calendar/` inside the vault where you want the plugin, then enable it under **Settings → Community plugins**.
 
 ## Build
 

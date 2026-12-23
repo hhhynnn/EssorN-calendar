@@ -1,25 +1,27 @@
 import type { Workspace, WorkspaceLeaf } from 'obsidian';
 import { t } from './labels.ts';
 
-export const viewTypes = { month: 'essorn-calendar-month', timeline: 'essorn-calendar-timeline' } as const;
-export type CalendarKind = keyof typeof viewTypes;
+export const viewTypes = { month: 'essorn-calendar-month', timeline: 'essorn-calendar-timeline', pomodoro: 'essorn-calendar-pomodoro' } as const;
+type SidebarKind = keyof typeof viewTypes;
+export type CalendarKind = Exclude<SidebarKind, 'pomodoro'>;
 export const calendarKinds = ['month', 'timeline'] as const;
+export const pomodoroIcon = 'essorn-calendar-tomato';
 export const parallelViewType = 'essorn-calendar-parallel';
 
 export class CalendarSidebar {
-  private openingBoth?: Promise<void>;
+  private openingTabs?: Promise<void>;
   private openingParallel?: Promise<WorkspaceLeaf>;
   private ribbonQueue = Promise.resolve();
   private readonly returnTabs = new WeakMap<WorkspaceLeaf, WorkspaceLeaf>();
-  private creating = new Map<CalendarKind, Promise<WorkspaceLeaf>>();
+  private creating = new Map<SidebarKind, Promise<WorkspaceLeaf>>();
 
   constructor(private workspace: Workspace) {}
 
-  right(kind: CalendarKind) {
+  right(kind: SidebarKind) {
     return this.workspace.getLeavesOfType(viewTypes[kind]).find(leaf => leaf.getRoot() === this.workspace.rightSplit);
   }
 
-  ensure(kind: CalendarKind) {
+  ensure(kind: SidebarKind) {
     const pending = this.creating.get(kind);
     if (pending) return pending;
     const current = this.right(kind);
@@ -29,12 +31,12 @@ export class CalendarSidebar {
     return creation;
   }
 
-  private async create(kind: CalendarKind) {
-    const other = this.right(kind === 'month' ? 'timeline' : 'month')?.getViewState().state;
+  private async create(kind: SidebarKind) {
+    const other = kind === 'pomodoro' ? undefined : this.right(kind === 'month' ? 'timeline' : 'month')?.getViewState().state;
     const leaf = this.workspace.getRightLeaf(false);
     if (!leaf) throw new Error(t('The right sidebar is unavailable.', '当前无法打开右侧栏。'));
     try {
-      await leaf.setViewState({ type: viewTypes[kind], state: { day: other?.day, month: other?.month } });
+      await leaf.setViewState({ type: viewTypes[kind], state: kind === 'pomodoro' ? {} : { day: other?.day, month: other?.month } });
       return leaf;
     } catch (error) {
       leaf.detach();
@@ -42,9 +44,9 @@ export class CalendarSidebar {
     }
   }
 
-  openBoth() {
-    this.openingBoth ??= this.restorePair().finally(() => { this.openingBoth = undefined; });
-    return this.openingBoth;
+  openTabs() {
+    this.openingTabs ??= this.restoreTabs().finally(() => { this.openingTabs = undefined; });
+    return this.openingTabs;
   }
 
   toggleCalendar() {
@@ -58,6 +60,8 @@ export class CalendarSidebar {
     const workspace = this.workspace;
     const current = workspace.getMostRecentLeaf(workspace.rootSplit);
     if (current?.getViewState().type !== parallelViewType) return this.openCalendar(current);
+    // Restore a manually closed sidebar tab without closing the planner underneath it.
+    if (!this.right('month') || !this.right('timeline') || !this.right('pomodoro')) return this.openTabs();
 
     const previous = this.returnTabs.get(current);
     this.returnTabs.delete(current);
@@ -73,7 +77,7 @@ export class CalendarSidebar {
   }
 
   async openCalendar(previous = this.workspace.getMostRecentLeaf(this.workspace.rootSplit)) {
-    await this.openBoth();
+    await this.openTabs();
     await this.openParallel(previous);
   }
 
@@ -100,13 +104,16 @@ export class CalendarSidebar {
     return leaf;
   }
 
-  private async restorePair() {
+  private async restoreTabs() {
+    const pomodoro = this.right('pomodoro');
+    const showPomodoro = pomodoro?.view.containerEl.isShown();
     const month = this.right('month');
     const timeline = this.right('timeline');
     // Prefer the restored tab. When neither was open, start with the month.
     const showTimeline = month && (!timeline || timeline.view.containerEl.isShown());
     const calendar = await this.ensure('month');
     const clock = await this.ensure('timeline');
-    await this.workspace.revealLeaf(showTimeline ? clock : calendar);
+    const timer = await this.ensure('pomodoro');
+    await this.workspace.revealLeaf(showPomodoro ? timer : showTimeline ? clock : calendar);
   }
 }

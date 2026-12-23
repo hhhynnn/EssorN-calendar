@@ -1,4 +1,7 @@
 import { setIcon } from 'obsidian';
+import { t } from './labels.ts';
+import { clock } from './time.ts';
+import type { DaySlot } from './slots.ts';
 import { laneGeometry, type Block } from './layout.ts';
 import { applyPalette, palettes } from './palettes.ts';
 import { applyLabelColor, cardPalette, paletteFor, type TimelineLabel } from './settings.ts';
@@ -19,6 +22,19 @@ export function styleTaskCard(card: HTMLElement, done: boolean, label?: Timeline
 export function drawAllDayContent(card: HTMLElement, title: string, repeating: boolean) {
   card.createSpan({ cls: 'ecn-all-day-title', text: title });
   if (repeating) setIcon(card.createSpan({ cls: 'ecn-all-day-repeat', attr: { 'aria-hidden': 'true' } }), 'repeat');
+}
+
+export function drawSlotMark(card: HTMLElement, slot: DaySlot, toggle: () => void) {
+  const mark = card.createSpan({ cls: 'ecn-slot-mark' });
+  mark.dataset.slotDate = slot.date;
+  mark.toggleClass('is-checked', !!slot.done);
+  mark.title = slot.date + ' ' + clock(slot.start) + '–' + clock(slot.end) + ' · ' +
+    (slot.done ? t('Undo completion', '取消完成') : t('Complete time block', '完成时段'));
+  // The mark is a shortcut to the time block. Never arm a drag or a click on the parent.
+  mark.addEventListener('pointerdown', event => event.stopPropagation());
+  mark.addEventListener('click', event => { event.stopPropagation(); toggle(); });
+  mark.addEventListener('dblclick', event => event.stopPropagation());
+  return mark;
 }
 
 export function createSlotPreview(parent: HTMLElement) {

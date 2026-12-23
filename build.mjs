@@ -1,5 +1,5 @@
 import { build } from 'esbuild';
-import { copyFile, mkdir, readFile } from 'node:fs/promises';
+import { copyFile, mkdir, readFile, writeFile } from 'node:fs/promises';
 
 const manifest = JSON.parse(await readFile('manifest.json', 'utf8'));
 const versions = JSON.parse(await readFile('versions.json', 'utf8'));
@@ -13,10 +13,13 @@ await build({
   entryPoints: ['src/main.ts'],
   outfile: 'dist/main.js',
   bundle: true,
+  loader: { '.md': 'text' },
   external: ['obsidian'],
   format: 'cjs',
   target: 'es2022',
   footer: { js: '/* lunar-typescript\n' + await readFile('node_modules/lunar-typescript/LICENSE', 'utf8') + '\n*/' },
   legalComments: 'eof',
 });
-await Promise.all(['manifest.json', 'styles.css'].map((name) => copyFile(name, `dist/${name}`)));
+await copyFile('manifest.json', 'dist/manifest.json');
+const styles = await Promise.all(['styles.css', 'src/journal-settings.css', 'src/pomodoro/styles.css'].map(file => readFile(file, 'utf8')));
+await writeFile('dist/styles.css', styles.join('\n'));

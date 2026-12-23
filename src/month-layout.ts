@@ -1,5 +1,4 @@
-import { onDay, taskInterval, type Entry } from './layout.ts';
-import { isDone } from './markdown.ts';
+import { dayEntry, entryDone, onDay, taskInterval, type Entry } from './layout.ts';
 import type { DaySpan, indexTasks } from './parallel-layout.ts';
 import { daysBetween } from './recurrence.ts';
 import { DAY_MINUTES, calendarWeeks, clamp, plusDays, shiftMonth, type DateKey, type WeekRule } from './time.ts';
@@ -9,7 +8,7 @@ export type Completion = 'all' | 'pending' | 'done';
 export const statuses: Completion[] = ['all', 'pending', 'done'];
 
 export function matchesStatus(entry: Entry, filter: Completion) {
-  return filter === 'all' || isDone(entry.task.status) === (filter === 'done');
+  return filter === 'all' || entryDone(entry) === (filter === 'done');
 }
 
 export function monthRows(date: DateKey, rule: WeekRule) {
@@ -75,17 +74,26 @@ export function dayItems(index: TaskIndex, date: DateKey, spans = index.spans): 
   return [...allDay, ...timed];
 }
 
+// In the daily list a scheduled block takes the place of its all-day bar.
+export function dailyItem(item: MonthItem, date: DateKey): MonthItem {
+  if (!item.span) return item;
+  const entry = dayEntry(item.entry, date);
+  return entry.slot ? { entry, start: entry.slot.start, end: entry.slot.end } : item;
+}
+
 export function layoutWeek(index: TaskIndex, dates: DateKey[], filter: Completion, capacity: number) {
   const spans = index.spans.filter(span => span.first <= dates[6] && span.last >= dates[0]);
   const days = dates.map(date => {
     const all = dayItems(index, date, spans);
-    return { all, matches: all.filter(item => matchesStatus(item.entry, filter)) };
+    const matches = all.map(item => matchesStatus(item.entry, filter) ? item : dailyItem(item, date))
+      .filter(item => matchesStatus(item.entry, filter));
+    return { all, matches };
   });
   const bars: { span: DaySpan; left: number; right: number; lane: number }[] = [];
   const reserved = dates.map(() => 0), shown = dates.map(() => 0);
   // A bar can fill the last row only when every day it covers fits without a "more" button.
   const visible = spans.filter(span => matchesStatus(span.entry, filter))
-    .sort((a, b) => Number(isDone(a.entry.task.status)) - Number(isDone(b.entry.task.status))
+    .sort((a, b) => Number(entryDone(a.entry)) - Number(entryDone(b.entry))
       || Number(a.first === a.last) - Number(b.first === b.last));
   for (const span of visible) {
     const { left, right } = weekSegment(span, dates);
@@ -101,12 +109,12 @@ export function layoutWeek(index: TaskIndex, dates: DateKey[], filter: Completio
   const cells = dates.map((date, i) => {
     const { all, matches } = days[i];
     const timed = matches.filter(item => !item.span).sort((a, b) =>
-      Number(isDone(a.entry.task.status)) - Number(isDone(b.entry.task.status)));
+      Number(entryDone(a.entry)) - Number(entryDone(b.entry)));
     const space = capacity - reserved[i];
     const remaining = matches.length - shown[i];
     const needsMore = remaining > space || timed.length < remaining;
     const picks = timed.slice(0, needsMore ? Math.max(0, space - 1) : space);
-    return { date, total: all.length, done: all.filter(item => isDone(item.entry.task.status)).length,
+    return { date, total: all.length, done: all.filter(item => entryDone(dayEntry(item.entry, date))).length,
       picks, offset: reserved[i], extra: remaining - picks.length };
   });
   return { cells, bars };

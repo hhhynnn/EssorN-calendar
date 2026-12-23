@@ -1,8 +1,8 @@
 import { daysBetween } from './recurrence.ts';
-import { slotOn, type DaySlot } from './slots.ts';
+import { slotOn, slots, type DaySlot } from './slots.ts';
 import { DAY_MINUTES, STEP, clamp, clock, plusDays, snap } from './time.ts';
 import type { DateKey, Range, Stamp } from './time.ts';
-import type { Task } from './markdown.ts';
+import { isDone, type Task } from './markdown.ts';
 
 export interface Entry { path: string; task: Task; slot?: DaySlot }
 export interface Block extends Entry, Range { lane: number; lanes: number; span: number }
@@ -13,6 +13,17 @@ export type TaskInterval = Range & { point?: number };
 export function taskKey({ path, task }: { path: string; task: Pick<Task, 'line' | 'raw' | 'continuation'> }): string {
   return JSON.stringify([path, task.line, task.raw, ...task.continuation ?? []]);
 }
+
+export function allDaySizing(row: number, padding: number, automatic: number) {
+  const height = (rows: number) => padding + rows * row;
+  const maxRows = (panel: number) => Math.max(1, Math.floor((panel * .3 - padding) / row));
+  const visibleRows = (total: number, panel: number, limit = automatic) =>
+    Math.max(1, Math.min(total, maxRows(panel), limit));
+  return { row, height, maxRows, visibleRows };
+}
+
+// Sidebar buttons are 24px tall with 4px gaps and 5px / 6px outer margins.
+export const sidebarBand = allDaySizing(24 + 4, 5 + 6 - 4, 5);
 
 export function timelineTicks({ start, end }: Range, height: number): number[] {
   const ticks = [start];
@@ -90,6 +101,23 @@ export function spansDays({ task }: Entry) {
   return Boolean(task.start && task.end && task.start.date < task.end.date);
 }
 
+export function entryDone(entry: Entry) {
+  return entry.slot ? !!entry.slot.done : isDone(entry.task.status);
+}
+
+// Count the day's allocation in place of its parent. A shortened span may
+// still have hidden dates in the note that should not contribute to progress.
+export function dayEntry(entry: Entry, day: DateKey): Entry {
+  if (entry.slot || !spansDays(entry)) return entry;
+  const slot = slotOn(entry.task, day);
+  return slot && allDayOn(entry, day) ? { ...entry, slot } : entry;
+}
+
+export function activeSlots(entry: Entry): DaySlot[] {
+  if (entry.slot || !spansDays(entry)) return [];
+  return [...slots(entry.task)].filter(slot => allDayOn(entry, slot.date));
+}
+
 export function dropRange(entry: Entry, day: DateKey, minute: number, hours: Range): Range | null {
   if (spansDays(entry) && !allDayOn(entry, day)) return null;
   const previous = slotOn(entry.task, day);
@@ -117,8 +145,7 @@ export function orderedAllDay(entries: DayNoteTask[], order?: string[]) {
 
 export function arrange(entries: Entry[], day: DateKey, window: Range): Block[] {
   const intervals = entries.flatMap((entry) => {
-    const slot = slotOn(entry.task, day);
-    if (slot && spansDays(entry) && allDayOn(entry, day)) entry = { ...entry, slot };
+    entry = dayEntry(entry, day);
     const interval = onDay(entry, day);
     return interval ? [{ ...entry, start: interval.start, end: interval.end }] : [];
   }).sort((a, b) => a.start - b.start || b.end - a.end || a.path.localeCompare(b.path) || a.task.line - b.task.line);

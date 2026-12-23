@@ -1,28 +1,32 @@
 import { MarkdownView, TFile, TFolder, getFrontMatterInfo, moment, normalizePath, parseFrontMatterTags, parseYaml } from 'obsidian';
 import type { App, Vault } from 'obsidian';
-import { language, t } from './labels.ts';
-import { changeStatus, currentLine, editTaskFields, insertTask, isDone, linkTaskNote, nextTaskLine, parseTasks, replaceLine, replaceTaskLines, replaceTaskTimes, resizeTask, shiftDeadline, setTaskLabel, updateAllDayTask, updateTask, validateAllDayEdit, validateDraft, validateExistingTaskEdit, validateNewTask, withoutTaskComments, withoutTaskPrefix, writeNewTask } from './markdown.ts';
-import type { Draft, Task, TaskEdit } from './markdown.ts';
+import { chinese, language, t } from './labels.ts';
+import { convertLegacyFocus, focusData, writeFocus, type FocusRefs } from './pomodoro/journal.ts';
+import type { FocusRecord } from './pomodoro/records.ts';
+import { changeStatus, currentLine, editTaskFields, fieldValue, insertTask, isDone, linkTaskNote, nextTaskLine, parseTask, parseTasks, replaceLine, replaceTaskLines, replaceTaskTimes, resizeTask, revertTaskChange, shiftDeadline, setTaskLabel, updateAllDayTask, updateTask, validateAllDayEdit, validateDraft, validateExistingTaskEdit, validateNewTask, withoutTaskComments, withoutTaskPrefix, writeNewTask } from './markdown.ts';
+import type { Draft, Task, TaskChange, TaskEdit } from './markdown.ts';
 import { ISO_WEEK, calendarDate, dateKey, plusDays, weekDate, weekInfo, weekStart } from './time.ts';
 import type { DateKey, Range, Stamp, WeekRule } from './time.ts';
-import { allDayOn, spansDays, taskKey } from './layout.ts';
-import { setSlot, slotOn } from './slots.ts';
+import { allDayOn, entryDone, spansDays, taskKey } from './layout.ts';
+import { markSlot, setSlot, slotOn } from './slots.ts';
 import { splitTodoText, timedSchedule, todoSchedule, type TodoDate } from './todos.ts';
 import type { Entry } from './layout.ts';
 import { taskNoteContent } from './task-note.ts';
 import { displayTitle } from './task-title.ts';
-import { normalizeTaskPrefix, weekdays } from './settings.ts';
-import type { MonthSettings, Settings, WeeklyNoteSettings } from './settings.ts';
+import { journalPeriods, journalSections, normalizeTaskPrefix, weekdays } from './settings.ts';
+import type { JournalFields, JournalPeriod, MonthSettings, Settings, WeeklyNoteSettings } from './settings.ts';
 
-interface JournalConfig { folder: string; format: string; template: string; month?: MonthOptions }
+export interface JournalConfig extends JournalFields { month?: MonthOptions }
 interface JournalFoldManager {
   load?(file: TFile): unknown;
   save?(file: TFile, state: unknown): void;
 }
-export type JournalPeriod = 'day' | 'week';
+export type { JournalPeriod };
 interface JournalTarget { config: JournalConfig; day: DateKey; period: JournalPeriod; name: string; path: string }
 export interface JournalDate { day: DateKey; period: JournalPeriod }
 export interface JournalMarks { words: number; hasTasks: boolean; tags: string[] }
+export interface TodoCompletion { task: Task; today: DateKey; next: Task | null; undo: () => Promise<void> }
+type ReportCompletion = (result: TodoCompletion) => void;
 export interface MonthOptions { rule: WeekRule; showWeeks: boolean; locale?: string }
 const formatParts = /\[[^\]]*\]|\\.|ggggg|gggg|gg|wo|ww?/g;
 const hasLocalWeek = (format: string) => (format.match(formatParts) ?? []).some((token) => /^[gw]/.test(token));
@@ -40,28 +44,37 @@ export class TaskStore {
   private stopped = false;
 
   constructor(private app: App, private changed: () => void,
-    private settings: () => Pick<Settings, 'weeklyNotes' | 'monthSettings' | 'taskPrefix'> = () => ({})) {}
+    private settings: () => Pick<Settings, 'weeklyNotes' | 'monthSettings' | 'taskPrefix' | 'journalOverrides'> = () => ({})) {}
 
   async load() {
     const files = this.app.vault.getMarkdownFiles();
     for (let index = 0; index < files.length && !this.stopped; index += 12) {
-      await Promise.allSettled(files.slice(index, index + 12).map((file) => this.refresh(file, false)));
+      await Promise.allSettled(files.slice(index, index + 12).map((file) => this.refresh(file, 'silent')));
     }
     if (!this.stopped) this.changed();
   }
 
-  async refresh(file: TFile, notify = true) {
+  async refresh(file: TFile, mode: 'change' | 'create' | 'silent' = 'change') {
     if (this.stopped || file.extension !== 'md') return;
     const path = file.path;
     const read = Symbol();
     this.pending.set(path, read);
     try {
-      const text = await this.app.vault.cachedRead(file);
+      let text = await this.app.vault.cachedRead(file);
+      // Daily Notes and Periodic Notes can create a journal from the same template.
+      // Only finish an opt-in template on creation, never during indexing or edits.
+      if (mode === 'create' && !this.creating.has(path) && hasCreatedToken(text)) {
+        const target = await this.journalForFile(file);
+        if (target?.path === path && target.config.template && this.pending.get(path) === read) {
+          text = await this.app.vault.process(file, current => current === text
+            ? renderJournalTemplate(current, target, moment(file.stat.ctime)) : current);
+        }
+      }
       if (this.pending.get(path) !== read) return;
       const tasks = parseTasks(text);
       if (tasks.length) this.files.set(path, tasks);
       else this.files.delete(path);
-      if (notify) this.changed();
+      if (mode !== 'silent') this.changed();
     } finally {
       if (this.pending.get(path) === read) this.pending.delete(path);
     }
@@ -178,17 +191,33 @@ export class TaskStore {
     await workspace.getLeaf(false).openFile(note);
   }
 
+  private async undoCompletion(file: TFile, change: TaskChange) {
+    await this.app.vault.process(file, current => {
+      const restored = revertTaskChange(current, change);
+      if (restored === null) throw new Error(t('The task changed. Unable to undo safely.', '任务已变更，无法撤销。'));
+      return restored;
+    });
+    await this.refresh(file);
+  }
+
   async mutate(entry: Entry, operation: (task: Task, today: DateKey) => string | null, complete = false,
-    continuation?: string[]) {
+    continuation?: string[], report?: ReportCompletion) {
     const file = this.file(entry);
     const now = new Date();
     const stamp = { date: dateKey(now), minute: now.getHours() * 60 + now.getMinutes() };
+    let result: TodoCompletion | undefined;
     await this.app.vault.process(file, (text) => {
       const line = operation(entry.task, stamp.date);
-      const edited = complete && line ? parseTasks(line)[0] : null;
-      return replaceLine(text, entry.task, line, edited ? nextTaskLine(edited, stamp) : null, continuation);
+      const edited = complete && line ? parseTask(line, entry.task.line) : null;
+      const successor = edited ? nextTaskLine(edited, stamp) : null;
+      const capture = report && edited && fieldValue(edited, 'repeat') ? (change: TaskChange) => {
+        result = { task: edited, today: stamp.date, next: successor ? parseTask(successor, -1) : null,
+          undo: () => this.undoCompletion(file, change) };
+      } : undefined;
+      return replaceTaskLines(text, [{ task: entry.task, replacement: line, successor, continuation, capture }]);
     });
     await this.refresh(file);
+    if (result && !this.stopped) report?.(result);
   }
 
   update(entry: Entry, draft: TaskEdit) {
@@ -197,16 +226,19 @@ export class TaskStore {
     return this.mutate(entry, (task, today) => updateTask(task, marked, today), isDone(draft.status) && !isDone(entry.task.status));
   }
 
-  async edit(entry: Entry, draft: TaskEdit) {
+  async edit(entry: Entry, draft: TaskEdit, toggleSlot = false, report?: ReportCompletion) {
     if (!validateExistingTaskEdit({ ...draft, title: draft.editorDescription ?? draft.title })) {
       throw new Error(t('Enter a description and a valid date order.', '请输入任务描述并检查日期顺序。'));
     }
     const prefix = this.settings().taskPrefix;
     const marked = prefix && entry.task.title.startsWith(prefix) ? this.withTaskPrefix(draft) : draft;
-    const line = editTaskFields(entry.task, marked, dateKey(new Date()), prefix);
+    let line = editTaskFields(entry.task, marked, dateKey(new Date()), prefix);
+    if (entry.slot && toggleSlot) {
+      line = markSlot(entry.task, entry.slot.date, !entry.slot.done, line);
+    }
     const changedLines = draft.continuation && draft.continuation.join('\n') !== (entry.task.continuation ?? []).join('\n');
     if (line !== entry.task.raw || changedLines) {
-      await this.mutate(entry, () => line, isDone(draft.status) && !isDone(entry.task.status), draft.continuation);
+      await this.mutate(entry, () => line, isDone(draft.status) && !isDone(entry.task.status), draft.continuation, report);
     }
   }
 
@@ -247,14 +279,18 @@ export class TaskStore {
   }
 
   async statusTogether(entries: Entry[], status: 'x' | ' ' | '-') {
-    const targets = entries.filter(({ task }) => status === ' ' ? isDone(task.status) : !isDone(task.status));
+    const targets = entries.filter(entry => status === ' ' ? entryDone(entry) : !entryDone(entry));
     if (!targets.length) return 0;
     const now = new Date();
     const stamp = { date: dateKey(now), minute: now.getHours() * 60 + now.getMinutes() };
-    await this.editTogether(targets, (before, edits) => replaceTaskLines(before, edits.map(({ task }) => ({
-      task, replacement: changeStatus(task, status, stamp.date),
-      successor: status === 'x' ? nextTaskLine(task, stamp) : null,
-    }))));
+    await this.editTogether(targets, (before, edits) => replaceTaskLines(before, edits.map(({ task, slot }) => {
+      if (slot) {
+        const replacement = status === '-' ? setSlot(task, slot.date, null) : markSlot(task, slot.date, status === 'x');
+        return { task, replacement, successor: null };
+      }
+      return { task, replacement: changeStatus(task, status, stamp.date),
+        successor: status === 'x' ? nextTaskLine(task, stamp) : null };
+    })));
     return targets.length;
   }
 
@@ -297,13 +333,19 @@ export class TaskStore {
       }
       throw error;
     } finally {
-      await Promise.allSettled(prepared.map(({ file }) => this.refresh(file, false)));
+      await Promise.allSettled(prepared.map(({ file }) => this.refresh(file, 'silent')));
       if (!this.stopped) this.changed();
     }
   }
 
-  status(entry: Entry, status: string) {
-    return this.mutate(entry, (task, today) => changeStatus(task, status, today), isDone(status) && !isDone(entry.task.status));
+  status(entry: Entry, status: string, report?: ReportCompletion) {
+    const slot = entry.slot;
+    if (slot) {
+      if (status !== ' ' && !isDone(status)) throw new Error(t('Change this status on the main task.', '请在主任务上修改此状态。'));
+      return this.mutate(entry, task => markSlot(task, slot.date, isDone(status)));
+    }
+    return this.mutate(entry, (task, today) => changeStatus(task, status, today), isDone(status) && !isDone(entry.task.status),
+      undefined, report);
   }
 
   changeDeadline(entry: Entry, days: number, fromToday: boolean) {
@@ -340,7 +382,7 @@ export class TaskStore {
   private async insertInJournal(target: JournalTarget, draft: TaskEdit, heading: string) {
     const file = await this.ensureJournal(target);
     const line = writeNewTask(this.withTaskPrefix(draft), dateKey(new Date()));
-    await this.app.vault.process(file, (text) => insertTask(text, line, heading, draft.continuation));
+    await this.app.vault.process(file, text => insertTask(text, line, heading, draft.continuation, t('EssorN Schedule', 'EssorN 日程')));
     await this.refresh(file);
   }
 
@@ -367,6 +409,41 @@ export class TaskStore {
     return this.availableJournal(await this.journalTarget(day, period));
   }
 
+  private focusLinks = new Map<DateKey, FocusRefs>();
+
+  private focusRefs(day: DateKey): FocusRefs {
+    const cached = this.focusLinks.get(day);
+    if (cached) return cached;
+    try { return this.app.loadLocalStorage?.('essorn-calendar:focus-links:v1:' + day) ?? {}; }
+    catch { return {}; }
+  }
+
+  async focusHistory(day: DateKey) {
+    const file = await this.findJournal(day, 'day');
+    const text = file ? await this.app.vault.cachedRead(file) : '';
+    return { path: file?.path, ...focusData(text, day, this.focusRefs(day)) };
+  }
+
+  private async updateFocus(file: TFile, day: DateKey, edit: (text: string, refs: FocusRefs) => string) {
+    const refs = { ...this.focusRefs(day) };
+    const text = await this.app.vault.process(file, current => edit(current, refs));
+    this.focusLinks.set(day, refs);
+    try { this.app.saveLocalStorage?.('essorn-calendar:focus-links:v1:' + day, refs); }
+    catch (error) { console.warn('Cannot persist local focus links', error); }
+    return { path: file.path, ...focusData(text, day, refs) };
+  }
+
+  async convertFocusHistory(day: DateKey) {
+    const file = await this.findJournal(day, 'day');
+    if (!file) throw new Error(t('Daily note not found', '未找到日记'));
+    return this.updateFocus(file, day, (text, refs) => convertLegacyFocus(text, day, chinese, refs));
+  }
+
+  async saveFocus(row: FocusRecord) {
+    const file = await this.ensureJournal(await this.journalTarget(row.day, 'day'));
+    return this.updateFocus(file, row.day, (text, refs) => writeFocus(text, row, chinese, refs));
+  }
+
   async monthOptions(): Promise<MonthOptions> {
     return (await this.journalConfig('week')).month!;
   }
@@ -377,10 +454,14 @@ export class TaskStore {
   }
 
   async journalDate(file: TFile): Promise<JournalDate | undefined> {
-    const periods = ['day', 'week'] as const;
-    const configs = await Promise.all(periods.map((period) => this.journalConfig(period)));
-    for (const [index, period] of periods.entries()) {
-      const config = configs[index];
+    const target = await this.journalForFile(file);
+    if (target) return { day: target.day, period: target.period };
+  }
+
+  private async journalForFile(file: TFile) {
+    const configs = await this.journalSettings();
+    for (const period of journalPeriods) {
+      const config = configs[period];
       const folder = config.folder ? normalizePath(config.folder).replace(/^\/|\/$/g, '') : '';
       if (folder && !file.path.startsWith(folder + '/')) continue;
       if (config.template && file.path === notePath('', config.template)) continue;
@@ -390,7 +471,8 @@ export class TaskStore {
         if (!/[YyGg]/.test(format)) continue;
         const parsed = journalDates(text, format, config);
         for (const day of parsed) {
-          if (this.existingJournal(this.targetFor(day, period, config)) === file) return { day, period };
+          const target = this.targetFor(day, period, config);
+          if (this.existingJournal(target) === file) return target;
         }
       }
     }
@@ -398,8 +480,9 @@ export class TaskStore {
 
   async monthMarks(days: DateKey[], weeks: DateKey[]) {
     const { vault } = this.app;
+    const read = journalReader(vault);
     const [daily, weekly, options] = await Promise.all([
-      this.journalConfig('day'), this.journalConfig('week'), readJournalConfig(vault, 'plugins/calendar/data.json'),
+      this.journalConfig('day', read), this.journalConfig('week', read), read('plugins/calendar/data.json'),
     ]);
     const wordsPerDot = this.settings().monthSettings?.wordsPerDot ?? (typeof options?.wordsPerDot === 'number' ? options.wordsPerDot : 250);
     const filesByName = new Map<string, TFile[]>();
@@ -431,12 +514,27 @@ export class TaskStore {
     return this.targetFor(day, period, await this.journalConfig(period));
   }
 
-  private journalConfig(period: JournalPeriod) {
-    const { weeklyNotes, monthSettings } = this.settings();
-    return journalConfig(this.app.vault, period, weeklyNotes, monthSettings);
+  async journalSettings() {
+    const read = journalReader(this.app.vault);
+    const entries = await Promise.all(journalPeriods.map(async period =>
+      [period, await this.journalConfig(period, read)] as const));
+    return Object.fromEntries(entries) as Record<JournalPeriod, JournalConfig>;
+  }
+
+  private async journalConfig(period: JournalPeriod, read = journalReader(this.app.vault)): Promise<JournalConfig> {
+    const { weeklyNotes, monthSettings, journalOverrides } = this.settings();
+    const inherited = await journalConfig(read, period, weeklyNotes);
+    const config: JournalConfig = { ...inherited, ...journalOverrides?.[period] };
+    if (period === 'week') {
+      config.month = monthOptions(await read('plugins/calendar/data.json'), config.format, monthSettings);
+      config.month.showWeeks = monthSettings?.showWeeks ?? weeklyNotes?.showWeeks ?? config.month.showWeeks;
+    }
+    return config;
   }
 
   private targetFor(day: DateKey, period: JournalPeriod, config: JournalConfig): JournalTarget {
+    if (period === 'month') day = day.slice(0, 7) + '-01';
+    if (period === 'year') day = day.slice(0, 4) + '-01-01';
     const name = journalName(day, config);
     return { config, day, period, name, path: notePath(config.folder, name) };
   }
@@ -454,14 +552,14 @@ export class TaskStore {
   private async ensureJournal(target: JournalTarget): Promise<TFile> {
     const existing = this.availableJournal(target);
     if (existing) return existing;
-    const { path, name, config, day, period } = target;
-    const creation = createJournal(this.app, path, name, config, day, period);
+    const { path } = target;
+    const creation = createJournal(this.app, target);
     this.creating.set(path, creation);
     try { return await creation; } finally { this.creating.delete(path); }
   }
 }
 
-async function readJournalConfig(vault: Vault, filename: string): Promise<Record<string, unknown> | undefined> {
+export async function readJournalConfig(vault: Vault, filename: string): Promise<Record<string, unknown> | undefined> {
   const path = normalizePath(`${vault.configDir}/${filename}`);
   if (!await vault.adapter.exists(path)) return;
   const options: unknown = JSON.parse(await vault.adapter.read(path));
@@ -490,31 +588,42 @@ function fromSettings(settings: Record<string, unknown> | undefined, defaultForm
   };
 }
 
-async function journalConfig(vault: Vault, period: JournalPeriod, weeklyNotes?: WeeklyNoteSettings, monthSettings?: MonthSettings): Promise<JournalConfig> {
+// Share reads within one lookup only. A subsequent click must see any settings changes.
+function journalReader(vault: Vault) {
+  const reads = new Map<string, ReturnType<typeof readJournalConfig>>();
+  return (path: string) => {
+    const pending = reads.get(path) ?? readJournalConfig(vault, path);
+    reads.set(path, pending);
+    return pending;
+  };
+}
+
+async function journalConfig(read: ReturnType<typeof journalReader>, period: JournalPeriod, weeklyNotes?: WeeklyNoteSettings): Promise<JournalFields> {
   if (period === 'week' && weeklyNotes) {
-    const calendar = await readJournalConfig(vault, 'plugins/calendar/data.json');
-    const { folder, format, template, showWeeks } = weeklyNotes;
-    return { folder, format, template, month: { ...monthOptions(calendar, format, monthSettings), showWeeks } };
+    const { folder, format, template } = weeklyNotes;
+    return { folder, format, template };
   }
-  const periodic = await readJournalConfig(vault, 'plugins/periodic-notes/data.json');
-  const section = periodic?.[period === 'day' ? 'daily' : 'weekly'];
+  const periodic = await read('plugins/periodic-notes/data.json');
+  const section = periodic?.[journalSections[period]];
   const settings = section && typeof section === 'object' ? section as Record<string, unknown> : undefined;
   if (period === 'day') {
-    const daily = settings?.enabled === true ? settings : await readJournalConfig(vault, 'daily-notes.json');
+    const daily = settings?.enabled === true ? settings : await read('daily-notes.json');
     return fromSettings(daily, 'YYYY-MM-DD');
   }
-  const calendar = await readJournalConfig(vault, 'plugins/calendar/data.json');
-  if (settings?.enabled === true) {
-    const config = fromSettings(settings, 'gggg-[W]ww');
-    return { ...config, month: monthOptions(calendar, config.format, monthSettings) };
+  if (period === 'month' || period === 'year') {
+    const format = period === 'month' ? 'YYYY-MM' : 'YYYY';
+    if (settings?.enabled === true) return fromSettings(settings, format);
+    const { folder } = await journalConfig(read, 'day');
+    return { folder, format, template: '' };
   }
+  if (settings?.enabled === true) return fromSettings(settings, 'gggg-[W]ww');
+  const calendar = await read('plugins/calendar/data.json');
   if (calendar && (Object.hasOwn(calendar, 'weeklyNoteFormat') || Object.hasOwn(calendar, 'weeklyNoteFolder') ||
     Object.hasOwn(calendar, 'weeklyNoteTemplate'))) {
-    const config = fromSettings({ folder: calendar.weeklyNoteFolder, format: calendar.weeklyNoteFormat, template: calendar.weeklyNoteTemplate }, 'gggg-[W]ww');
-    return { ...config, month: monthOptions(calendar, config.format, monthSettings) };
+    return fromSettings({ folder: calendar.weeklyNoteFolder, format: calendar.weeklyNoteFormat, template: calendar.weeklyNoteTemplate }, 'gggg-[W]ww');
   }
-  const { folder } = await journalConfig(vault, 'day');
-  return { folder, format: 'GGGG-[W]WW', template: '', month: monthOptions(calendar, 'GGGG-[W]WW', monthSettings) };
+  const { folder } = await journalConfig(read, 'day');
+  return { folder, format: 'GGGG-[W]WW', template: '' };
 }
 
 function monthOptions(calendar: Record<string, unknown> | undefined, format: string, monthSettings?: MonthSettings): MonthOptions {
@@ -556,7 +665,7 @@ function monthWordDots(text: string, wordsPerDot: number): number {
   return Math.min(5, Math.max(1, Math.floor(count / wordsPerDot)));
 }
 
-function journalName(day: DateKey, config: JournalConfig): string {
+export function journalName(day: DateKey, config: JournalConfig): string {
   const value = moment(day, 'YYYY-MM-DD', config.month?.locale, true);
   return formatJournalDate(value, config.format, config.month);
 }
@@ -588,7 +697,7 @@ function journalDates(name: string, format: string, config: JournalConfig): Date
   return [row, plusDays(row, 7)];
 }
 
-function notePath(folder: string, name: string): string {
+export function notePath(folder: string, name: string): string {
   const parts = [folder, name].join('/').split('/').filter(Boolean);
   if (!name || parts.some((part) => part === '.' || part === '..' || [...part].some(invalidPathCharacter))) {
     throw new Error('Journal settings produce an invalid Markdown path.');
@@ -611,33 +720,41 @@ function findArchivedJournal(vault: Vault, path: string, template: string, files
   return matches[0];
 }
 
-async function createJournal(app: App, path: string, name: string, config: JournalConfig, day: DateKey, period: JournalPeriod) {
-  const { vault, metadataCache } = app;
-  const foldManager = (app as App & { foldManager?: JournalFoldManager }).foldManager;
-  let content = '';
-  let templateFolds: unknown;
-  if (config.template) {
-    const file = vault.getFileByPath(notePath('', config.template)) ??
-      metadataCache.getFirstLinkpathDest(normalizePath(config.template), '');
-    if (!file) throw new Error('The configured journal template could not be found.');
-    const text = await vault.cachedRead(file);
-    content = period === 'day'
-      ? renderDailyTemplate(text, day, name, config.format)
-      : renderWeeklyTemplate(text, day, name, config);
-    try { templateFolds = foldManager?.load?.(file); }
-    catch (error) { console.warn('EssorN Calendar could not read the journal template folding.', error); }
-  }
-  const folders = path.split('/').slice(0, -1);
+export function journalTemplateFile(app: App, template: string) {
+  if (!template) return null;
+  return app.vault.getFileByPath(notePath('', template)) ??
+    app.metadataCache.getFirstLinkpathDest(normalizePath(template), '');
+}
+
+export async function ensureJournalFolder(vault: Vault, folder: string) {
   let current = '';
-  for (const folder of folders) {
-    current = current ? `${current}/${folder}` : folder;
+  for (const part of folder.split('/').filter(Boolean)) {
+    current = current ? current + '/' + part : part;
     if (!vault.getFolderByPath(current)) {
       try { await vault.createFolder(current); }
       catch (error) { if (!(vault.getAbstractFileByPath(current) instanceof TFolder)) throw error; }
     }
   }
+}
+
+async function createJournal(app: App, target: JournalTarget) {
+  const { path, config } = target;
+  const { vault } = app;
+  const foldManager = (app as App & { foldManager?: JournalFoldManager }).foldManager;
+  let content = '';
+  let templateFolds: unknown;
+  if (config.template) {
+    const file = journalTemplateFile(app, config.template);
+    if (!file) throw new Error('The configured journal template could not be found.');
+    content = await vault.cachedRead(file);
+    try { templateFolds = foldManager?.load?.(file); }
+    catch (error) { console.warn('EssorN Calendar could not read the journal template folding.', error); }
+  }
+  await ensureJournalFolder(vault, path.slice(0, path.lastIndexOf('/') + 1));
   let note: TFile;
-  try { note = await vault.create(path, content); }
+  const created = moment();
+  const rendered = renderJournalTemplate(content, target, created);
+  try { note = await vault.create(path, rendered, hasCreatedToken(content) ? { ctime: created.valueOf() } : undefined); }
   catch (error) {
     const concurrent = vault.getFileByPath(path);
     if (concurrent) return concurrent;
@@ -650,14 +767,23 @@ async function createJournal(app: App, path: string, name: string, config: Journ
   return note;
 }
 
+const hasCreatedToken = (text: string) => /{{\s*created\s*(?::[^}\n]+)?}}/i.test(text);
+
+function renderJournalTemplate(text: string, { day, name, config, period }: JournalTarget, created: moment.Moment) {
+  const source = text.replace(/{{\s*created\s*(?::([^}\n]+))?}}/gi,
+    (_, pattern?: string) => created.format(pattern?.trim() || 'YYYY-MM-DD HH:mm'));
+  return period === 'week'
+    ? renderWeeklyTemplate(source, day, name, config, created)
+    : renderDateTemplate(source, day, name, config.format, created);
+}
+
 function templateTimestamp(day: DateKey, now: moment.Moment): moment.Moment {
   return moment(day, 'YYYY-MM-DD', now.locale(), true).set({
     hour: now.hour(), minute: now.minute(), second: now.second(),
   });
 }
 
-function renderDailyTemplate(text: string, day: DateKey, name: string, format: string): string {
-  const now = moment();
+function renderDateTemplate(text: string, day: DateKey, name: string, format: string, now: moment.Moment): string {
   const selected = templateTimestamp(day, now);
   return text.replace(/{{\s*(title|yesterday|tomorrow)\s*}}|{{\s*(date|time)\s*(?:([+-]\d+)([yqmwdhs]))?\s*(?::([^}\n]+))?}}/gi,
     (_match, shortcut: string | undefined, field: string | undefined, offset: string | undefined,
@@ -674,8 +800,7 @@ function renderDailyTemplate(text: string, day: DateKey, name: string, format: s
     });
 }
 
-function renderWeeklyTemplate(text: string, day: DateKey, name: string, { format, month }: JournalConfig): string {
-  const now = moment();
+function renderWeeklyTemplate(text: string, day: DateKey, name: string, { format, month }: JournalConfig, now: moment.Moment): string {
   if (month?.locale) now.locale(month.locale);
   const selected = templateTimestamp(day, now);
   return text

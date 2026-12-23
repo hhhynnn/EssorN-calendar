@@ -63,6 +63,26 @@ export function repeatSummary(rule: string, day: DateKey) {
   return [caption(pattern, day), end].filter(Boolean).join(' · ');
 }
 
+// Keep the full rule in the editor. A sidebar row only has room for the cadence.
+export function repeatBadge(pattern: string, day: DateKey) {
+  if (pattern.startsWith('on dates ')) return t('Custom', '自选日期');
+  if (reviewStep(pattern) !== null) return t('Review', '间隔复习');
+  const schedule = parseRepeatSchedule(pattern);
+  if (!schedule) {
+    const summary = caption(pattern, day);
+    return summary === pattern ? t('Repeats', '重复') : summary.split(' · ')[0];
+  }
+  const { unit, interval, weekdays: picked, whenDone } = schedule;
+  const unitName = names[units.indexOf(unit)];
+  if (whenDone) return t(`After ${interval} ${unit}${interval > 1 ? 's' : ''}`, `完成后${interval}${unitName}`);
+  if (interval > 1) return t(`Every ${interval} ${unit}s`, `每${interval}${unitName}`);
+  if (unit === 'week' && picked.length <= 1) {
+    const index = picked[0] ?? calendarDate(day).getDay();
+    return t('Every ' + recurrenceDays[index].slice(0, 3), '每' + weekName(index));
+  }
+  return t('Every ' + unit, '每' + unitName);
+}
+
 function action(host: HTMLElement, text: string, cls: string, run: () => void, pressed?: boolean) {
   const button = host.createEl('button', { text, cls, attr: { type: 'button' } });
   if (pressed !== undefined) button.setAttribute('aria-pressed', String(pressed));

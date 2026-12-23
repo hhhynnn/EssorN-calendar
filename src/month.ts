@@ -61,14 +61,6 @@ export function renderMonth(parent: HTMLElement, month: DateKey, selected: Journ
   const today = dateKey(new Date());
   const reset = () => actions.browse(shiftMonth(today, 0));
   const resetLabel = t('Return to the current month', '回到本月');
-  const titleButton = title.createEl('button', { attr: {
-    type: 'button', 'aria-label': `${monthFormat.format(displayedMonth)} · ${resetLabel}`, 'data-ecn-focus': 'month-title',
-  } });
-  for (const part of monthFormat.formatToParts(displayedMonth)) {
-    const cls = part.type === 'year' ? 'ecn-month-year' : part.type === 'month' ? 'ecn-month-name' : undefined;
-    titleButton.createSpan({ cls, text: part.value, attr: part.type === 'month' ? { lang: locale } : undefined });
-  }
-  titleButton.addEventListener('click', reset);
   const nav = header.createEl('nav', { cls: 'ecn-nav ecn-month-nav', attr: { 'aria-label': t('Browse months', '切换月份') } });
   const arrow = (icon: string, label: string, step: number, key: string) => {
     const button = nav.createEl('button', { cls: 'ecn-icon clickable-icon',
@@ -89,7 +81,8 @@ export function renderMonth(parent: HTMLElement, month: DateKey, selected: Journ
   const attach = (button: HTMLButtonElement, day: DateKey, period: JournalPeriod, label: string) => {
     button.dataset.journal = `${period}-${day}`;
     button.setAttribute('aria-label', label);
-    indicators.set(button.dataset.journal, journalIndicator(button, label));
+    if (period === 'day' || period === 'week') indicators.set(button.dataset.journal, journalIndicator(button, label));
+    else setTooltip(button, label);
     button.addEventListener('click', (event) => actions.open(day, period, withMonthModifier(event)));
     button.addEventListener('contextmenu', (event) => {
       event.preventDefault();
@@ -110,6 +103,30 @@ export function renderMonth(parent: HTMLElement, month: DateKey, selected: Journ
     button.addEventListener('pointercancel', cancelPreview);
     button.addEventListener('pointerdown', cancelPreview);
   };
+  const parts = monthFormat.formatToParts(displayedMonth);
+  for (let index = 0; index < parts.length; index++) {
+    const { type, value } = parts[index];
+    if (type !== 'year' && type !== 'month') {
+      title.createSpan({ text: value });
+      continue;
+    }
+    // Keep 年 and 月 inside their click targets, respecting locale-specific order and separators.
+    const next = parts[index + 1];
+    const suffix = next?.type === 'literal' && /^[年月년월]/u.test(next.value) ? next.value[0] : '';
+    const year = type === 'year';
+    const button = title.createEl('button', {
+      cls: year ? 'ecn-month-year' : 'ecn-month-name', text: value + suffix,
+      attr: { type: 'button', lang: locale, 'data-ecn-focus': year ? 'month-year' : 'month-name' },
+    });
+    const date = year ? month.slice(0, 4) + '-01-01' : shiftMonth(month, 0);
+    const label = year ? t(`Open yearly note for ${value}`, `打开 ${value} 年的年记`)
+      : t(`Open monthly note for ${monthFormat.format(displayedMonth)}`, `打开 ${monthFormat.format(displayedMonth)} 的月记`);
+    attach(button, date, type, label);
+    if (suffix) {
+      index++;
+      if (next.value.length > 1) title.createSpan({ text: next.value.slice(1) });
+    }
+  }
   const table = panel.createEl('table', { cls: 'ecn-month-table' });
   const columns = table.createEl('thead').createEl('tr');
   if (options.showWeeks) columns.createEl('th', { cls: 'ecn-month-week', text: 'W', attr: { scope: 'col', 'aria-label': t('Week', '周数') } });

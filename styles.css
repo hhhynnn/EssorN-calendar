@@ -232,7 +232,8 @@ button.ecn-range-save {
 }
 
 .ecn-sidebar .ecn-month-heading h2 button {
-  display: block;
+  display: inline-block;
+  vertical-align: baseline;
   height: auto;
   padding: 0;
   border: 0;
@@ -244,7 +245,16 @@ button.ecn-range-save {
 }
 
 .ecn-month-name { text-transform: capitalize; }
-.ecn-month-year { color: var(--interactive-accent); }
+.ecn-sidebar .ecn-month-heading button.ecn-month-year { color: var(--interactive-accent); }
+.ecn-sidebar .ecn-month-heading h2 button:is(:hover, [aria-pressed="true"]) {
+  background: color-mix(in srgb, var(--interactive-accent) 10%, transparent);
+  border-radius: 4px;
+}
+.ecn-sidebar .ecn-month-heading h2 button:hover {
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 3px;
+}
 .ecn-sidebar .ecn-month-nav {
   margin-inline-start: auto;
   gap: 3px;
@@ -347,6 +357,7 @@ button.ecn-range-save {
 
 /* The calendar stays in place while the list scrolls. Short panes can scroll both. */
 .ecn-todos {
+  position: relative;
   --ecn-todo-dim: #70778b;
   --ecn-todo-alert: #b25238;
   --ecn-todo-accent: #4359c1;
@@ -396,6 +407,65 @@ button.ecn-range-save {
   color: inherit;
 }
 .ecn-todo-list { flex: 1; min-height: 0; overflow-y: auto; padding-bottom: 12px; scrollbar-width: thin; }
+.ecn-todo-completion {
+  --ecn-tip-edge: var(--background-modifier-border, #dfe5ee);
+  position: absolute;
+  z-index: 5;
+  width: max-content;
+  max-width: 100%;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 9px 7px 11px;
+  border-radius: 10px;
+  background: var(--background-primary);
+  box-shadow: 0 5px 18px #2b375122, 0 1px 4px #26314b14, 0 0 0 1px var(--ecn-tip-edge);
+  color: var(--ecn-todo-dim);
+  font-size: 10.5px;
+  line-height: 16px;
+  overflow-wrap: anywhere;
+  transform-origin: var(--ecn-tip-x) bottom;
+}
+.ecn-todo-completion::after {
+  content: "";
+  position: absolute;
+  left: calc(var(--ecn-tip-x) - 5px);
+  bottom: -5px;
+  width: 10px;
+  height: 10px;
+  background: inherit;
+  border-radius: 1px;
+  box-shadow: 1px 1px 0 var(--ecn-tip-edge);
+  transform: rotate(45deg);
+  pointer-events: none;
+}
+.ecn-todo-completion.is-below { transform-origin: var(--ecn-tip-x) top; }
+.ecn-todo-completion.is-below::after { top: -5px; bottom: auto; transform: rotate(225deg); }
+@media (prefers-reduced-motion: no-preference) {
+  .ecn-todo-completion {
+    transition: opacity 140ms ease, transform 180ms cubic-bezier(.18,.8,.28,1), display 180ms allow-discrete;
+  }
+  .ecn-todo-completion[hidden] { pointer-events: none; opacity: 0; transform: scale(.97); }
+  @starting-style { .ecn-todo-completion:not([hidden]) { opacity: 0; transform: scale(.97); } }
+}
+.ecn-todo-success { color: #167456; display: flex; flex: none; }
+.theme-dark .ecn-todo-success { color: #91e0bc; }
+.ecn-todo-success .svg-icon { width: 17px; height: 17px; }
+.ecn-todo-completed { color: var(--text-normal); font-weight: 600; font-size: 11.5px; }
+.ecn-todos .ecn-todo-completion button {
+  flex: none;
+  margin-left: auto;
+  padding: 5px 8px;
+  border-radius: 5px;
+  background: var(--ecn-time-paper);
+  color: var(--ecn-todo-accent);
+  font-size: 11px;
+  line-height: 15px;
+  font-weight: 550;
+}
+.ecn-todos .ecn-todo-completion button:hover { background: var(--background-modifier-hover); }
+.ecn-todos .ecn-todo-completion button:disabled { opacity: .55; cursor: wait; }
 .ecn-todos button.ecn-todo-toggle {
   display: flex;
   align-items: center;
@@ -431,6 +501,26 @@ button.ecn-range-save {
   cursor: pointer;
 }
 .ecn-todo-body { flex: 1; min-width: 0; }
+.ecn-todo-repeat {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  max-width: calc(100% - 5px);
+  box-sizing: border-box;
+  margin-inline-start: 5px;
+  padding-inline: 4px;
+  border-radius: 4px;
+  background: var(--ecn-time-paper);
+  color: var(--ecn-todo-accent);
+  font-size: 10px;
+  font-weight: 550;
+  line-height: 16px;
+  vertical-align: middle;
+  white-space: nowrap;
+}
+.ecn-todo-repeat > span:first-child { display: flex; flex: none; }
+.ecn-todo-repeat .svg-icon { width: 11px; height: 11px; }
+.ecn-todo-repeat > span:last-child { overflow: hidden; text-overflow: ellipsis; }
 :is(.ecn-todos,.em-list) button.ecn-todo-title,
 :is(.ecn-todos,.em-list) textarea.ecn-todo-input {
   display: block;
@@ -639,16 +729,17 @@ button.ecn-range-save {
 }
 
 .ecn-all-day {
+  position: relative;
   display: grid;
-  grid-template-rows: 1fr;
+  grid-template-rows: minmax(0, 1fr);
   flex: none;
-  max-height: min(154px, 32%);
+  height: var(--ecn-band-height, 0px);
   font-size: 12px;
   color: var(--ecn-strong);
 }
-.ecn-all-day[inert] { grid-template-rows: 0fr; opacity: 0; }
+.ecn-all-day[inert] { height: 0; opacity: 0; }
 @media (prefers-reduced-motion: no-preference) {
-  .ecn-all-day { transition: grid-template-rows .2s ease-out, opacity .12s; }
+  .ecn-all-day { transition: height 200ms cubic-bezier(.22,.68,.22,1), opacity .12s; }
   .ecn-all-day-arrow { transition: transform .2s ease-out; }
 }
 .ecn-all-day-body {
@@ -778,6 +869,37 @@ body :is(.ecn-card, .ecn-all-day-button, .ecn-sample)[data-ecn-palette="custom"]
 }
 :is(.ecn-sidebar, .ecn-parallel) button.ecn-all-day-button:focus-visible { outline-offset: -2px; }
 .ecn-all-day-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ecn-all-day-title, .em-bar .em-name { max-width: var(--ecn-slot-title, none); }
+.ecn-slot-mark {
+  --slot-ink: var(--ecn-ink, var(--em-text));
+  --slot-paper: var(--ecn-card-paper, var(--background-primary));
+  position: absolute;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  display: inline-grid;
+  place-items: center;
+  box-sizing: border-box;
+  flex: none;
+  width: 12px;
+  height: 12px;
+  border: 1.25px solid var(--ecn-stripe, var(--em-stripe));
+  background: var(--slot-paper);
+  border-radius: 50%;
+  cursor: pointer;
+}
+.ecn-slot-mark[hidden] { display: none; }
+.ecn-slot-mark.is-checked { background: var(--slot-ink); border-color: var(--slot-ink); }
+.ecn-slot-mark.is-checked::after {
+  content: '';
+  width: 6px;
+  height: 3px;
+  border: solid var(--slot-paper);
+  border-width: 0 0 1.5px 1.5px;
+  transform: translateY(-.5px) rotate(-45deg);
+}
+.ecn-slot-mark:hover { box-shadow: 0 0 0 3px color-mix(in srgb, var(--slot-ink) 16%, transparent); }
+.ecn-sidebar .ecn-slot-mark { position: static; transform: none; margin-left: auto; }
+.em-bar .ecn-slot-mark { width: 11px; height: 11px; }
 .ecn-all-day-repeat { display: inline-flex; flex: none; color: var(--ecn-bar); }
 .ecn-all-day-repeat .svg-icon { width: 13px; height: 13px; }
 .ecn-all-day-button.is-drag-source { opacity: .6; }
@@ -1487,7 +1609,7 @@ button.ecn-task-menu-item:is(:hover, :focus-visible) { background: var(--backgro
   --ep-focus: #3856bb;
   --ep-axis: 56px;
   --ep-head-height: 38px;
-  --ep-band-height: 34px;
+  --ecn-band-height: 34px;
 }
 .ecn-parallel {
   position: relative;
@@ -1567,7 +1689,7 @@ button.ecn-task-menu-item:is(:hover, :focus-visible) { background: var(--backgro
 .ep-body { flex: 1; min-height: 0; display: flex; flex-direction: column; position: relative; }
 .ecn-parallel button.ep-return {
   position: absolute; z-index: 6; left: calc(var(--ep-axis) + 4px);
-  top: clamp(0px, var(--ep-return-top, calc(var(--ep-head-height) + var(--ep-band-height) + 5px)), 100% - 26px);
+  top: clamp(0px, var(--ep-return-top, calc(var(--ep-head-height) + var(--ecn-band-height) + 5px)), 100% - 26px);
   touch-action: none; -webkit-touch-callout: none;
   border: 1px solid color-mix(in srgb, var(--ep-accent) 30%, var(--ep-paper));
   background: var(--ep-sky); color: var(--ep-focus); box-shadow: 0 2px 6px #27355c16;
@@ -1655,7 +1777,7 @@ button.ecn-task-menu-item:is(:hover, :focus-visible) { background: var(--backgro
 }
 .ep-band {
   position: relative; box-sizing: content-box;
-  height: var(--ep-band-height);
+  height: var(--ecn-band-height);
   z-index: 1; background: var(--ecn-band);
   border-bottom: 1px solid var(--ecn-band-rule);
   box-shadow: 0 2px 4px #21386607;
@@ -1674,17 +1796,17 @@ button.ecn-task-menu-item:is(:hover, :focus-visible) { background: var(--backgro
 }
 .ep-band .ep-clip { margin-block: 3px; cursor: crosshair; touch-action: none; }
 .ep-band.ep-folded .ep-clip { overflow: clip; }
-.ep-divider {
+.ecn-all-day-divider {
   position: absolute; z-index: 3; left: 0; right: 0; bottom: -5px; height: 10px;
   cursor: ns-resize; touch-action: none; outline: none;
 }
-.ep-divider::after {
+.ecn-all-day-divider::after {
   content: ''; display: block; margin: 4px auto; width: 46px; height: 3px;
-  border-radius: 3px; background: var(--ep-accent); opacity: 0;
+  border-radius: 3px; background: var(--ep-accent, var(--ecn-accent)); opacity: 0;
   transition: opacity 100ms;
 }
-.ep-divider:hover::after, .ep-divider:focus-visible::after, .ep-sizing .ep-divider::after { opacity: .9; }
-.ep-sizing .ep-band, .ecn-parallel.ep-sizing button.ep-return { transition: none; }
+.ecn-all-day-divider:is(:hover, :focus-visible)::after, .ecn-band-sizing .ecn-all-day-divider::after { opacity: .9; }
+.ecn-band-sizing :is(.ecn-all-day, .ep-band), .ecn-parallel.ecn-band-sizing button.ep-return { transition: none; }
 .ep-band-preview { margin-left: var(--ep-axis); }
 .ecn-parallel .ecn-preview-icon .svg-icon { width: 10px; height: 10px; }
 /* Keep the time grid anchored to the fixed lower edge of its viewport.
@@ -2347,6 +2469,7 @@ button.ecn-task-menu-item:is(:hover, :focus-visible) { background: var(--backgro
   position: absolute; left: 0; width: var(--em-check-inset); display: grid; place-items: center; pointer-events: none;
 }
 .em-month .em-bar.is-after { border-top-right-radius: 0; border-bottom-right-radius: 0; padding-right: 4px; }
+.em-month .em-bar.is-after .em-name { margin-right: auto; }
 .em-month .em-bar:hover { outline: 1px solid var(--em-outline); outline-offset: -1px; }
 .em-month .em-bar:not(.is-before) button.em-check::after { left: 0; }
 .em-grip {

@@ -1,5 +1,6 @@
 import { Notice, Platform, setIcon } from 'obsidian';
 import { t } from './labels.ts';
+import { pomodoroIcon } from './sidebar.ts';
 
 export interface TaskMenuAction {
   title: string;
@@ -31,10 +32,20 @@ export function selectionActions(actions: TaskActions): TaskMenuAction[][] {
   return [[complete, undo], [cancel, remove]];
 }
 
-export function taskActions(done: boolean, actions: TaskActions & { edit: () => void }): TaskMenuAction[] {
+export function taskActions(done: boolean, actions: TaskActions & { edit: () => void; unassign?: () => void }): TaskMenuAction[] {
   const { complete, undo, cancel, remove } = taskCommands(actions, done);
+  if (actions.unassign) return [
+    done ? undo : { ...complete, title: t('Complete time block', '完成时段') },
+    { title: remove.title, icon: 'x', run: actions.unassign },
+    { ...remove, title: t('Delete main task', '删除主任务') },
+    { title: t('Edit time block', '编辑时段'), icon: 'pencil', run: actions.edit },
+  ];
   return [done ? undo : complete, cancel, remove,
     { title: t('Edit task', '编辑任务'), icon: 'pencil', run: actions.edit }];
+}
+
+export function focusActions(link: () => void): TaskMenuAction[] {
+  return [{ title: t('Link to Pomodoro', '关联番茄钟'), icon: pomodoroIcon, run: link }];
 }
 
 const openMenus = new WeakMap<Document, () => void>();

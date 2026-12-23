@@ -1,11 +1,11 @@
 import { setIcon, type App } from 'obsidian';
 import { DRAG_PIXELS } from './gestures.ts';
 import { chinese, language, t } from './labels.ts';
-import type { Entry } from './layout.ts';
-import { isDone } from './markdown.ts';
+import { activeSlots, entryDone, type Entry } from './layout.ts';
+import { drawSlotMark } from './task-card.ts';
 import { drawLunarDate } from './month-date.ts';
 import { createTodoRows, type TodoRowActions } from './month-todos.ts';
-import { dayItems, layoutWeek, matchesStatus, monthDensity, monthRows, resizeMonthSpan, statuses, weekSegment,
+import { dailyItem, dayItems, layoutWeek, matchesStatus, monthDensity, monthRows, resizeMonthSpan, statuses, weekSegment,
   type Completion, type MonthItem, type TaskIndex } from './month-layout.ts';
 import type { DaySpan } from './parallel-layout.ts';
 import { daysBetween } from './recurrence.ts';
@@ -165,6 +165,22 @@ export class PlannerMonth {
     bar.style.left = 'calc(' + left * 100 / 7 + '% + ' + (before ? 0 : 5) + 'px)';
     bar.style.right = 'calc(' + (6 - right) * 100 / 7 + '% + ' + (after ? 0 : 5) + 'px)';
     bar.style.top = top;
+    if (!this.drag) {
+      const count = right - left + 1;
+      let first = count + 1;
+      for (const slot of activeSlots(span.entry)) {
+        const column = dates.indexOf(slot.date);
+        if (column < left || column > right) continue;
+        const mark = drawSlotMark(bar, slot, () => void this.actions.complete({ ...span.entry, slot }));
+        const edge = column - left + 1;
+        const inset = after && edge === count ? 24 : 14;
+        mark.style.left = 'calc(' + edge / count * 100 + '% - ' + inset + 'px)';
+        if (edge < first) {
+          first = edge;
+          bar.style.setProperty('--ecn-slot-title', 'calc(' + edge / count * 100 + '% - ' + (inset + 30) + 'px)');
+        }
+      }
+    }
     if (before) {
       bar.addClass('is-before');
       const arrow = bar.createSpan();
@@ -204,7 +220,7 @@ export class PlannerMonth {
 
   private drawTask(parent: HTMLElement, item: MonthItem, cls: string, date: DateKey) {
     const { entry } = item;
-    const done = isDone(entry.task.status);
+    const done = entryDone(entry);
     const row = parent.createDiv({ cls: 'em-task ' + cls });
     row.toggleClass('is-done', done);
     const title = this.actions.title(entry, row);
@@ -324,8 +340,8 @@ export class PlannerMonth {
     this.rows.flushDrafts();
     this.rows.dispose();
     popup.empty();
-    const all = dayItems(this.index, date);
-    const done = all.filter(item => isDone(item.entry.task.status)).length;
+    const all = dayItems(this.index, date).map(item => dailyItem(item, date));
+    const done = all.filter(item => entryDone(item.entry)).length;
     const header = popup.createDiv({ cls: 'em-heading' });
     const name = shortDate.format(calendarDate(date));
     popup.setAttribute('aria-label', name);
@@ -350,7 +366,7 @@ export class PlannerMonth {
     const groups: MonthItem[][] = grouped.map(() => []);
     for (const item of all) {
       if (!matchesStatus(item.entry, this.tab)) continue;
-      const finished = this.tab === 'all' && done < all.length && isDone(item.entry.task.status);
+      const finished = this.tab === 'all' && done < all.length && entryDone(item.entry);
       groups[finished ? 4 : item.start === undefined ? 0 : item.start < 720 ? 1 : item.start < 1080 ? 2 : 3].push(item);
     }
     let target: HTMLElement | undefined;

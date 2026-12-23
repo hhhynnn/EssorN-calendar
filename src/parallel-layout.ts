@@ -1,5 +1,5 @@
 import { cardCreationRange, dragPlacement, extendSlot, resizeRange, slotAt } from './gestures.ts';
-import { allDayOn, onDay, taskInterval, type Entry } from './layout.ts';
+import { allDayOn, allDaySizing, onDay, taskInterval, type Entry } from './layout.ts';
 import { isCancelled, type Draft } from './markdown.ts';
 import { daysBetween } from './recurrence.ts';
 import { slotOn } from './slots.ts';
@@ -41,14 +41,8 @@ export class WeekColumns {
   }
 }
 
-export const bandRow = 26;
-const bandPadding = 8;
-export const bandHeight = (rows: number) => bandPadding + rows * bandRow;
-export const maxBandRows = (height: number) => Math.max(1, Math.floor((height * .3 - bandPadding) / bandRow));
-
-export function visibleBandRows(rows: number, height: number, limit?: number) {
-  return Math.max(1, Math.min(rows, maxBandRows(height), limit ?? 6));
-}
+export const weekBand = allDaySizing(26, 8, 6);
+export const { row: bandRow, height: bandHeight, maxRows: maxBandRows, visibleRows: visibleBandRows } = weekBand;
 
 export const minHour = 48;
 export const maxHour = 128;

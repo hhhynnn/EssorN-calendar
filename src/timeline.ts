@@ -6,18 +6,19 @@ import { DRAG_PIXELS, HOLD_MS, TOUCH_HOLD_MS, cardClickMode, cardCreationRange, 
 import type { CardClickMode, Gesture } from './gestures.ts';
 import { chinese, language, t, timelineOpenKey } from './labels.ts';
 import { AllDayGesture, registerDrop, timeTarget } from './all-day-drag.ts';
+import { AllDayDivider } from './all-day-resize.ts';
 import { SlotEditor } from './task-date-picker.ts';
-import { allDayKeys, arrange, allDayOn, laneGeometry, onDay, orderedAllDay, taskInterval, taskKey, timelineTicks } from './layout.ts';
+import { allDayKeys, arrange, allDayOn, dayEntry, entryDone, laneGeometry, onDay, orderedAllDay, sidebarBand, taskInterval, taskKey, timelineTicks } from './layout.ts';
 import type { Block, DayNoteTask, Entry, TaskInterval } from './layout.ts';
 import { fieldValue, isCancelled, isDone, taskTags, withoutTaskPrefix } from './markdown.ts';
 import { monthModifier, renderMonth, selectMonthNote } from './month.ts';
 import { renderMonthTodos } from './month-todos.ts';
 import { editTodo } from './todos.ts';
 import type { TodoDate, TodoGroup } from './todos.ts';
-import { openTaskMenu, selectionActions, taskActions, taskMenuBlocksPointer } from './task-menu.ts';
+import { focusActions, openTaskMenu, selectionActions, taskActions, taskMenuBlocksPointer } from './task-menu.ts';
 import type { TaskMenuAction } from './task-menu.ts';
 import { displayTaskTitle } from './task-title.ts';
-import { createSlotPreview, drawAllDayContent, drawCardContent, drawTimeHandles, fitCardTimes, styleTaskCard } from './task-card.ts';
+import { createSlotPreview, drawAllDayContent, drawCardContent, drawSlotMark, drawTimeHandles, fitCardTimes, styleTaskCard } from './task-card.ts';
 import { CardTooltip } from './task-tooltip.ts';
 import type { Draft, Task } from './markdown.ts';
 import { defaultLabels, findLabel } from './settings.ts';
@@ -35,8 +36,10 @@ const cardEdgeSelector = '.ecn-card-edge';
 interface CalendarHost {
   syncDay: (day: DateKey) => void;
   store: TaskStore;
+  linkFocus: (entry: Entry) => void;
   settings: Settings;
   setHours: (range: Range, usual: Range) => Promise<void>;
+  setAllDayRows: (limit?: number) => Promise<void>;
   setOrder: (date: DateKey, keys: string[]) => Promise<void>;
   setLabels: (labels: TimelineLabel[]) => Promise<void>;
 }
@@ -108,11 +111,9 @@ export class CalendarView extends ItemView {
   private readonly allDayId = `ecn-all-day-${crypto.randomUUID()}`;
   private expandedAllDay?: DateKey;
   private allDaySection?: HTMLElement;
-  private allDayDrag = new AllDayGesture(() => {
-    if (this.loaded && this.needsRefresh) this.root.win.requestAnimationFrame(() => {
-      if (this.needsRefresh) this.refresh();
-    });
-  });
+  private divider?: AllDayDivider;
+  private rowLimit?: number;
+  private allDayDrag = new AllDayGesture(() => this.flushAllDay());
   private selected = new Set<string>();
   private pointer?: Pointer;
   private moveByClick?: { block: Block; original: TaskInterval; modifiedPress?: boolean };
@@ -128,7 +129,7 @@ export class CalendarView extends ItemView {
   constructor(leaf: WorkspaceLeaf, private host: CalendarHost, private readonly kind: CalendarKind) { super(leaf); }
   getViewType() { return viewTypes[this.kind]; }
   getDisplayText() { return this.kind === 'month' ? t('Month', '月历') : t('Timeline', '时间线'); }
-  getIcon() { return this.kind === 'month' ? 'calendar-days' : 'clock'; }
+  getIcon() { return this.kind === 'month' ? 'calendar-days' : 'timeline'; }
   private get labels() { return this.host.settings.labels ?? defaultLabels(chinese); }
 
   getState() { return { day: this.day, month: this.month }; }
@@ -147,13 +148,14 @@ export class CalendarView extends ItemView {
     this.contentEl.empty();
     this.contentEl.addClass('ecn-content');
     this.root = this.contentEl.createDiv({ cls: 'ecn-sidebar' });
+    this.rowLimit = this.host.settings.sidebarAllDayRows;
     this.loaded = true;
     this.render();
     if (this.kind === 'timeline') {
       // A drag that starts in the padding can end with a click on the scroller.
       this.registerDomEvent(this.contentEl, 'pointerdown', event => {
         const target = event.target as Element;
-        if (event.button !== 0 || !event.isPrimary || this.pointer || target.closest('button, .ecn-plane')) return;
+        if (event.button !== 0 || !event.isPrimary || this.pointer || target.closest('button, .ecn-plane, .ecn-all-day-divider')) return;
         if (event.altKey && this.scroller.contains(target)) this.startPointer(event);
         else this.clearSelection();
       });
@@ -168,6 +170,7 @@ export class CalendarView extends ItemView {
       this.journalNavigationRequest++;
       this.journalPreviewEpoch++;
       this.cancelPointer();
+      this.divider?.cancel();
       this.allDayDrag.cancel();
       this.clearClickMove();
       this.clearHover();
@@ -183,7 +186,10 @@ export class CalendarView extends ItemView {
     }
     // Revealing a sidebar tab can hide its sibling without changing the active editor.
     const visibility = new ResizeObserver(() => {
-      if (this.loaded && !this.root.isShown()) this.onHidden();
+      if (!this.loaded) return;
+      this.divider?.cancel();
+      if (!this.root.isShown()) this.onHidden();
+      else if (!this.allDaySection?.inert) this.divider?.layout(this.rowLimit);
     });
     visibility.observe(this.root);
     this.register(() => visibility.disconnect());
@@ -218,6 +224,8 @@ export class CalendarView extends ItemView {
 
   async onClose() {
     this.loaded = false;
+    this.divider?.cancel();
+    this.divider = undefined;
     this.journalNavigationRequest++;
     this.closeJournalPreview();
     this.monthGrid = undefined;
@@ -251,7 +259,8 @@ export class CalendarView extends ItemView {
       if (this.monthGrid) void this.refreshMonthMarks(this.monthGrid);
       return;
     }
-    if (this.pointer || this.allDayDrag.active || this.moveByClick || this.rangePopover || this.clicks.size > 0 || this.busy.size > 0) { this.needsRefresh = true; return; }
+    if (this.pointer || this.allDayDrag.active || this.divider?.active || this.moveByClick || this.rangePopover ||
+      this.clicks.size > 0 || this.busy.size > 0) { this.needsRefresh = true; return; }
     if (this.monthGrid) this.closeJournalPreview();
     this.render(true, reason === 'notes');
   }
@@ -460,6 +469,8 @@ export class CalendarView extends ItemView {
     this.closeTaskMenu?.();
     this.closeTaskMenu = undefined;
     this.allDayDrag.cancel();
+    this.divider?.cancel();
+    this.divider = undefined;
     this.allDaySection = undefined;
     this.rangePopover?.close(false, true);
     if (!hoverBounds) this.tooltip.clear();
@@ -535,9 +546,9 @@ export class CalendarView extends ItemView {
         edit: async (entry, title, date, complete) => {
           const draft = editTodo(entry.task, title, date);
           if (complete) draft.status = 'x';
-          await store.edit(entry, draft);
+          await store.edit(entry, draft, false, complete ? this.monthTodos?.completionFor(entry) : undefined);
         },
-        complete: (entry) => this.perform(entry, () => store.status(entry, 'x')),
+        complete: (entry) => this.perform(entry, () => store.status(entry, 'x', this.monthTodos?.completionFor(entry))),
         open: (entry) => { void this.run(() => store.open(entry)); },
         menu: (entry, event) => this.taskMenu(entry, event),
       }, this.collapsedTodos);
@@ -585,7 +596,7 @@ export class CalendarView extends ItemView {
     const allDay = orderedAllDay(storedEntries.map(entry => allDayOn(entry, this.day)).filter(entry => entry !== null),
       this.host.settings.allDayOrder?.[this.day]);
     const tasks = [...entries, ...allDay];
-    const done = tasks.filter((entry) => isDone(entry.task.status)).length;
+    const done = tasks.filter(entry => entryDone(dayEntry(entry, this.day))).length;
     this.drawTimelineHeader(date, tasks.length, done, allDay, scroll.allDay);
 
     const scroller = this.root.createDiv({ cls: 'ecn-scroll' });
@@ -704,7 +715,7 @@ export class CalendarView extends ItemView {
       label.toggleClass('is-covered', height > 0 && time !== start && time !== end && Math.abs(toPixel(time) - labelY) < 16);
     }
     for (const [card, block] of [...this.cardMap, ...this.slotCards]) card.toggleClass('is-current',
-      showingClock && !isDone(block.task.status) && minute >= block.start && minute < block.end);
+      showingClock && !entryDone(block) && minute >= block.start && minute < block.end);
     if (!showingClock) {
       this.stopClockMotion();
       this.marker?.remove();
@@ -800,6 +811,12 @@ export class CalendarView extends ItemView {
     range.dataset.ecnFocus = 'range';
   }
 
+  private flushAllDay() {
+    if (this.loaded && this.needsRefresh) this.root.win.requestAnimationFrame(() => {
+      if (this.needsRefresh) this.refresh();
+    });
+  }
+
   private drawAllDay(tools: HTMLElement, entries: DayNoteTask[], scrollTop: number) {
     const toggle = tools.createEl('button', { cls: 'ecn-all-day-toggle', attr: {
       type: 'button', 'aria-controls': this.allDayId, 'data-ecn-focus': 'all-day',
@@ -815,17 +832,30 @@ export class CalendarView extends ItemView {
     const body = section.createDiv({ cls: 'ecn-all-day-body' });
     body.createDiv({ cls: 'ecn-all-day-label', text: label });
     const rows = body.createDiv({ cls: 'ecn-all-day-rows' });
+    this.divider = new AllDayDivider(this.root, section, sidebarBand, {
+      total: () => entries.length,
+      blocked: () => section.inert || !!this.pointer || this.allDayDrag.active,
+      start: () => { this.clearClickMove(); this.clearHover(); },
+      save: limit => {
+        this.rowLimit = limit;
+        this.divider?.layout(this.rowLimit);
+        this.flushAllDay();
+        void this.run(() => this.host.setAllDayRows(limit));
+      },
+      flush: () => this.flushAllDay(),
+    });
     const setExpanded = (expanded: boolean) => {
       this.expandedAllDay = expanded ? this.day : undefined;
       section.inert = !expanded;
       toggle.setAttribute('aria-expanded', String(expanded));
       caption.setText(expanded ? t('Collapse', '收起全天') : count);
       if (expanded && !rows.childElementCount) this.drawAllDayRows(rows, entries);
+      if (expanded) this.divider?.layout(this.rowLimit);
     };
     setExpanded(this.expandedAllDay === this.day);
     rows.scrollTop = scrollTop;
     toggle.addEventListener('click', () => {
-      if (this.allDayDrag.active || this.pointer) return;
+      if (this.allDayDrag.active || this.pointer || this.divider?.active) return;
       this.clearHover();
       setExpanded(section.inert);
       rows.scrollTop = 0;
@@ -866,9 +896,12 @@ export class CalendarView extends ItemView {
       const color = findLabel(tags, this.labels);
       styleTaskCard(button, isDone(task.status), color);
       drawAllDayContent(button, title, !!fieldValue(task, 'repeat'));
+      const scheduled = dayEntry(entry, this.day);
+      if (scheduled.slot) drawSlotMark(button, scheduled.slot, () => void this.perform(scheduled,
+        () => this.host.store.status(scheduled, entryDone(scheduled) ? ' ' : 'x')));
       this.allDayDrag.bind(button, entry, {
         start: () => {
-          if (this.pointer) return false;
+          if (this.pointer || this.divider?.active) return false;
           this.clearClickMove();
           this.clearHover();
           return true;
@@ -905,7 +938,7 @@ export class CalendarView extends ItemView {
     const { task } = block;
     const interval = onDay(block, this.day);
     if (!interval) return;
-    const done = isDone(task.status);
+    const done = entryDone(block);
     const label = this.taskTitle(task);
     const times = interval.point === undefined ? `${clock(interval.start)}–${clock(interval.end)}` : clock(interval.point);
     const card = this.plane.createEl('button', { type: 'button', cls: 'ecn-card', attr: {
@@ -1068,21 +1101,23 @@ export class CalendarView extends ItemView {
       this.closeTaskMenu = openTaskMenu(this.root.doc, anchor, this.selectionMenu(entries));
       return;
     }
-    const done = isDone(block.task.status);
-    const updateStatus = (status: string) => this.perform(block, () => this.host.store.status(block, status));
+    const done = entryDone(block);
+    const updateStatus = (status: string) => this.perform(block, () => this.host.store.status(
+      block.slot && (status === '!' || status === '?') ? { path: block.path, task: block.task } : block, status,
+      status === 'x' ? this.monthTodos?.completionFor(block) : undefined));
     const actions = taskActions(done, {
       status: updateStatus,
       remove: () => this.confirmDelete(block),
-      edit: () => this.editTask({ path: block.path, task: block.task }),
+      edit: () => this.editTask(block),
+      unassign: block.slot ? () => void this.perform(block, () =>
+        this.host.store.placeAllDay(block, block.slot!.date, null)) : undefined,
     });
     if (!extended) {
-      this.closeTaskMenu = openTaskMenu(this.root.doc, anchor, [actions]);
+      this.closeTaskMenu = openTaskMenu(this.root.doc, anchor, [actions, focusActions(() => this.host.linkFocus(block))]);
       return;
     }
-    const main: TaskMenuAction[] = [];
-    if (block.slot) {
-      main.push({ title: t('Edit time', '修改当天时段'), icon: 'clock', run: () => this.editTask(block) });
-    } else if ('lane' in block) {
+    const main: TaskMenuAction[] = focusActions(() => this.host.linkFocus(block));
+    if (!block.slot && 'lane' in block) {
       main.push({ title: t('Move task', '移动任务'), icon: 'move', run: () => this.beginClickMove(block) });
     }
     const groups: TaskMenuAction[][] = [main, [
@@ -1249,7 +1284,7 @@ export class CalendarView extends ItemView {
 
   private startPointer(event: PointerEvent) {
     const target = event.target as HTMLElement | null;
-    if (event.button !== 0 || !event.isPrimary || this.pointer || this.allDayDrag.active || !target?.closest) return;
+    if (event.button !== 0 || !event.isPrimary || this.pointer || this.allDayDrag.active || this.divider?.active || !target?.closest) return;
     const card = target.closest<HTMLElement>('.ecn-card');
     if (taskMenuBlocksPointer(this.plane.doc, event)) {
       if (!card) this.clearSelection();
@@ -1334,7 +1369,7 @@ export class CalendarView extends ItemView {
   }
 
   private showHoverSlot(event: PointerEvent) {
-    if (this.allDayDrag.active || taskMenuBlocksPointer(this.plane.doc)) { this.drawPreview(); return; }
+    if (this.allDayDrag.active || this.divider?.active || taskMenuBlocksPointer(this.plane.doc)) { this.drawPreview(); return; }
     const hit = this.plane.doc.elementFromPoint(event.clientX, event.clientY);
     if (this.moveByClick) {
       if (hit && hit !== this.gutter && this.plane.contains(hit)) {
@@ -1650,9 +1685,10 @@ export class CalendarView extends ItemView {
   private cancelOnEscape(event: KeyboardEvent) {
     if (event.key !== 'Escape' || event.defaultPrevented) return;
     this.journalNavigationRequest++;
-    if (!this.pointer && !this.moveByClick && !this.allDayDrag.active) return;
+    if (!this.pointer && !this.moveByClick && !this.allDayDrag.active && !this.divider?.active) return;
     event.preventDefault();
     event.stopPropagation();
+    this.divider?.cancel();
     this.cancelPointer({ waitForRelease: 'wait' });
     this.allDayDrag.cancel();
     if (this.moveByClick) {

@@ -1,4 +1,4 @@
-import type { Entry } from './layout.ts';
+import { activeSlots, type Entry } from './layout.ts';
 import { taskTags } from './markdown.ts';
 import { matchesStatus, type Completion, type TaskIndex } from './month-layout.ts';
 import { indexTasks } from './parallel-layout.ts';
@@ -82,7 +82,8 @@ export class PlannerFilter {
     }
     const counts = new Map<string, number>();
     for (const entry of visible) {
-      if (!matchesStatus(entry, this.status)) continue;
+      if (!matchesStatus(entry, this.status) && (allDayOnly || !activeSlots(entry).some(slot =>
+        first <= slot.date && slot.date <= last && matchesStatus({ ...entry, slot }, this.status)))) continue;
       const key = this.category(entry);
       counts.set(key, (counts.get(key) ?? 0) + 1);
     }

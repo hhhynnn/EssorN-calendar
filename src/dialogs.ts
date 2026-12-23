@@ -187,7 +187,12 @@ export class CreateJournalDialog extends Modal {
   }
 
   onOpen() {
-    const title = this.period === 'day' ? t('New Daily Note', '创建日记？') : t('New Weekly Note', '创建周记？');
+    const title = {
+      day: t('New Daily Note', '创建日记？'),
+      week: t('New Weekly Note', '创建周记？'),
+      month: t('New Monthly Note', '创建月记？'),
+      year: t('New Yearly Note', '创建年记？'),
+    }[this.period];
     this.modalEl.setAttribute('aria-label', title);
     this.contentEl.createEl('h2', { text: title });
     this.contentEl.createEl('p', { text: t(`File ${this.name} does not exist. Would you like to create it?`, `「${this.name}」尚未创建。要创建这篇笔记吗？`) });

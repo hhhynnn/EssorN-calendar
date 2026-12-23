@@ -1,4 +1,4 @@
-import { shiftSlots } from './slots.ts';
+import { shiftSlots, syncSlots } from './slots.ts';
 import { compareStamp, parseStamp, plusDays, writeStamp } from './time.ts';
 import { daysBetween, nextRepetition } from './recurrence.ts';
 import type { DateKey, Stamp } from './time.ts';
@@ -382,7 +382,8 @@ function formatWithUpdates(task: Task, title: string, status: string, next: Map<
     next.delete(token.field);
   }
   for (const [field, value] of next) if (value) metadata.push(fieldText(task.style, field, value));
-  return `${task.prefix}${status}${task.gap}${[title, ...metadata].filter(Boolean).join(' ')}${task.tail}`;
+  const tail = isDone(status) === isDone(task.status) ? task.tail : syncSlots(task.tail, isDone(status), today);
+  return `${task.prefix}${status}${task.gap}${[title, ...metadata].filter(Boolean).join(' ')}${tail}`;
 }
 
 export function changeStatus(task: Task, status: string, today: DateKey): string {
@@ -460,7 +461,7 @@ export function nextTaskLine(task: Task, completed: Stamp): string | null {
   const edits = new Map<Field, string | null>([['id', null], ['completion', null], ['cancelled', null], ['created', null]]);
   if (repetition.rule !== rule) edits.set('repeat', repetition.rule);
   shiftDateFields(task, dayOffset, edits);
-  const next = { ...task, tail: shiftSlots(task.tail, dayOffset).replace(/\s+\^[\w-]+(?=\s|$)/g, '') };
+  const next = { ...task, status: ' ', tail: shiftSlots(task.tail, dayOffset, true).replace(/\s+\^[\w-]+(?=\s|$)/g, '') };
   return formatWithUpdates(next, task.title, ' ', new Map(), completed.date, edits);
 }
 
@@ -523,8 +524,28 @@ export function replaceLine(text: string, task: Task, replacement: string | null
   return replaceTaskLines(text, [{ task, replacement, successor, continuation }]);
 }
 
+export interface TaskChange { line: number; before: string; after: string }
+
+// Keep the actual splice, including a successor only if this write inserted it.
+// Never replay a whole note over changes made while the undo button was visible.
+export function revertTaskChange(text: string, change: TaskChange): string | null {
+  const { line, before, after } = change;
+  const segments = text.match(/[^\n]*(?:\n|$)/g) ?? [];
+  const count = after.split('\n').length;
+  const block = segments.slice(line, line + count).join('');
+  const ending = /\r?\n$/.exec(block)?.[0] ?? '';
+  if (block !== after + ending) return null;
+  // An edit outside the block can hide it in a code fence or extend the last task.
+  const tasks = parseTasks(text).filter(task => task.line >= line && task.line < line + count);
+  const last = tasks.at(-1);
+  if (tasks[0]?.line !== line || !last || last.line + (last.continuation?.length ?? 0) !== line + count - 1) return null;
+  segments.splice(line, count, before + ending);
+  return segments.join('');
+}
+
 export function replaceTaskLines(text: string, changes: Array<{
   task: Task; replacement: string | null; successor?: string | null; continuation?: string[];
+  capture?: (change: TaskChange) => void;
 }>): string {
   // Locate every task in the same snapshot before insertions or deletions shift lines.
   const tasks = parseTasks(text);
@@ -533,7 +554,7 @@ export function replaceTaskLines(text: string, changes: Array<{
   // Keep original line endings, including mixed CRLF/LF and the final newline.
   const segments = text.match(/[^\n]*(?:\n|$)/g) ?? [];
   const ending = (index: number) => /\r?\n$/.exec(segments[index])?.[0];
-  for (const [index, { task, line, replacement, successor, continuation = task.continuation }] of edits.entries()) {
+  for (const [index, { task, line, replacement, successor, continuation = task.continuation, capture }] of edits.entries()) {
     if (edits[index - 1]?.line === line) throw new Error('Two selected items match the same task line.');
     const count = 1 + (task.continuation?.length ?? 0);
     if (replacement === null) {
@@ -555,7 +576,8 @@ export function replaceTaskLines(text: string, changes: Array<{
       return raw + (i < count - 1 ? ending(line + i) : separator);
     }).join('');
     const following = add && successor ? separator + taskLines(successor, continuation).join(separator) : '';
-    segments.splice(line, count, block + following + newline);
+    const removed = segments.splice(line, count, block + following + newline);
+    capture?.({ line, before: removed.join('').replace(/\r?\n$/, ''), after: block + following });
   }
   return segments.join('');
 }
@@ -576,7 +598,7 @@ export function replaceTaskTimes(text: string, changes: Array<{ task: Task; draf
   return { text: segments.join(''), moved };
 }
 
-export function insertTask(text: string, task: string, heading: string, continuation?: string[]): string {
+export function insertTask(text: string, task: string, heading: string, continuation?: string[], defaultSection = ''): string {
   const lastEnding = /\r?\n$/.exec(text)?.[0];
   const newline = lastEnding ?? (text.includes('\r\n') ? '\r\n' : '\n');
   const block = taskLines(task, continuation).join(newline);
@@ -586,10 +608,11 @@ export function insertTask(text: string, task: string, heading: string, continua
   const segments = text.match(/[^\n]*(?:\n|$)/g) ?? [];
   const lines = segments.map((segment) => segment.replace(/\r?\n$/, ''));
   const visible = [...visibleLines(lines)];
-  const section = marker && (
-    visible.find(({ raw }) => atxHeading.exec(raw)?.[2].trim().replace(/\s+#+$/, '') === marker) ??
-    (wanted === marker ? visible.find(({ raw }) => !/^(?: {4}|\t)/.test(raw) && raw.trim() === marker) : undefined)
-  );
+  // Recognize the template's section even if the app language has changed.
+  const section = !marker
+    ? visible.find(({ raw }) => /^EssorN (日程|Schedule)$/i.test(atxHeading.exec(raw)?.[2].trim() ?? ''))
+    : visible.find(({ raw }) => atxHeading.exec(raw)?.[2].trim().replace(/\s+#+$/, '') === marker) ??
+    (wanted === marker ? visible.find(({ raw }) => !/^(?: {4}|\t)/.test(raw) && raw.trim() === marker) : undefined);
   if (section) {
     const headingLine = section.line;
     let insertion = headingLine + 1;
@@ -612,6 +635,7 @@ export function insertTask(text: string, task: string, heading: string, continua
     return segments.join('');
   }
   const suffix = text === '' || /\r?\n\r?\n$/.test(text) ? '' : lastEnding ? newline : newline + newline;
-  const header = marker ? `${/^#+\s|^%%/.test(wanted) ? wanted : `## ${marker}`}${newline}` : '';
+  const title = marker ? wanted : defaultSection;
+  const header = title ? `${/^#+\s|^%%/.test(title) ? title : `## ${title}`}${newline}` : '';
   return `${text}${suffix}${header}${block}${newline}`;
 }

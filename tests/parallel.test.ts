@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { allDayKeys, allDayOn, arrange, dropRange, orderedAllDay, onDay, type Entry } from '../src/layout.ts';
+import { allDayKeys, allDayOn, arrange, dropRange, orderedAllDay, onDay, sidebarBand, type Entry } from '../src/layout.ts';
 import { editTaskFields, parseTask, validateDraft, validateNewTask, writeNewTask } from '../src/markdown.ts';
 import { arrangeBars, bandHeight, cardDrop, dayCount, indexTasks, maxBandRows, selectionDraft, visibleBandRows,
   visibleBarRows, WeekColumns, weekInset, weekZoom, zoomHour, zoomScroll } from '../src/parallel-layout.ts';
@@ -68,6 +68,17 @@ test('all-day height uses complete rows up to the saved limit, available rows an
     const n = visibleBandRows(25, height, 25);
     assert.ok(bandHeight(n) <= height * .3 && bandHeight(n + 1) > height * .3);
   }
+});
+
+test('sidebar all-day rows fit the card gaps, task count and pane without changing the saved limit', () => {
+  assert.equal(sidebarBand.height(1), 35);
+  assert.equal(sidebarBand.height(5), 147);
+  assert.equal(sidebarBand.visibleRows(12, 900), 5);
+  assert.equal(sidebarBand.visibleRows(12, 900, 9), 9);
+  assert.equal(sidebarBand.visibleRows(12, 400, 9), 4);
+  assert.equal(sidebarBand.visibleRows(2, 900, 9), 2);
+  assert.equal(sidebarBand.visibleRows(12, 60, 9), 1);
+  assert.equal(visibleBandRows(12, 900), 6);
 });
 
 test('wheel and pinch zoom preserve the pointed minute and stop at the zoom limits', () => {

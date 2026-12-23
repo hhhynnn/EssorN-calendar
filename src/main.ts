@@ -1,21 +1,31 @@
 import { Notice, Plugin, PluginSettingTab, TFile, moment } from 'obsidian';
 import type { App, Events, SettingDefinition, SettingDefinitionItem } from 'obsidian';
 import { chinese, t } from './labels.ts';
-import { defaultLabels, defaults, normalizeLabels, normalizeMonthSettings, normalizeTaskPrefix, normalizeWeeklyNotes, saneRange, usualRange, weekdays } from './settings.ts';
-import type { MonthSettings, Settings, TimelineLabel, WeekStart, WeeklyNoteSettings } from './settings.ts';
+import { defaultLabels, defaults, normalizeJournalOverrides, normalizeLabels, normalizeMonthSettings, normalizeTaskPrefix, normalizeWeeklyNotes, saneRange, usualRange, weekdays } from './settings.ts';
+import type { JournalOverrides, JournalPeriod, MonthSettings, Settings, TimelineLabel, WeekStart } from './settings.ts';
 import { legacyTaskMarker, TaskStore } from './store.ts';
+import { firstTemplateDialog, JournalPanel } from './journal-settings.ts';
+import { mergeJournals } from './journal-templates.ts';
 import { TimelineLabelsDialog } from './label-dialog.ts';
 import { CalendarView } from './timeline.ts';
 import { calendarKinds, CalendarSidebar, parallelViewType, viewTypes, type CalendarKind } from './sidebar.ts';
 import type { Mode } from './planner-tools.ts';
 import { dayWidth } from './timeline-layout.ts';
+import { FocusController } from './pomodoro/controller.ts';
+import { displayTaskTitle } from './task-title.ts';
+import type { Entry } from './layout.ts';
 import { ParallelView } from './parallel.ts';
 import { maxHour } from './parallel-layout.ts';
 import type { DateKey, Range } from './time.ts';
 
+function rowLimit(value: unknown) {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : undefined;
+}
+
 export default class EssorNCalendar extends Plugin {
   preferences: Settings = { ...defaults };
   store!: TaskStore;
+  focus!: FocusController;
   private sidebar!: CalendarSidebar;
   private settingsWrite = Promise.resolve();
 
@@ -32,13 +42,17 @@ export default class EssorNCalendar extends Plugin {
         ? Math.max(0, saved.parallelReturnTop) : undefined,
       weekHourHeight: saved?.weekHourHeight === 'fit' || (typeof saved?.weekHourHeight === 'number' &&
         saved.weekHourHeight > 0 && saved.weekHourHeight <= maxHour) ? saved.weekHourHeight : undefined,
-      weekAllDayRows: typeof saved?.weekAllDayRows === 'number' && Number.isSafeInteger(saved.weekAllDayRows) &&
-        saved.weekAllDayRows > 0 ? saved.weekAllDayRows : undefined,
+      weekAllDayRows: rowLimit(saved?.weekAllDayRows),
+      sidebarAllDayRows: rowLimit(saved?.sidebarAllDayRows),
       range,
       usual: usualRange(saved?.usual, range),
       heading: typeof saved?.heading === 'string' ? saved.heading : defaults.heading,
       labels: normalizeLabels(saved?.labels) ?? defaultLabels(chinese),
       weeklyNotes: normalizeWeeklyNotes(saved?.weeklyNotes),
+      journalOverrides: normalizeJournalOverrides(saved?.journalOverrides),
+      templateFolder: typeof saved?.templateFolder === 'string' ? saved.templateFolder : undefined,
+      // Older installations have settings but no onboarding flag.
+      templatePromptSeen: saved?.templatePromptSeen ?? (!!saved && Object.keys(saved).length > 0),
       monthSettings: normalizeMonthSettings(saved?.monthSettings),
       taskPrefix: normalizeTaskPrefix(savedPrefix ?? marker?.taskPrefix),
       showTaskPrefix: (saved?.showTaskPrefix ?? marker?.showTaskPrefix) !== false,
@@ -52,16 +66,22 @@ export default class EssorNCalendar extends Plugin {
     const workspaceEvents: Events = this.app.workspace;
     this.registerEvent(workspaceEvents.on('periodic-notes:settings-updated', () => this.refresh('journal-settings')));
     this.sidebar = new CalendarSidebar(this.app.workspace);
+    this.focus = new FocusController(this, this.store, this.sidebar);
+    const linkFocus = ({ task, path }: Entry) => this.focus.link({
+      title: displayTaskTitle(task, this.preferences.taskPrefix).trim() || t('Untitled task', '无标题任务'),
+      path, line: task.line,
+    });
     this.registerView(parallelViewType, leaf => new ParallelView(leaf, {
-      store: this.store, settings: this.preferences,
+      store: this.store, settings: this.preferences, linkFocus,
       setLabels: labels => this.setLabels(labels),
       saveWeek: changes => this.saveSettings(changes),
     }));
     for (const kind of calendarKinds) {
       this.registerView(viewTypes[kind], (leaf) => new CalendarView(leaf, {
-        store: this.store,
+        store: this.store, linkFocus,
         settings: this.preferences,
         setHours: (range, usual) => this.setHours(range, usual),
+        setAllDayRows: sidebarAllDayRows => this.saveSettings({ sidebarAllDayRows }),
         setLabels: (labels) => this.setLabels(labels),
         setOrder: (date, keys) => this.saveSettings(saved => ({
           allDayOrder: { ...saved.allDayOrder, [date]: keys },
@@ -91,9 +111,17 @@ export default class EssorNCalendar extends Plugin {
     });
     this.addCommand({ id: 'label-settings', name: t('Label settings', '标签设置'), callback: () => this.openLabels() });
     this.addSettingTab(new CalendarSettings(this.app, this));
+    let unloaded = false;
+    this.register(() => { unloaded = true; });
     this.app.workspace.onLayoutReady(() => {
-      const read = (file: TFile) => { void this.store.refresh(file).catch((failure: unknown) => console.error('EssorN Calendar could not read a note.', failure)); };
-      this.registerEvent(this.app.vault.on('create', (file) => { if (file instanceof TFile) read(file); }));
+      if (unloaded) return;
+      if (!this.preferences.templatePromptSeen) {
+        void this.offerTemplates(() => unloaded).catch(showError);
+      }
+      const read = (file: TFile, event: 'create' | 'change' = 'change') => {
+        void this.store.refresh(file, event).catch((failure: unknown) => console.error('EssorN Calendar could not read a note.', failure));
+      };
+      this.registerEvent(this.app.vault.on('create', (file) => { if (file instanceof TFile) read(file, 'create'); }));
       this.registerEvent(this.app.vault.on('modify', (file) => { if (file instanceof TFile) read(file); }));
       this.registerEvent(this.app.vault.on('delete', (file) => this.store.remove(file.path)));
       this.registerEvent(this.app.vault.on('rename', (file, oldPath) => {
@@ -109,6 +137,15 @@ export default class EssorNCalendar extends Plugin {
   }
 
   onunload() { this.store?.clear(); }
+
+  private async offerTemplates(unloaded: () => boolean) {
+    const dialog = await firstTemplateDialog(this);
+    if (unloaded()) return;
+    await this.saveSettings({ templatePromptSeen: true });
+    if (!dialog || unloaded()) return;
+    this.register(() => dialog.close());
+    dialog.open();
+  }
 
   private async setHours(range: Range, usual: Range) {
     await this.saveSettings({ range, usual });
@@ -136,9 +173,12 @@ export default class EssorNCalendar extends Plugin {
     this.refresh();
   }
 
-  async setWeeklyNotes(weeklyNotes: WeeklyNoteSettings | undefined) {
-    await this.saveSettings({ weeklyNotes: normalizeWeeklyNotes(weeklyNotes) });
-    this.refresh('journal-settings');
+  async saveJournals(changes: JournalOverrides, folder?: string, reset?: JournalPeriod) {
+    await this.saveSettings(saved => ({
+      ...mergeJournals(saved, changes, reset),
+      templateFolder: folder ?? saved.templateFolder,
+    }));
+    if (reset || Object.keys(changes).length) this.refresh('journal-settings');
   }
 
   async setMonthSettings(changes: Partial<MonthSettings>) {
@@ -195,7 +235,10 @@ export default class EssorNCalendar extends Plugin {
 
   private refresh(reason: 'layout' | 'notes' | 'journal-settings' = 'layout') {
     this.refreshParallel(reason === 'journal-settings');
-    if (reason === 'journal-settings') this.store.cancelJournalOpen();
+    if (reason === 'journal-settings') {
+      this.store.cancelJournalOpen();
+      this.focus.loadDays([this.focus.today]);
+    }
     for (const kind of calendarKinds) {
       for (const leaf of this.app.workspace.getLeavesOfType(viewTypes[kind])) {
         if (!(leaf.view instanceof CalendarView)) continue;
@@ -216,9 +259,21 @@ class CalendarSettings extends PluginSettingTab {
   getSettingDefinitions(): SettingDefinitionItem[] {
     return [
       {
+        name: t('Journal templates', '日记模板'),
+        aliases: [t('Weekly notes', '周记'), t('Monthly notes', '月记'), t('Yearly notes', '年记'), t('Note folder', '笔记目录')],
+        render: setting => {
+          const root = setting.settingEl;
+          root.empty();
+          root.addClass('ecn-j-panel');
+          const panel = new JournalPanel(this.plugin, root);
+          void panel.load();
+          return () => panel.dispose();
+        },
+      },
+      {
         name: t('Daily note task section', '日记任务章节'),
-        desc: t('An optional Markdown heading or an existing comment marker. New tasks go beneath it. Leave blank to append to the daily note.',
-          '可填写 Markdown 标题或现有的注释标记。新任务写在该章节下，留空则追加到日记末尾。'),
+        desc: t('Leave blank to use EssorN Schedule, created at the end of the daily note when missing. You can also specify a heading or an existing comment marker.',
+          '留空时写入「EssorN 日程」，缺少该章节时会在日记末尾创建。也可指定其他标题或已有的注释标记。'),
         render: (setting) => {
           setting.addText((text) => {
             text.setPlaceholder('## Agenda').setValue(this.plugin.preferences.heading);
@@ -261,7 +316,7 @@ class CalendarSettings extends PluginSettingTab {
       {
         type: 'group',
         heading: t('Month calendar', '月历'),
-        items: [...this.monthDefinitions(), ...this.weeklyDefinitions()],
+        items: this.monthDefinitions(),
       },
     ];
   }
@@ -270,6 +325,21 @@ class CalendarSettings extends PluginSettingTab {
     const inherit = t('Follow Calendar', '沿用 Calendar');
     const saved = () => this.plugin.preferences.monthSettings;
     return [
+      {
+        name: t('Show week numbers', '显示周数'),
+        render: setting => {
+          setting.addToggle(field => {
+            field.setDisabled(true);
+            void this.plugin.store.monthOptions().then(options => {
+              field.setValue(options.showWeeks).setDisabled(false).onChange(showWeeks =>
+                this.plugin.setMonthSettings({ showWeeks }).catch((error: unknown) => {
+                  field.setValue(!showWeeks);
+                  this.settingError(error);
+                }));
+            }).catch((error: unknown) => this.settingError(error));
+          });
+        },
+      },
       {
         name: t('Words per dot', '每个圆点的字数'),
         desc: t('Use 0 to hide solid dots. Leave blank to use Calendar settings or the default of 250.',
@@ -328,61 +398,6 @@ class CalendarSettings extends PluginSettingTab {
                 this.settingError(error);
               }));
           });
-        },
-      },
-    ];
-  }
-
-  private weeklyDefinitions(): SettingDefinition[] {
-    const saved = this.plugin.preferences.weeklyNotes;
-    const configure: SettingDefinition = {
-      name: t('Configure weekly notes in EssorN Calendar', '在 EssorN Calendar 中设置周记'),
-      desc: t('When off, the month calendar uses the weekly settings from Periodic Notes or Calendar, if available.',
-        '关闭时，月历沿用 Periodic Notes 或 Calendar 中已有的周记设置。'),
-      render: (setting) => {
-        setting.addToggle((field) => field.setValue(saved !== undefined).onChange(async (enabled) => {
-          field.setDisabled(true);
-          try {
-            const next = enabled ? await this.plugin.store.weeklyNoteSettings() : undefined;
-            await this.plugin.setWeeklyNotes(next);
-            this.update();
-          } catch (error) {
-            field.setValue(this.plugin.preferences.weeklyNotes !== undefined);
-            this.settingError(error);
-          } finally {
-            field.setDisabled(false);
-          }
-        }));
-      },
-    };
-    if (!saved) return [configure];
-
-    const settings = { ...saved };
-    const update = (changes: Partial<WeeklyNoteSettings>) => {
-      Object.assign(settings, changes);
-      return this.plugin.setWeeklyNotes({ ...settings }).catch((error: unknown) => this.settingError(error));
-    };
-    const textSetting = (key: 'folder' | 'format' | 'template', name: string, desc: string, placeholder: string): SettingDefinition => ({
-      name, desc,
-      render: (setting) => {
-        setting.addText((field) => {
-          field.setValue(settings[key]).setPlaceholder(placeholder);
-          field.inputEl.addEventListener('change', () => { void update({ [key]: field.getValue() }); });
-        });
-      },
-    });
-    return [
-      configure,
-      textSetting('folder', t('Weekly note folder', '周记目录'),
-        t('Vault-relative folder. Leave blank to use the vault root.', '填写库内目录路径。留空则存到库根目录。'), 'Weekly'),
-      textSetting('format', t('Weekly note format', '周记文件名格式'),
-        t('Moment date format. Use slashes for subfolders.', '使用 Moment 日期格式，可用斜杠指定子目录。'), 'GGGG-[W]WW'),
-      textSetting('template', t('Weekly note template', '周记模板'),
-        t('Path to the template note. Leave blank to create an empty note.', '填写模板笔记路径。留空则创建空白周记。'), 'Templates/Weekly.md'),
-      {
-        name: t('Show week numbers', '显示周数'),
-        render: (setting) => {
-          setting.addToggle((field) => field.setValue(settings.showWeeks).onChange((showWeeks) => update({ showWeeks })));
         },
       },
     ];

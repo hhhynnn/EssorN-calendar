@@ -1,14 +1,14 @@
 import { setIcon } from 'obsidian';
 import { DRAG_PIXELS, HOLD_MS } from './gestures.ts';
 import { chinese, language, t } from './labels.ts';
-import type { Entry } from './layout.ts';
+import { activeSlots, type Entry } from './layout.ts';
 import { fieldValue, isDone } from './markdown.ts';
 import { drawDayBadge } from './month-date.ts';
 import { matchesStatus, type Completion } from './month-layout.ts';
 import { arrangeBars, type DaySpan } from './parallel-layout.ts';
 import { daysBetween } from './recurrence.ts';
 import { applyLabelColor, type Settings, type TimelineLabel } from './settings.ts';
-import { drawAllDayContent, styleTaskCard } from './task-card.ts';
+import { drawAllDayContent, drawSlotMark, styleTaskCard } from './task-card.ts';
 import { openTaskMenu, taskMenuBlocksPointer } from './task-menu.ts';
 import { CardTooltip } from './task-tooltip.ts';
 import { calendarDate, clamp, dateKey, plusDays, type DateKey, type Stamp } from './time.ts';
@@ -357,6 +357,17 @@ export class PlannerTimeline {
     if (end - this.width >= this.viewport) setIcon(el.createSpan({ cls: 'et-after' }), 'chevron-right');
     else el.createSpan({ cls: 'et-grip', attr: { 'data-edge': 'end' } });
     el.toggleClass('et-short', width < 94);
+    const limit = width - (showDays ? 46 : 15) - (end - this.width >= this.viewport ? 18 : 0);
+    let titleWidth = width;
+    for (const slot of activeSlots(span.entry)) {
+      const from = a.left(slot.date) - left - 3;
+      const x = Math.min(from + this.width - 14, limit);
+      if (x < Math.max(36, from + 8)) continue;
+      const mark = drawSlotMark(el, slot, () => this.actions.toggle({ ...span.entry, slot }));
+      mark.style.left = x + 'px';
+      titleWidth = Math.min(titleWidth, x - (span.first < a.first ? 44 : 22));
+    }
+    if (titleWidth < width) el.style.setProperty('--ecn-slot-title', titleWidth + 'px');
   }
 
   private bind() {

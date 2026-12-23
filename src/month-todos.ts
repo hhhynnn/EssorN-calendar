@@ -1,9 +1,9 @@
 import { Menu, Notice, Scope, setIcon } from 'obsidian';
 import type { App } from 'obsidian';
 import { language, t } from './labels.ts';
-import { taskKey } from './layout.ts';
+import { entryDone, taskKey } from './layout.ts';
 import type { Entry } from './layout.ts';
-import { editorTaskDescription, isDone, taskTags } from './markdown.ts';
+import { editorTaskDescription, taskTags } from './markdown.ts';
 import { withMonthModifier } from './month.ts';
 import type { ScheduleSource } from './time-range-picker.ts';
 import { pickTodoDate } from './task-date-picker.ts';
@@ -11,10 +11,12 @@ import { calendarDate, clock, dateKey } from './time.ts';
 import type { DateKey } from './time.ts';
 import { todoSchedule, groupTodos, todoDateField, todoGroups, todoText } from './todos.ts';
 import type { Todo, TodoDate, TodoGroup } from './todos.ts';
+import { todoCompletionBubble, todoRepeatHint } from './todo-repeat.ts';
 
 export interface TodoRowActions extends ScheduleSource {
   title: (entry: Entry, row: HTMLElement) => string;
   edit: (entry: Entry, title: string | undefined, date: TodoDate, complete: boolean) => Promise<void>;
+  editSlot?: (entry: Entry) => void;
   complete: (entry: Entry) => Promise<boolean | void>;
   open: (entry: Entry) => void;
   menu: (entry: Entry, event: MouseEvent) => void;
@@ -53,7 +55,7 @@ export function createTodoRows(app: App, panel: HTMLElement, actions: TodoRowAct
     let picking = false;
     const row = parent.createDiv({ cls: 'ecn-todo-row' });
     const title = entry ? todoText(entry.task, actions.title(entry, row)) : '';
-    const done = !!entry && isDone(entry.task.status);
+    const done = !!entry && entryDone(entry);
     const check = row.createEl('input', { attr: {
       type: 'checkbox', 'aria-label': done ? t('Undo completion', '取消完成') + ' ' + title : t(`Complete ${title}`, `完成「${title}」`),
     } });
@@ -62,6 +64,15 @@ export function createTodoRows(app: App, panel: HTMLElement, actions: TodoRowAct
     row.toggleClass('is-done', done);
     const body = row.createDiv({ cls: 'ecn-todo-body' });
     const name = body.createEl('button', { cls: 'ecn-todo-title', text: title, attr: { type: 'button' } });
+    if (entry && !scheduleLabel && !done && !entry.slot) {
+      const repeat = todoRepeatHint(entry.task, title, today);
+      if (repeat) {
+        check.setAttribute('aria-label', repeat.hint);
+        const badge = name.createSpan({ cls: 'ecn-todo-repeat' });
+        setIcon(badge.createSpan({ attr: { 'aria-hidden': 'true' } }), 'repeat');
+        badge.createSpan({ text: repeat.label });
+      }
+    }
     const date = row.createEl('button', { cls: 'ecn-todo-date', attr: {
       type: 'button', 'aria-haspopup': 'dialog', 'aria-expanded': 'false',
     } });
@@ -190,6 +201,10 @@ export function createTodoRows(app: App, panel: HTMLElement, actions: TodoRowAct
       if (saving || picking) return;
       // We open the picker here. A second click uses the button's native popover toggle.
       event.preventDefault();
+      if (entry?.slot && actions.editSlot) {
+        actions.editSlot(entry);
+        return;
+      }
       picking = true;
       row.addClass('is-editing');
       const current = entry ? { start: entry.task.start, end: entry.task.end } : todoSchedule(selected);
@@ -214,7 +229,7 @@ export function createTodoRows(app: App, panel: HTMLElement, actions: TodoRowAct
     name.addEventListener('click', (event) => {
       if (withMonthModifier(event)) { actions.open(entry); return; }
       const caret = event.detail > 0 ? name.doc.caretPositionFromPoint?.(event.clientX, event.clientY) : null;
-      edit(caret && name.contains(caret.offsetNode) ? caret.offset : undefined);
+      edit(caret && caret.offsetNode === name.firstChild ? caret.offset : undefined);
     });
     row.addEventListener('contextmenu', (event) => {
       if (row.hasClass('is-editing')) return;
@@ -239,6 +254,8 @@ export function renderMonthTodos(app: App, panel: HTMLElement, actions: TodoActi
   const header = section.createDiv({ cls: 'ecn-todo-head' });
   header.createEl('h3', { text: t('All tasks', '全部待办') });
   const total = header.createSpan({ cls: 'ecn-todo-total', attr: { 'aria-live': 'polite' } });
+  const feedback = todoCompletionBubble(section);
+  const rowsByEntry = new WeakMap<Entry, HTMLElement>();
   const list = section.createDiv({ cls: 'ecn-todo-list' });
   const setLinkMode = (active: boolean) => list.classList.toggle('is-link-mode', active);
   const syncModifier = (event: PointerEvent) => setLinkMode(withMonthModifier(event));
@@ -302,6 +319,7 @@ export function renderMonthTodos(app: App, panel: HTMLElement, actions: TodoActi
         if (!row) {
           row = createRow(rows, today, item);
           rendered.set(key, row);
+          rowsByEntry.set(item.entry, row);
         }
         if (row !== next) rows.insertBefore(row, next);
         next = row.nextElementSibling;
@@ -322,5 +340,11 @@ export function renderMonthTodos(app: App, panel: HTMLElement, actions: TodoActi
     if (empty.hidden !== (size > 0)) empty.hidden = size > 0;
   };
   update();
-  return { update, list, setLinkMode, dispose };
+  function completionFor(entry: Entry) {
+    const row = rowsByEntry.get(entry);
+    if (!row?.querySelector('.ecn-todo-repeat')) return;
+    const check = row.querySelector<HTMLInputElement>('input[type="checkbox"]');
+    return check && check.isConnected ? feedback.anchor(check) : undefined;
+  }
+  return { update, list, setLinkMode, completionFor, dispose() { feedback.dispose(); dispose(); } };
 }
