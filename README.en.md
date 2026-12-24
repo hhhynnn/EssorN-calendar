@@ -1,6 +1,6 @@
 # EssorN Calendar
 
-[简体中文](README.md) · [Download](https://github.com/hhhynnn/EssorN-calendar/releases/latest) · [Release notes](docs/releases/1.5.2.md) · [Installation](#manual-installation) · [Week](#week-view) · [Month](#month-view) · [All-day timeline](#all-day-timeline) · [Sidebar](#timeline-gestures) · [Editor](#task-editor)
+[简体中文](README.md) · [Download](https://github.com/hhhynnn/EssorN-calendar/releases/latest) · [Release notes](docs/releases/1.5.3.md) · [Installation](#manual-installation) · [Week](#week-view) · [Month](#month-view) · [All-day timeline](#all-day-timeline) · [Sidebar](#timeline-gestures) · [Editor](#task-editor)
 
 EssorN Calendar shows **Week view**, **Month view** and **All-day timeline** in one workspace tab. A Pomodoro timer, a daily task timeline and a smaller month calendar live in Obsidian’s right sidebar. The plugin reads Markdown checkboxes from your vault. New tasks go into your daily notes, where you can also edit them by hand.
 

@@ -1397,8 +1397,6 @@ export class ParallelView extends ItemView {
     preview.style.width = Math.max(0, this.columns.left(right) - this.columns.left(left) - 4) + 'px';
     const label = shortDate.format(calendarDate(first));
     if (!range) {
-      preview.style.top = '0';
-      preview.style.height = '100%';
       const length = daysBetween(first, last) + 1;
       this.showHint(drag, length === 1 ? label + t(' · All day', ' · 全天') :
         label + ' – ' + shortDate.format(calendarDate(last)) + t(` · ${length} days`, ` · 全天 ${length} 天`));

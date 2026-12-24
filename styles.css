@@ -1796,7 +1796,7 @@ button.ecn-task-menu-item:is(:hover, :focus-visible) { background: var(--backgro
 }
 .ecn-all-day-divider:is(:hover, :focus-visible)::after, .ecn-band-sizing .ecn-all-day-divider::after { opacity: .9; }
 .ecn-band-sizing :is(.ecn-all-day, .ep-band), .ecn-parallel.ecn-band-sizing button.ep-return { transition: none; }
-.ep-band-preview { margin-left: var(--ep-axis); }
+.ep-band-preview { top: 0; height: 100%; margin-left: var(--ep-axis); }
 .ecn-parallel .ecn-preview-icon .svg-icon { width: 10px; height: 10px; }
 /* Keep the time grid anchored to the fixed lower edge of its viewport.
    Expanding the all-day rows clips the top while leaving it scrollable. */
