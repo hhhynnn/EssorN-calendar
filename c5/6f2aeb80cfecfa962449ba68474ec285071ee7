@@ -1,0 +1,33 @@
+README.en.md
+  s_7fcf8e4c03657a::t_fa28fcd041d66f 3
+README.md
+  s_7fcf8e4c03657a::t_948cedce7eb2e0 3
+docs/releases/1.5.3.md
+  s_7fcf8e4c03657a::t_ccccadfdf735bc 1-13
+manifest.json
+  s_7fcf8e4c03657a::t_ec8a080bb2e83c 4
+package-lock.json
+  s_7fcf8e4c03657a::t_ff2e93830dc755 3,9
+package.json
+  s_7fcf8e4c03657a::t_dbcde10c5381b0 3
+styles.css
+  s_7fcf8e4c03657a::t_56023d85eba763 1799
+versions.json
+  s_7fcf8e4c03657a::t_fbb76ca7128050 11-12
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.9",
+  "base_commit_sha": "c56f2aeb80cfecfa962449ba68474ec285071ee7",
+  "prompts": {},
+  "sessions": {
+    "s_7fcf8e4c03657a": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a29d93-0c67-7df0-be65-d3c959860985",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "hhhynnn <74031205+hhhynnn@users.noreply.github.com>"
+    }
+  }
+}
