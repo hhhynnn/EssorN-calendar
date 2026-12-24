@@ -4,6 +4,8 @@
 
 **把 Obsidian 笔记里的 Markdown 复选框排进日历。** 在月视图里定日期，在周视图里留出时间，在右侧时间线里执行当天计划。拖动改期、勾选完成或编辑标题，改动都会写回原笔记。插件在本地处理任务，可以离线使用，无需账号。
 
+EssorN Calendar turns Markdown checklists into a calendar in Obsidian. Press Space after a task title to set a time or label. Plan your week, drag tasks to reschedule them, and track focus sessions in your daily notes. Changes stay in your vault and work offline. [Read the English guide](README.en.md).
+
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/hhhynnn/EssorN-calendar/main/docs/screenshots/week-dark.png">
   <img src="docs/screenshots/week.png" alt="七天周视图。上方是跨天筹备任务，下方周二下午和周三上午各有三项任务并排显示">
