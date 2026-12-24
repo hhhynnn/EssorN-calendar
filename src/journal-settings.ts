@@ -61,7 +61,7 @@ function pathField(parent: HTMLElement, app: App, caption: string, value: string
 }
 
 class GenerateTemplates extends Modal {
-  constructor(private host: Host, private folder: string, private periods: JournalPeriod[], private first: boolean,
+  constructor(private host: Host, private folder: string, private periods: readonly JournalPeriod[], private first: boolean,
     private done?: () => void, private copy = false) { super(host.app); }
 
   onOpen() {
@@ -94,7 +94,7 @@ class GenerateTemplates extends Modal {
       return { period, check, input };
     });
     const message = body.createDiv({ cls: 'ecn-j-sub', attr: { 'aria-live': 'polite' } });
-    const actions = body.createDiv({ cls: 'modal-button-container' });
+    const actions = body.createDiv({ cls: 'modal-button-container ecn-dialog-actions' });
     action(actions, first ? t('Maybe later', '稍后再说') : t('Cancel', '取消'), () => this.close());
     const save = action(actions, '', () => { void submit(); }, 'mod-cta');
     let busy = false;

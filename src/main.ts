@@ -1,9 +1,11 @@
-import { Notice, Plugin, PluginSettingTab, TFile, moment } from 'obsidian';
-import type { App, Events, SettingDefinition, SettingDefinitionItem } from 'obsidian';
+import { EditorState } from '@codemirror/state';
+import { MarkdownRenderChild, Notice, Plugin, PluginSettingTab, TFile, editorInfoField, moment } from 'obsidian';
+import type { App, SettingDefinition, SettingDefinitionItem } from 'obsidian';
 import { chinese, t } from './labels.ts';
 import { defaultLabels, defaults, normalizeJournalOverrides, normalizeLabels, normalizeMonthSettings, normalizeTaskPrefix, normalizeWeeklyNotes, saneRange, usualRange, weekdays } from './settings.ts';
 import type { JournalOverrides, JournalPeriod, MonthSettings, Settings, TimelineLabel, WeekStart } from './settings.ts';
 import { legacyTaskMarker, TaskStore } from './store.ts';
+import { normalizeCompletionFilter } from './todos.ts';
 import { firstTemplateDialog, JournalPanel } from './journal-settings.ts';
 import { mergeJournals } from './journal-templates.ts';
 import { TimelineLabelsDialog } from './label-dialog.ts';
@@ -12,7 +14,12 @@ import { calendarKinds, CalendarSidebar, parallelViewType, viewTypes, type Calen
 import type { Mode } from './planner-tools.ts';
 import { dayWidth } from './timeline-layout.ts';
 import { FocusController } from './pomodoro/controller.ts';
+import { renderFocusNotes } from './pomodoro/note.ts';
 import { displayTaskTitle } from './task-title.ts';
+import { isDone, parseTasks } from './markdown.ts';
+import { checkboxTransaction } from './note-checkbox.ts';
+import { notePreview } from './note-preview.ts';
+import { noteCheckbox, renderNoteAgenda } from './note-render.ts';
 import type { Entry } from './layout.ts';
 import { ParallelView } from './parallel.ts';
 import { maxHour } from './parallel-layout.ts';
@@ -45,6 +52,8 @@ export default class EssorNCalendar extends Plugin {
       weekAllDayRows: rowLimit(saved?.weekAllDayRows),
       sidebarAllDayRows: rowLimit(saved?.sidebarAllDayRows),
       sidebarAllDayLevel: saved?.sidebarAllDayLevel === 1 || saved?.sidebarAllDayLevel === 3 ? saved.sidebarAllDayLevel : 2,
+      sidebarTodoFilter: saved?.sidebarTodoFilter === 'all' || saved?.sidebarTodoFilter === 'done' ? saved.sidebarTodoFilter : 'pending',
+      sidebarCompletionFilter: normalizeCompletionFilter(saved?.sidebarCompletionFilter),
       range,
       usual: usualRange(saved?.usual, range),
       heading: typeof saved?.heading === 'string' ? saved.heading : defaults.heading,
@@ -64,9 +73,14 @@ export default class EssorNCalendar extends Plugin {
       await this.saveData({ ...saved, taskPrefix, showTaskPrefix })
         .catch((error: unknown) => console.error('EssorN Calendar could not import the task prefix.', error));
     }
-    this.store = new TaskStore(this.app, () => this.refresh('notes'), () => this.preferences);
-    const workspaceEvents: Events = this.app.workspace;
-    this.registerEvent(workspaceEvents.on('periodic-notes:settings-updated', () => this.refresh('journal-settings')));
+    this.store = new TaskStore(this.app, () => this.refresh('notes'), () => this.preferences,
+      (date, keys) => this.saveSettings(saved => {
+        const allDayOrder = { ...saved.allDayOrder };
+        if (keys) allDayOrder[date] = keys;
+        else delete allDayOrder[date];
+        return { allDayOrder };
+      }));
+    this.registerNoteCheckboxes();
     this.sidebar = new CalendarSidebar(this.app.workspace);
     this.focus = new FocusController(this, this.store, this.sidebar);
     const linkFocus = ({ task, path }: Entry) => this.focus.link({
@@ -86,10 +100,8 @@ export default class EssorNCalendar extends Plugin {
         setConfirmTaskDeletion: value => this.setConfirmTaskDeletion(value),
         setHours: (range, usual, level) => this.setHours(range, usual, level),
         setAllDayRows: sidebarAllDayRows => this.saveSettings({ sidebarAllDayRows }),
+        setTodoFilter: (sidebarTodoFilter, sidebarCompletionFilter) => this.saveSettings({ sidebarTodoFilter, sidebarCompletionFilter }),
         setLabels: (labels) => this.setLabels(labels),
-        setOrder: (date, keys) => this.saveSettings(saved => ({
-          allDayOrder: { ...saved.allDayOrder, [date]: keys },
-        })),
         syncDay: day => { void this.syncDay(kind, day).catch(showError); },
       }, kind));
     }
@@ -100,9 +112,9 @@ export default class EssorNCalendar extends Plugin {
     }).catch(showError);
     this.addCommand({ id: 'open-parallel', name: t('Open week view', '打开周视图'), callback: () => openPlanner('week') });
     this.addCommand({ id: 'open-month-view', name: t('Open month view', '打开月视图'), callback: () => openPlanner('month') });
-    this.addCommand({ id: 'open-all-day-timeline', name: t('Open all-day timeline', '打开全天时间线'), callback: () => openPlanner('timeline') });
+    this.addCommand({ id: 'open-all-day-timeline', name: t('Open all-day timeline', '打开时间线'), callback: () => openPlanner('timeline') });
     this.addCommand({ id: 'open-month', name: t('Open month calendar', '打开月历'), callback: () => this.reveal('month').catch(showError) });
-    this.addCommand({ id: 'open-timeline', name: t('Open timeline', '打开时间线'), callback: () => this.reveal('timeline').catch(showError) });
+    this.addCommand({ id: 'open-timeline', name: t('Open timeline', '打开侧栏时间线'), callback: () => this.reveal('timeline').catch(showError) });
     this.addCommand({ id: 'add-task', name: t('Add a timeline task', '添加时间线任务'),
       callback: () => this.reveal('timeline').then(view => view?.addTask()).catch(showError) });
     this.addCommand({ id: 'open-current-week', name: t('Open this week’s note', '打开本周周记'),
@@ -142,6 +154,44 @@ export default class EssorNCalendar extends Plugin {
 
   onunload() { this.store?.clear(); }
 
+  private registerNoteCheckboxes() {
+    const host = { app: this.app, store: this.store, settings: this.preferences,
+      setLabels: (labels: TimelineLabel[]) => this.setLabels(labels) };
+    this.registerEditorExtension(notePreview(host));
+    this.registerEditorExtension(EditorState.transactionFilter.of(tr => {
+      if (!tr.docChanged || tr.startState.field(editorInfoField, false)?.file?.extension !== 'md') return tr;
+      try { return checkboxTransaction(tr); }
+      catch (error) { showError(error); return []; }
+    }));
+
+    // Reading view has no editor transaction. Resolve the section at click
+    // time and let the calendar's normal writer verify the source revision.
+    this.registerMarkdownPostProcessor((el, ctx) => {
+      renderFocusNotes(el, ctx);
+      if (!el.querySelector(noteCheckbox)) return;
+      const child = new MarkdownRenderChild(el);
+      ctx.addChild(child);
+      renderNoteAgenda(el, ctx, host, child);
+      child.registerDomEvent(el, 'click', event => {
+        const box = event.target;
+        if (!(box instanceof el.ownerDocument.defaultView!.HTMLInputElement) || !box.matches(noteCheckbox) || event.defaultPrevented) return;
+        const section = ctx.getSectionInfo(el);
+        if (!section) return;
+        const line = section.lineStart + Number(box.dataset.line);
+        if (line > section.lineEnd) return;
+        const task = parseTasks(section.text).find(item => item.line === line);
+        if (!task || (task.status !== ' ' && !isDone(task.status))) return;
+        event.stopPropagation();
+        // A second click can arrive while the previous section is still rendering.
+        if (isDone(task.status) === box.checked) { event.preventDefault(); return; }
+        void this.store.status({ path: ctx.sourcePath, task }, box.checked ? 'x' : ' ').catch(error => {
+          box.checked = isDone(task.status);
+          showError(error);
+        });
+      }, true);
+    });
+  }
+
   private async offerTemplates(unloaded: () => boolean) {
     const dialog = await firstTemplateDialog(this);
     if (unloaded()) return;
@@ -173,7 +223,8 @@ export default class EssorNCalendar extends Plugin {
   }
 
   openLabels() {
-    new TimelineLabelsDialog(this.app, this.preferences.labels ?? defaultLabels(chinese), labels => this.setLabels(labels)).open();
+    new TimelineLabelsDialog(this.app, this.preferences.labels ?? defaultLabels(chinese),
+      labels => this.setLabels(labels), this.store).open();
   }
 
   async setLabels(labels: TimelineLabel[]) {

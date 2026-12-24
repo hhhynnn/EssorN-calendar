@@ -31,8 +31,9 @@ export function validRecord(value: unknown): value is FocusRecord {
 // If the app closed between saving the note and its local link, recover that
 // snapshot from the displayed start and the work completed before overtime.
 export function matchesSnapshot(saved: FocusRecord, live: FocusRecord) {
+  const title = (row: FocusRecord) => row.task?.title.replace(/[\s\u200b]+/gu, '');
   return saved.id.startsWith('note-' + live.day + '-') &&
-    saved.start === Math.floor(live.start / 1000) * 1000 && saved.task?.title === live.task?.title &&
+    saved.start === Math.floor(live.start / 1000) * 1000 && title(saved) === title(live) &&
     saved.completed === live.completed && saved.ms - saved.overtime === live.ms - live.overtime;
 }
 

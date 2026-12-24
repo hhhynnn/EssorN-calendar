@@ -1,4 +1,6 @@
-import { Platform, setIcon } from 'obsidian';
+import { Platform, setIcon, type App } from 'obsidian';
+import type { TaskStore } from './store.ts';
+import type { Entry } from './layout.ts';
 import { t } from './labels.ts';
 import { pomodoroIcon } from './sidebar.ts';
 
@@ -6,6 +8,9 @@ export interface TaskMenuAction {
   title: string;
   icon?: string;
   color?: string;
+  detail?: string;
+  tooltip?: string;
+  disabled?: boolean;
   checked?: boolean;
   run: () => void;
 }
@@ -41,8 +46,25 @@ export function taskActions(done: boolean, actions: TaskActions & { edit: () => 
   ];
 }
 
-export function focusActions(link: () => void): TaskMenuAction[] {
-  return [{ title: t('Link to Pomodoro', '关联番茄钟'), icon: pomodoroIcon, run: link }];
+export function openSourceAction(run: () => void): TaskMenuAction {
+  return { title: t('Open source document', '打开所在文档'), icon: 'file-input', run };
+}
+
+export function linkActions(app: App, host: { store: TaskStore; linkFocus: (entry: Entry) => void },
+  entry: Entry, perform: (operation: () => Promise<void>) => void): TaskMenuAction[] {
+  // Freeze the target when the menu opens. A sidebar click can move the focus.
+  const file = app.workspace.getActiveFile();
+  const linked = file && host.store.hasDocument(entry, file);
+  const name = file?.extension === 'md' ? file.basename : file?.name;
+  return [{
+    title: linked ? t('Current document linked', '已关联当前文档') : t('Link current document', '关联当前文档'),
+    detail: name ?? t('Open a document first', '请先打开文档'), tooltip: file?.path,
+    icon: linked ? 'check' : 'link', disabled: !file || !!linked,
+    run: () => {
+      if (!file || linked) return;
+      perform(async () => { await host.store.linkDocument(entry, file); });
+    },
+  }, { title: t('Link to Pomodoro', '关联番茄钟'), icon: pomodoroIcon, run: () => host.linkFocus(entry) }];
 }
 
 const openMenus = new WeakMap<Document, () => void>();
@@ -109,7 +131,13 @@ export function openTaskMenu(doc: Document, anchor: MouseEvent | HTMLElement, gr
       if (action.checked !== undefined) button.setAttribute('aria-checked', String(action.checked));
       if (action.color) button.createSpan({ cls: 'ecn-task-menu-dot' }).style.backgroundColor = action.color;
       if (action.icon) setIcon(button.createSpan({ cls: 'ecn-task-menu-icon', attr: { 'aria-hidden': 'true' } }), action.icon);
-      button.createSpan({ cls: 'ecn-task-menu-label', text: action.title });
+      const label = button.createSpan({ cls: 'ecn-task-menu-label', text: action.title });
+      if (action.detail) {
+        button.addClass('has-detail');
+        label.createSpan({ cls: 'ecn-task-menu-detail', text: action.detail });
+        button.title = action.tooltip ?? action.detail;
+      }
+      if (action.disabled) { button.disabled = true; continue; }
       button.addEventListener('click', () => { close(true); action.run(); });
       items.push(button);
     }

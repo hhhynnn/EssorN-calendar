@@ -32,11 +32,18 @@ function mock() {
   const files = new Map<string, { path: string; name: string; text: string }>();
   const folders = new Set<string>();
   const settings = new Map<string, object>();
+  const calls: string[] = [];
   const vault = {
     configDir: '.obsidian',
     adapter: {
-      exists: async (path: string) => settings.has(path) || files.has(path),
-      read: async (path: string) => JSON.stringify(settings.get(path)),
+      exists: async (path: string) => {
+        calls.push(path);
+        return settings.has(path) || files.has(path);
+      },
+      read: async (path: string) => {
+        calls.push(path);
+        return JSON.stringify(settings.get(path));
+      },
     },
     getFileByPath: (path: string) => files.get(path),
     getAbstractFileByPath: (path: string) => files.get(path) ?? folders.has(path),
@@ -56,7 +63,7 @@ function mock() {
   const link = async (changes: JournalOverrides, folder: string) => {
     Object.assign(preferences, mergeJournals(preferences, changes), { templateFolder: folder });
   };
-  return { app, vault, store, link, preferences, files, folders, settings };
+  return { app, vault, store, link, preferences, files, folders, settings, calls };
 }
 
 test('the initial template offer respects both config directory spellings, subfolders and external template settings', async () => {
@@ -97,10 +104,29 @@ test('four bundled templates create ready-to-edit notes without Templater or aut
   assert.match(files.get('2026.md')!.text, /年度计划/);
 });
 
+test('journal settings never probe Periodic Notes, including when no overrides are configured', async () => {
+  const { store, preferences, settings, calls } = mock();
+  const obsolete = '.obsidian/plugins/periodic-notes/data.json';
+  settings.set(obsolete, { daily: { enabled: true, folder: 'Old' } });
+  settings.set('.obsidian/daily-notes.json', { folder: 'Core' });
+  const defaults = await store.journalSettings();
+  for (const period of journalPeriods) assert.equal(defaults[period].folder, 'Core');
+  preferences.journalOverrides = { day: { folder: 'Journals' } };
+  assert.equal((await store.journalSettings()).year.folder, 'Journals');
+  assert.ok(!calls.includes(obsolete));
+  calls.length = 0;
+  preferences.journalOverrides = Object.fromEntries(journalPeriods.map(period =>
+    [period, { folder: period, format: 'YYYY-MM-DD', template: period + '.md' }]));
+  const own = await store.journalSettings();
+  for (const period of journalPeriods) assert.equal(own[period].template, period + '.md');
+  assert.ok(!calls.includes(obsolete));
+  assert.ok(!calls.includes('.obsidian/daily-notes.json'));
+});
+
 test('selected fields override inherited defaults independently and can be reset per period', async () => {
   const { vault, store, settings, preferences, link } = mock();
-  const daily = { enabled: true, folder: 'Diary', format: 'YYYY/MM/DD', template: 'Custom' };
-  settings.set('.obsidian/plugins/periodic-notes/data.json', { daily });
+  const daily = { folder: 'Diary', format: 'YYYY/MM/DD', template: 'Custom' };
+  settings.set('.obsidian/daily-notes.json', daily);
   preferences.weeklyNotes = { folder: 'Weeks', format: 'GGGG-WW', template: 'W', showWeeks: false };
   await createTemplates(vault, 'T', { month: 'monthly', week: 'weekly' }, link);
   assert.equal((await store.journalSettings()).day.template, 'Custom');

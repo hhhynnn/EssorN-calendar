@@ -1,20 +1,35 @@
 import { Modal, Notice, setIcon, type App } from 'obsidian';
-import { t } from './labels.ts';
+import { saveShortcut, t } from './labels.ts';
 import { draftLabel, cleanLabel, editedLabel, labelIssue, newLabel, type LabelDraft } from './label-settings.ts';
 import { action, paletteName, PaletteOverview, statePreview, themeSwitch } from './label-preview.ts';
 import { palettes } from './palettes.ts';
 import { applyLabelColor, type TimelineLabel } from './settings.ts';
+import type { TaskStore } from './store.ts';
 
 class ConfirmChange extends Modal {
   constructor(app: App, private heading: string, private message: string, private confirmText: string,
     private accept: () => void) { super(app); }
   onOpen() {
+    this.modalEl.addClass('ecn-l-confirm');
     this.setTitle(this.heading);
     this.contentEl.createEl('p', { text: this.message });
-    const buttons = this.contentEl.createDiv({ cls: 'modal-button-container' });
+    const buttons = this.contentEl.createDiv({ cls: 'modal-button-container ecn-dialog-actions' });
     action(buttons, t('Cancel', '取消'), () => this.close());
     action(buttons, this.confirmText, () => { this.close(); this.accept(); }, 'mod-warning');
   }
+}
+
+export function confirmLabelRemoval(app: App, store: Pick<TaskStore, 'labelUsage'>,
+  labels: readonly TimelineLabel[], remove: () => void, clearAll = false) {
+  const count = labels.length ? store.labelUsage(labels) : 0;
+  if (count === 0) { remove(); return; }
+  const title = clearAll ? t('Clear all labels?', '清空全部标签？')
+    : t('Remove #' + labels[0].name + '?', '移除标签「#' + labels[0].name + '」？');
+  const usage = count === undefined
+    ? t('Notes are still being indexed. Some tasks may use these labels.', '笔记仍在索引中，可能有关联任务。')
+    : t(`${count} ${count === 1 ? 'task uses' : 'tasks use'} ${clearAll ? 'these labels' : 'this label'}.`, `已关联 ${count} 个任务。`);
+  new ConfirmChange(app, title, usage + t(' Tasks and tags in your notes will be kept.', '笔记中的任务和标签文字都会保留。'),
+    clearAll ? t('Clear all', '确认清空') : t('Remove', '确认移除'), remove).open();
 }
 
 const issues = {
@@ -30,15 +45,22 @@ export class TimelineLabelsDialog extends Modal {
   private count!: HTMLElement;
   private pane!: HTMLElement;
   private remove!: HTMLButtonElement;
+  private clear!: HTMLButtonElement;
   private save!: HTMLButtonElement;
   private dark = false;
   private saving = false;
 
   constructor(app: App, private labels: readonly TimelineLabel[], private persist: (labels: TimelineLabel[]) => Promise<void>,
-    selected?: string) {
+    private store: Pick<TaskStore, 'labelUsage'>, selected?: string) {
     super(app);
     this.rows = labels.map(draftLabel);
     this.active = this.rows.find(row => row.name === selected) ?? this.rows[0];
+  }
+
+  override open() {
+    super.open();
+    // Obsidian focuses the first button, which would make Enter clear the whole list.
+    this.list.querySelector<HTMLElement>('[aria-current=true]')?.focus({ preventScroll: true });
   }
 
   onOpen() {
@@ -50,18 +72,25 @@ export class TimelineLabelsDialog extends Modal {
     this.dark = this.modalEl.doc.body.hasClass('theme-dark');
     const split = this.contentEl.createDiv({ cls: 'ecn-l-split' });
     const rail = split.createDiv({ cls: 'ecn-l-rail' });
-    const heading = rail.createDiv({ cls: 'ecn-l-muted', text: t('My labels', '我的标签') });
+    const tools = rail.createDiv({ cls: 'ecn-l-rail-heading' });
+    const heading = tools.createDiv({ cls: 'ecn-l-muted', text: t('My labels', '我的标签') });
     this.count = heading.createSpan();
+    this.clear = action(tools, t('Clear all', '清空'), () => this.removeLabels('all'), 'ecn-l-link ecn-l-clear');
     this.list = rail.createDiv({ cls: 'ecn-l-list' });
     const add = action(rail, t('New label', '新建标签'), () => this.add(), 'ecn-l-link ecn-l-add', 'plus');
     add.setAttribute('aria-label', t('New label', '新建标签'));
     this.pane = split.createDiv({ cls: 'ecn-l-pane' });
-    const footer = this.contentEl.createDiv({ cls: 'ecn-l-footer' });
-    this.remove = action(footer, t('Remove label', '移除标签'), () => this.removeActive(), 'ecn-l-remove', 'trash-2');
-    footer.createDiv({ cls: 'ecn-l-space' });
-    action(footer, t('Cancel', '取消'), () => this.close());
+    const footer = this.contentEl.createDiv({ cls: 'ecn-l-footer ecn-edit-actions' });
+    this.remove = action(footer, t('Remove label', '移除标签'), () => this.removeLabels('active'), 'ecn-l-remove', 'trash-2');
+    action(footer, t('Cancel', '取消'), () => this.close(), 'ecn-edit-cancel');
     this.save = action(footer, t('Save', '保存'), () => void this.submit(), 'mod-cta');
-    this.scope.register(['Mod'], 'Enter', () => { void this.submit(); return false; });
+    this.save.createEl('kbd', { text: saveShortcut });
+    for (const key of ['s', 'Enter']) {
+      this.scope.register(['Mod'], key, event => {
+        if (!event.isComposing && !event.repeat) void this.submit();
+        return false;
+      });
+    }
     this.render();
   }
 
@@ -74,24 +103,21 @@ export class TimelineLabelsDialog extends Modal {
     this.pane.querySelector('input')?.focus();
   }
 
-  private removeActive() {
-    const row = this.active;
-    if (!row) return;
-    const remove = () => {
-      const index = this.rows.indexOf(row);
-      this.rows.splice(index, 1);
+  private removeLabels(which: 'active' | 'all') {
+    if (!this.active) return;
+    const index = which === 'all' ? 0 : this.rows.indexOf(this.active);
+    const rows = which === 'all' ? this.rows : [this.active];
+    const labels = rows.flatMap(row => row.original ? [row.original] : []);
+    confirmLabelRemoval(this.app, this.store, labels, () => {
+      this.rows.splice(index, rows.length);
       this.active = this.rows[index] ?? this.rows[index - 1];
       this.render();
-    };
-    if (!row.original) { remove(); return; }
-    new ConfirmChange(this.app, t('Remove label?', '移除标签？'),
-      t('Remove #' + row.original.name + ' from the picker? Existing tasks and tags stay in your notes.',
-        '将 #' + row.original.name + ' 从常用列表移除？原笔记中的任务和标签都会保留。'),
-      t('Remove', '移除'), remove).open();
+    }, which === 'all');
   }
 
   private renderList() {
     this.count.setText(String(this.rows.length));
+    this.clear.hidden = this.rows.length < 2;
     this.list.empty();
     for (const row of this.rows) {
       const button = this.list.createEl('button', { type: 'button', attr: { 'aria-current': String(row === this.active) } });
@@ -216,7 +242,7 @@ export class TimelineLabelsDialog extends Modal {
       return;
     }
     new ConfirmChange(this.app, t('Discard changes?', '放弃更改？'),
-      t('Your label changes have not been saved.', '本次修改的标签名称和颜色尚未保存。'),
+      t('Your label changes have not been saved.', '本次标签修改尚未保存。'),
       t('Discard', '放弃更改'), () => super.close()).open();
   }
 

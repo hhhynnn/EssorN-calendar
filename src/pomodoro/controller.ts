@@ -265,12 +265,6 @@ export class FocusController {
     this.change(timer => timer.toggle());
   }
 
-  restoreDefaults() {
-    this.timer.restoreDurations();
-    Object.assign(this.prefs, preferences());
-    this.savePreferences();
-  }
-
   savePreferences() {
     if (!this.prefs.volume || !this.prefs.ringDuration) this.alarm.stop();
     this.save();

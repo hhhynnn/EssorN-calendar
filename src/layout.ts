@@ -144,7 +144,7 @@ export function activeSlots(entry: Entry): DaySlot[] {
 }
 
 export function dropRange(entry: Entry, day: DateKey, minute: number, hours: Range): Range | null {
-  if (spansDays(entry) && !allDayOn(entry, day)) return null;
+  if (entry.task.parentLine === undefined && spansDays(entry) && !allDayOn(entry, day)) return null;
   const previous = slotOn(entry.task, day);
   return placementRange(minute, hours, previous ? previous.end - previous.start : 30);
 }
@@ -171,10 +171,10 @@ export function orderedAllDay(entries: DayNoteTask[], order?: string[]) {
     .sort((a, b) => a.rank - b.rank).map(item => item.entry);
 }
 
-export function arrange(entries: Entry[], day: DateKey, window: Range): Block[] {
+export function arrange(entries: Entry[], day: DateKey, window: Range, resize?: { task: Task; range: Range }): Block[] {
   const intervals = entries.flatMap((entry) => {
     entry = dayEntry(entry, day);
-    const interval = onDay(entry, day);
+    const interval = resize?.task === entry.task ? resize.range : onDay(entry, day);
     return interval ? [{ ...entry, start: interval.start, end: interval.end }] : [];
   }).sort((a, b) => a.start - b.start || b.end - a.end || a.path.localeCompare(b.path) || a.task.line - b.task.line);
 

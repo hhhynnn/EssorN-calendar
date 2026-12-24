@@ -65,7 +65,7 @@ export function zoomScroll(top: number, pointer: number, before: number, after: 
   return (top + pointer) * after / before - pointer;
 }
 
-export interface GridPoint { date: DateKey; minute: number; onCard?: boolean; boundary?: number }
+export interface GridPoint { date: DateKey; minute: number; onCard?: boolean; boundary?: number; anchor?: Range }
 
 export function selectionDraft(from: GridPoint, to: GridPoint, hours: Range, allDay = false): Draft {
   const empty = { title: '', status: ' ' };
@@ -73,9 +73,9 @@ export function selectionDraft(from: GridPoint, to: GridPoint, hours: Range, all
     const [first, last] = [from.date, to.date].sort();
     return { ...empty, start: { date: first, minute: null }, end: { date: last, minute: null } };
   }
-  const { start, end } = from.onCard
+  const { start, end } = from.onCard && !from.anchor
     ? cardCreationRange(from.minute, hours, from.boundary, to.minute)
-    : extendSlot(slotAt(from.minute, hours), to.minute, hours);
+    : extendSlot(from.anchor ?? slotAt(from.minute, hours), to.minute, hours);
   return { ...empty, start: { date: from.date, minute: start },
     end: end === DAY_MINUTES ? { date: plusDays(from.date, 1), minute: 0 } : { date: from.date, minute: end } };
 }

@@ -20,7 +20,7 @@ interface PickerOptions {
   other: () => void;
 }
 
-function wheelSteps(el: HTMLElement, apply: (count: number, event: WheelEvent) => void) {
+export function wheelSteps(el: HTMLElement, apply: (count: number, event: WheelEvent) => void) {
   let accumulated = 0, last = 0;
   el.addEventListener('wheel', event => {
     event.preventDefault();
@@ -93,16 +93,16 @@ export function timeFields(parent: HTMLElement, date: DateKey, initial: Range, o
   const root = parent.createDiv({ cls: 'ecn-time-picker' });
   const header = root.createDiv({ cls: 'ecn-time-day' });
   if (back) {
-    const button = header.createEl('button', { type: 'button', cls: 'ecn-date-icon',
-      attr: { 'aria-label': t('Back to calendar', '返回日期选择') } });
+    const button = header.createEl('button', { cls: 'ecn-date-icon',
+      attr: { type: 'button', 'aria-label': t('Back to calendar', '返回日期选择') } });
     setIcon(button, 'chevron-left');
     button.onclick = back;
   } else setIcon(header.createSpan(), 'calendar');
   const day = calendarDate(date);
   header.createSpan({ text: new Intl.DateTimeFormat(language, { month: 'short', day: 'numeric' }).format(day) });
   header.createEl('small', { text: new Intl.DateTimeFormat(language, { weekday: 'short' }).format(day) });
-  const reset = header.createEl('button', { type: 'button', cls: 'ecn-date-icon',
-    attr: { 'aria-label': t('Reset time', '恢复初始时间') } });
+  const reset = header.createEl('button', { cls: 'ecn-date-icon',
+    attr: { type: 'button', 'aria-label': t('Reset time', '恢复初始时间') } });
   setIcon(reset, 'rotate-ccw');
 
   let range = initial;
@@ -156,12 +156,12 @@ export function timeFields(parent: HTMLElement, date: DateKey, initial: Range, o
   const blocks = scheduledBlocks(source.schedule(), date, editing);
   const lane = timeLane(root, blocks, date, source.settings, initial, value => set(value, false));
 
-  const wheel = root.createDiv({ cls: 'ecn-picker-wheel' });
+  const wheel = root.createDiv({ cls: 'ecn-picker-wheel ecn-dialog-actions' });
   wheel.hidden = true;
   const inc = (delta: number) => { if (active) adjust(active, delta); };
   const hours = wheelColumn(wheel, t('Hour', '小时'), 60, inc);
   const minutes = wheelColumn(wheel, t('Minute', '分钟'), 1, inc);
-  const done = wheel.createEl('button', { type: 'button', text: t('Done', '完成') });
+  const done = wheel.createEl('button', { attr: { type: 'button' }, cls: 'mod-cta', text: t('Done', '完成') });
   done.onclick = () => closeWheel(true);
   function updateWheel() {
     start.setAttribute('aria-expanded', String(active === 'start'));
@@ -201,8 +201,8 @@ export function timeFields(parent: HTMLElement, date: DateKey, initial: Range, o
   const length = duration.createSpan({ attr: { 'aria-live': 'polite' } });
   const shortcuts = root.createDiv({ cls: 'ecn-durations' });
   const buttons = presets.map(minutes => {
-    const button = shortcuts.createEl('button', { type: 'button', text: String(minutes),
-      attr: { 'aria-label': t(minutes + ' minutes', minutes + ' 分钟') } });
+    const button = shortcuts.createEl('button', { text: String(minutes),
+      attr: { type: 'button', 'aria-label': t(minutes + ' minutes', minutes + ' 分钟') } });
     button.onclick = () => {
       const n = readTime(start.value);
       if (n !== null && n + minutes <= DAY_MINUTES) set({ start: n, end: n + minutes });
@@ -210,12 +210,12 @@ export function timeFields(parent: HTMLElement, date: DateKey, initial: Range, o
     return button;
   });
   const error = root.createDiv({ cls: 'ecn-time-error', attr: { role: 'alert' } });
-  const footer = root.createDiv({ cls: 'ecn-date-footer' });
-  const alt = footer.createEl('button', { type: 'button', cls: 'ecn-date-now' });
+  const footer = root.createDiv({ cls: 'ecn-date-footer ecn-dialog-actions' });
+  const alt = footer.createEl('button', { attr: { type: 'button' }, cls: 'ecn-date-now' });
   setIcon(alt.createSpan(), back ? 'sun' : 'x');
   alt.createSpan({ text: secondary });
   alt.onclick = other;
-  const ok = footer.createEl('button', { type: 'button', cls: 'ecn-date-ok', text: t('Apply', '确定') });
+  const ok = footer.createEl('button', { attr: { type: 'button' }, cls: 'ecn-date-ok', text: t('Apply', '确定') });
   function adjust(edge: TimeEdge, delta: number) {
     set(changeTime(range, edge, range[edge] + delta));
   }

@@ -1,18 +1,22 @@
 import { Notice, setIcon, type App } from 'obsidian';
-import { TimelineLabelsDialog } from './label-dialog.ts';
-import { isPresetLabel, quickLabel } from './label-settings.ts';
+import { confirmLabelRemoval, TimelineLabelsDialog } from './label-dialog.ts';
+import { quickLabel } from './label-settings.ts';
 import { t } from './labels.ts';
 import { applyLabelColor, findLabel, paletteFor, type TimelineLabel } from './settings.ts';
 import { applyPalette } from './palettes.ts';
+import type { TaskStore } from './store.ts';
 
 export function taskLabelPicker(parent: HTMLElement, labels: readonly TimelineLabel[], original: string[],
-  editor?: { app: App; setLabels: (labels: TimelineLabel[]) => Promise<void> },
-  onSelect?: (label: TimelineLabel | undefined, name: string) => void) {
+  editor?: { app: App; store: Pick<TaskStore, 'labelUsage'>; setLabels: (labels: TimelineLabel[]) => Promise<void> }) {
   const section = parent.createDiv({ cls: 'ecn-task-tags' });
-  const caption = t('Task label', '任务标签');
-  const heading = section.createDiv({ cls: 'ecn-task-section-label ecn-field-caption', text: caption });
-  const options = section.createDiv({ cls: 'ecn-tag-options', attr: { role: 'group', 'aria-label': caption } });
-  const initial = () => findLabel(original, labels)?.name ?? original[0] ?? '';
+  const heading = editor && section.createDiv({ cls: 'ecn-task-section-label ecn-field-caption',
+    attr: { role: 'heading', 'aria-level': '2' } });
+  const options = section.createDiv({ cls: 'ecn-tag-options',
+    attr: { role: 'group', 'aria-label': t('Task label', '任务标签') } });
+  // Dropping a saved label must not turn it into a new chip or an edit to the task's Markdown.
+  const noteTag = () => !labels.length || findLabel(original, labels) ? '' : original[0] ?? '';
+  let noteOnly = noteTag();
+  const initial = () => findLabel(original, labels)?.name ?? (labels.length ? noteOnly : '');
   let selected = initial();
   let input: HTMLInputElement | undefined;
   let pending = Promise.resolve();
@@ -20,9 +24,16 @@ export function taskLabelPicker(parent: HTMLElement, labels: readonly TimelineLa
   let undo: HTMLElement | undefined;
   const items = new Map<string, HTMLButtonElement>();
 
+  function updateChoices(updated: TimelineLabel[]) {
+    const unchanged = selected === initial();
+    labels = updated;
+    if (unchanged) selected = initial();
+    else if (selected) selected = findLabel([selected], labels)?.name ?? initial();
+  }
+
   // Keep the latest write observable so a task cannot be submitted ahead of its new label.
   function persist(updated: TimelineLabel[]) {
-    labels = updated;
+    updateChoices(updated);
     if (!editor) return;
     pending = editor.setLabels(updated).then(() => { persisted = updated; });
     void pending.catch((error: unknown) => {
@@ -41,17 +52,15 @@ export function taskLabelPicker(parent: HTMLElement, labels: readonly TimelineLa
     input = undefined;
     old?.remove();
     custom.hidden = false;
-    const label = findLabel([value], labels);
-    selected = label?.name ?? value;
+    selected = findLabel([value], labels)?.name ?? value;
     for (const [name, button] of items) button.setAttribute('aria-pressed', String(name === selected));
-    onSelect?.(label, selected);
   };
   const remove = (label: TimelineLabel) => {
     const index = labels.indexOf(label);
     if (index < 0) return;
     const previous = selected;
-    if (previous === label.name) selected = '';
     persist(labels.filter(other => other !== label));
+    const afterRemoval = selected;
     render();
     undo?.remove();
     const line = undo = section.createDiv({ cls: 'ecn-tag-undo', attr: { role: 'status' } });
@@ -63,7 +72,7 @@ export function taskLabelPicker(parent: HTMLElement, labels: readonly TimelineLa
       const updated = [...labels];
       updated.splice(index, 0, label);
       persist(updated);
-      if (!selected && previous === label.name) selected = previous;
+      if (selected === afterRemoval && previous === label.name) selected = previous;
       render();
     };
   };
@@ -79,12 +88,12 @@ export function taskLabelPicker(parent: HTMLElement, labels: readonly TimelineLa
     button.createSpan({ text: name });
     button.onclick = () => select(selected === name ? '' : name);
     items.set(name, button);
-    if (editor && label && !isPresetLabel(label)) {
+    if (editor && label) {
       const cross = item.createEl('button', { cls: 'ecn-tag-remove', attr: {
         type: 'button', 'aria-label': t('Remove label ', '移除标签 ') + name,
       } });
       setIcon(cross, 'x');
-      cross.onclick = () => remove(label);
+      cross.onclick = () => confirmLabelRemoval(editor.app, editor.store, [label], () => remove(label));
     }
     return item;
   }
@@ -124,21 +133,20 @@ export function taskLabelPicker(parent: HTMLElement, labels: readonly TimelineLa
     select(label.name);
     return true;
   }
-  if (editor) {
+  if (editor && heading) {
     const settings = heading.createEl('button', { attr: { type: 'button' }, cls: 'ecn-l-link ecn-manage-labels' });
     setIcon(settings.createSpan(), 'sliders-horizontal');
     settings.createSpan({ text: t('Edit labels', '编辑标签') });
     settings.onclick = () => {
       if (!finish()) { input?.focus(); return; }
       new TimelineLabelsDialog(editor.app, labels, async updated => {
-        const wasSaved = !!findLabel([selected], labels);
         await editor.setLabels(updated);
         pending = Promise.resolve();
-        labels = persisted = updated;
+        updateChoices(updated);
+        persisted = updated;
         undo?.remove();
-        if (wasSaved) selected = findLabel([selected], labels)?.name ?? '';
         render();
-      }, selected).open();
+      }, editor.store, selected).open();
     };
   }
   custom.addEventListener('click', () => {
@@ -167,7 +175,10 @@ export function taskLabelPicker(parent: HTMLElement, labels: readonly TimelineLa
   return Object.assign(read, {
     changed: () => selected !== initial() || !!input?.value.trim(),
     saved(tags: string[], submitted: string) {
-      original = tags;
+      if (original.length !== tags.length || tags.some((tag, i) => tag !== original[i])) {
+        original = tags;
+        noteOnly = noteTag();
+      }
       if (selected === submitted && !input && selected !== initial()) {
         selected = initial();
         render();

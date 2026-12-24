@@ -27,16 +27,18 @@ export function registerTimeDrop(area: HTMLElement, hit: HitTest) {
 }
 
 export function timeTarget(plane: HTMLElement, entry: Entry | DraftDrop, date: DateKey, minute: number, hours: Range,
-  y: (time: number) => string, save: (source: Entry, range: Range) => void): Target {
+  y: (time: number) => string, save: (source: Entry, range: Range) => void,
+  parent?: { highlight: () => string | undefined; clear: () => void }): Target {
   const range = 'task' in entry ? dropRange(entry, date, minute, hours) : placementRange(minute, hours, entry.duration());
   return {
     show() {
-      const ghost = plane.createDiv({ cls: 'ecn-time-drop', text: range ? clock(range.start) + '–' + clock(range.end)
+      const hint = parent?.highlight();
+      const ghost = plane.createDiv({ cls: 'ecn-time-drop', text: range ? clock(range.start) + '–' + clock(range.end) + (hint ? ' · ' + hint : '')
         : t('Outside task dates', '超出任务日期') });
       ghost.toggleClass('is-invalid', !range);
       ghost.style.top = y(range?.start ?? minute);
       if (range) ghost.style.bottom = 'calc(100% - ' + y(range.end) + ')';
-      return () => ghost.remove();
+      return () => { ghost.remove(); parent?.clear(); };
     },
     commit() {
       if (!range) return;

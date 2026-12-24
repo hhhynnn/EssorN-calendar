@@ -40,7 +40,7 @@ export function soundPicker(box: HTMLDialogElement, row: HTMLElement, initial: T
     button.onclick = () => choose(tone);
     return button;
   });
-  const footer = popup.createDiv({ cls: 'pomo-sound-footer' });
+  const footer = popup.createDiv({ cls: 'pomo-sound-footer ecn-dialog-actions' });
   const speaker = footer.createSpan();
   const status = footer.createSpan({ attr: { 'aria-live': 'polite' } });
   const confirm = footer.createEl('button', { cls: 'pomo-primary', type: 'button', text: t('Confirm', '确定') });

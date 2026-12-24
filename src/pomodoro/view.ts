@@ -3,7 +3,7 @@ import { ItemView, setIcon } from 'obsidian';
 import type { WorkspaceLeaf } from 'obsidian';
 import type { FocusController } from './controller.ts';
 import { digit } from './digit.ts';
-import { settingsDialog, restoreDefaultsDialog } from './dialogs.ts';
+import { settingsDialog } from './dialogs.ts';
 import { modes } from './timer.ts';
 import type { Mode } from './timer.ts';
 import { pomodoroIcon as ICON, viewTypes } from '../sidebar.ts';
@@ -109,11 +109,6 @@ export class PomodoroView extends ItemView {
     const title = header.createSpan({ cls: 'pomo-title' });
     const unlink = iconButton(header, t('Unlink task', '解除任务关联'), 'x', () => plugin.link());
     unlink.addClass('pomo-unlink');
-    const restore = t('Restore default settings', '恢复默认设置');
-    const reset = header.createEl('button', { type: 'button', cls: 'pomo-reset', attr: { title: restore, 'aria-label': restore } });
-    setIcon(reset.createSpan(), 'rotate-ccw');
-    reset.createSpan({ text: t('Reset', '重置') });
-    reset.onclick = () => restoreDefaultsDialog(root, plugin);
     iconButton(header, t('Settings', '设置'), 'settings', () => settingsDialog(root, plugin));
 
     const tabs = main.createDiv({ cls: 'pomo-tabs', attr: { role: 'tablist', 'aria-label': t('Timer mode', '计时模式') } });

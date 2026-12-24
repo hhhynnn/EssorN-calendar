@@ -16,6 +16,16 @@ const december = monthRows('2026-12-22', ISO_WEEK);
 const week = december[3];
 const day = '2026-12-22';
 
+test('a restored appointment stays visible in a full month cell with its overflow count', () => {
+  const tasks = ['09:00','10:00','14:00','16:00'].map((time,i) => entry('- [ ] Task ' + i + ' 📅 ' + day + ' ' + time,i));
+  const index = indexTasks(tasks);
+  const cell = (capacity: number) => layoutWeek(index,week,'all',capacity,e => e.task.line === 3 ? 1 : 0).cells[1];
+  assert.deepEqual(cell(1).picks.map(item => item.entry.task.line),[3]);
+  assert.equal(cell(1).extra,3);
+  assert.deepEqual(cell(3).picks.map(item => item.entry.task.line),[0,3]);
+  assert.equal(cell(3).extra,2);
+});
+
 test('month rows follow the configured week start and fit only the weeks touching the month', () => {
   assert.equal(december.length, 5);
   assert.equal(december[0][0], '2026-11-30');

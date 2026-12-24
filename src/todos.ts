@@ -1,32 +1,59 @@
 import { allDayOn, type Entry } from './layout.ts';
 import { fieldValue, isCancelled, isDone, taskTags, withoutTaskTags } from './markdown.ts';
 import type { Task, TaskEdit } from './markdown.ts';
+import type { Completion } from './month-layout.ts';
 import { daysBetween } from './recurrence.ts';
-import { DAY_MINUTES, parseStamp, plusDays, writeStamp } from './time.ts';
+import { calendarDate, dateKey, DAY_MINUTES, parseStamp, plusDays, writeStamp } from './time.ts';
 import type { DateKey, Stamp, Range } from './time.ts';
 
 export const todoGroups = ['overdue', 'today', 'later', 'undated'] as const;
-export type TodoGroup = typeof todoGroups[number];
+export type TodoGroup = typeof todoGroups[number] | 'done';
 
 export interface Todo {
   entry: Entry;
   date?: DateKey;
   minute?: number | null;
+  completed?: Stamp | null;
+}
+
+export const completionPresets = ['all', 1, 2, 3, 7, 30] as const;
+export type CompletionPreset = typeof completionPresets[number];
+export interface CompletionFilter {
+  mode: CompletionPreset | 'days' | 'limit';
+  days: number;
+  limit: number;
+}
+
+export function normalizeCompletionFilter(saved?: Partial<CompletionFilter> | null): CompletionFilter {
+  const value = (n: unknown, fallback: number) =>
+    typeof n === 'number' && Number.isSafeInteger(n) && n > 0 ? n : fallback;
+  const mode = saved?.mode;
+  return {
+    mode: mode === 'days' || mode === 'limit' ? mode : completionPresets.find(p => p === mode) ?? 'all',
+    days: value(saved?.days, 14), limit: value(saved?.limit, 20),
+  };
+}
+
+function todoItem(entry: Entry): Todo {
+  const { task } = entry;
+  const stamp = todoStamp(task);
+  const date = stamp?.date;
+  const minute = task.start?.date === date ? task.start?.minute ?? stamp?.minute : stamp?.minute;
+  return { entry, date, minute };
 }
 
 export function groupTodos(entries: Iterable<Entry>, today: DateKey) {
-  const groups: Record<TodoGroup, Todo[]> = { overdue: [], today: [], later: [], undated: [] };
+  const groups: Record<typeof todoGroups[number], Todo[]> = { overdue: [], today: [], later: [], undated: [] };
   for (const entry of entries) {
     const { task } = entry;
     if (isDone(task.status) || isCancelled(task)) continue;
     // The parser already falls back from a due date to a scheduled date.
-    const stamp = todoStamp(task);
-    const date = stamp?.date;
-    const minute = task.start?.date === date ? task.start?.minute ?? stamp?.minute : stamp?.minute;
+    const item = todoItem(entry);
+    const { date } = item;
     // Keep the real deadline for sorting, display and editing even while the task is active.
     const group = !date ? 'undated' : date < today ? 'overdue' :
       date === today || (task.start && task.start.date <= today && allDayOn(entry, today)) ? 'today' : 'later';
-    groups[group].push({ entry, date, minute });
+    groups[group].push(item);
   }
   for (const key of todoGroups) {
     groups[key].sort((a, b) => (a.date ?? '').localeCompare(b.date ?? '') ||
@@ -34,6 +61,78 @@ export function groupTodos(entries: Iterable<Entry>, today: DateKey) {
       a.entry.path.localeCompare(b.entry.path) || a.entry.task.line - b.entry.task.line);
   }
   return groups;
+}
+
+// Keep the completion stamp separate from the editable schedule. A date-only
+// marker has no clock time unless the local vault observed that check.
+function completionTime(task: Task, observed?: number) {
+  const stamp = parseStamp(fieldValue(task, 'completion'));
+  if (observed && stamp?.minute == null) {
+    const date = new Date(observed);
+    if (!stamp || dateKey(date) === stamp.date) {
+      return { time: observed, stamp: { date: dateKey(date), minute: date.getHours() * 60 + date.getMinutes() } };
+    }
+  }
+  if (!stamp) return { time: -Infinity, stamp: null };
+  const day = calendarDate(stamp.date);
+  day.setHours(0, stamp.minute ?? 0, 0, 0);
+  return { time: day.getTime(), stamp };
+}
+
+// Count local calendar dates, including today, across daylight-saving changes.
+export function completionStart(today: DateKey, days: number) {
+  const start = calendarDate(today);
+  start.setDate(start.getDate() + 1 - days);
+  const time = start.setHours(0, 0, 0, 0);
+  return Number.isNaN(time) ? -8640000000000000 : time;
+}
+
+export function sidebarTodos(entries: Iterable<Entry>, today: DateKey, filter: Completion,
+  observed?: (task: Task) => number | undefined, range = normalizeCompletionFilter()) {
+  const pending: Entry[] = [];
+  const finished: Entry[] = [];
+  const counts = { all: 0, pending: 0, done: 0 };
+  for (const entry of entries) {
+    const { task } = entry;
+    if (task.parentLine !== undefined || isCancelled(task)) continue;
+    if (isDone(task.status)) {
+      finished.push(entry);
+    } else {
+      counts.pending++;
+      if (filter !== 'done') pending.push(entry);
+    }
+  }
+  // The default incomplete view only needs the total, not every completion timestamp.
+  let sorted: (ReturnType<typeof completionTime> & { entry: Entry })[] | undefined;
+  const ordered = () => sorted ??= finished
+    .map(entry => ({ entry, ...completionTime(entry.task, observed?.(entry.task)) }))
+    .sort((a, b) => b.time - a.time || a.entry.path.localeCompare(b.entry.path) ||
+      a.entry.task.line - b.entry.task.line);
+  // Reuse the sorted rows for menu totals and live previews while scrolling a number.
+  const since = (days: number) => {
+    const completed = ordered();
+    const start = completionStart(today, days);
+    let lo = 0, hi = completed.length;
+    while (lo < hi) {
+      const mid = Math.floor((lo + hi) / 2);
+      if (completed[mid].time >= start) lo = mid + 1;
+      else hi = mid;
+    }
+    return lo;
+  };
+  let futureCount: number | undefined;
+  const future = () => futureCount ??= since(0);
+  const count = ({mode, days, limit}: CompletionFilter) => {
+    if (mode === 'all') return finished.length;
+    if (mode === 'limit') return Math.min(limit, finished.length);
+    return since(mode === 'days' ? days : mode) - future();
+  };
+  counts.done = count(range);
+  counts.all = counts.pending + counts.done;
+  const offset = range.mode === 'all' || range.mode === 'limit' ? 0 : future();
+  const done = filter === 'pending' ? [] : ordered().slice(offset, offset + counts.done)
+    .map(({entry,stamp}) => ({ ...todoItem(entry), completed: stamp }));
+  return { counts, groups: { ...groupTodos(pending, today), done }, count };
 }
 
 export function todoDateField(task: Task) {

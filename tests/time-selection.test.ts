@@ -17,6 +17,13 @@ test('all shortcut previews preserve their exact length without modifying the se
   assert.deepEqual(previewRange(813.7, 17, 1), { start: 813, end: 830 });
 });
 
+test('a picker drag uses the preview start across a five-minute edge and when clamped at midnight', () => {
+  const shown = previewRange(814.9, 30);
+  assert.deepEqual(dragTime(initial, 'draw', 815.2, 845, 5, shown.start), { start: 810, end: 845 });
+  const late = previewRange(1438, 17);
+  assert.deepEqual(dragTime(initial, 'draw', 1438, 1440, 5, late.start), late);
+});
+
 test('drawing in either direction includes the slot the pointer started in', () => {
   assert.deepEqual(dragTime(initial, 'draw', 814.8, 848), { start: 810, end: 850 });
   assert.deepEqual(dragTime(initial, 'draw', 814.8, 775), { start: 775, end: 815 });

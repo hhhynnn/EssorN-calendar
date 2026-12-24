@@ -241,6 +241,28 @@ test('inline metadata keeps later dates and is preserved when resizing or changi
   assert.equal(resizeTask(parsed, 'end', { date, minute: 630 }, date), raw.replace('10:00', '10:30'));
 });
 
+test('schedule headings get one blank line before the list and report the saved task line', () => {
+  const title = '## EssorN 日程';
+  const first = '- [ ] First', second = '- [ ] Second';
+  for (const source of ['', title, title + '\n', title + '\n\n', title + '\n\n\n## Next']) {
+    let line = -1;
+    const one = insertTask(source, first, '', undefined, 'EssorN 日程', at => { line = at; });
+    assert.equal(line, 2);
+    assert.equal(one.split('\n')[line], first);
+    const two = insertTask(one, second, '', undefined, 'EssorN 日程', at => { line = at; });
+    assert.equal(line, 3);
+    assert.ok(two.startsWith([title, '', first, second, ''].join('\n')));
+    if (source.includes('## Next')) assert.ok(two.endsWith('\n\n\n## Next'));
+  }
+  let saved = -1;
+  const tight = '## Work\r\n' + first + '\r\n\r\n## Next';
+  const added = insertTask(tight, second, 'Work', undefined, '', at => { saved = at; });
+  assert.equal(added, '## Work\r\n\r\n- [ ] First\r\n- [ ] Second\r\n\r\n## Next');
+  assert.equal(saved, 3);
+  assert.equal(insertTask('', first, 'Work'), '## Work\n\n- [ ] First\n');
+  assert.equal(insertTask('', first, '%% Work %%'), '%% Work %%\n- [ ] First\n');
+});
+
 test('writes to the requested section of a CRLF daily note', () => {
   const file = '# Diary\r\n\r\n## Agenda\r\n\r\n- Existing\r\n\r\n## Other\r\nDo not alter\r\n';
   const added = insertTask(file, original, 'Agenda');

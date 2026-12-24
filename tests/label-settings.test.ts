@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { draftLabel, editedLabel, isPresetLabel, labelIssue, newLabel, quickLabel } from '../src/label-settings.ts';
+import { draftLabel, editedLabel, labelIssue, newLabel, quickLabel } from '../src/label-settings.ts';
 import { palettes } from '../src/palettes.ts';
 import { defaultLabels, findLabel, normalizeLabels, paletteFor } from '../src/settings.ts';
 
@@ -88,7 +88,7 @@ test('all twelve palette pairs provide three distinct fills and readable title a
 });
 
 
-test('quick creation uses a free color, reuses prior names and only offers quick removal for custom labels', () => {
+test('quick creation uses a free color and reuses prior names', () => {
   const labels = defaultLabels(true);
   const added = quickLabel(' #绩效 ', labels)!;
   assert.deepEqual(added, { name: '绩效', palette: 'coral', color: '#DD7773' });
@@ -97,7 +97,5 @@ test('quick creation uses a free color, reuses prior names and only offers quick
   assert.equal(quickLabel('next', [...labels, renamed])?.palette, 'rose');
   assert.equal(quickLabel('Meeting', labels), labels[0]);
   assert.equal(quickLabel('two words', labels), undefined);
-  assert.equal(isPresetLabel(renamed), false);
-  assert.ok(labels.every(isPresetLabel));
-  assert.ok(isPresetLabel(editedLabel({ ...draftLabel(labels[0]), name: '同步' })));
+  assert.equal(quickLabel('First', [])?.palette, 'violet');
 });

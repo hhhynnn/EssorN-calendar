@@ -81,7 +81,7 @@ export function dailyItem(item: MonthItem, date: DateKey): MonthItem {
   return entry.slot ? { entry, start: entry.slot.start, end: entry.slot.end } : item;
 }
 
-export function layoutWeek(index: TaskIndex, dates: DateKey[], filter: Completion, capacity: number) {
+export function layoutWeek(index: TaskIndex, dates: DateKey[], filter: Completion, capacity: number, rank: (entry: Entry) => number = () => 0, reserve?: DateKey) {
   const spans = index.spans.filter(span => span.first <= dates[6] && span.last >= dates[0]);
   const days = dates.map(date => {
     const all = dayItems(index, date, spans);
@@ -89,20 +89,20 @@ export function layoutWeek(index: TaskIndex, dates: DateKey[], filter: Completio
       .map(item => JSON.stringify([item.entry.path, item.entry.task.line])));
     const matches = all.map(item => matchesStatus(item.entry, filter) ? item : dailyItem(item, date))
       .filter(item => matchesStatus(item.entry, filter) &&
-        (item.entry.task.parentLine === undefined || !grouped.has(JSON.stringify([item.entry.path, item.entry.task.parentLine]))));
+        (rank(item.entry) > 0 || item.entry.task.parentLine === undefined || !grouped.has(JSON.stringify([item.entry.path, item.entry.task.parentLine]))));
     return { all, matches };
   });
   const bars: { span: DaySpan; left: number; right: number; lane: number }[] = [];
-  const reserved = dates.map(() => 0), shown = dates.map(() => 0);
+  const reserved: number[] = dates.map(date => date === reserve ? 1 : 0), shown = dates.map(() => 0);
   // A bar can fill the last row only when every day it covers fits without a "more" button.
   const matched = new Set(days.flatMap(day => day.matches.map(item => item.span)));
   const visible = spans.filter(span => matched.has(span))
-    .sort((a, b) => Number(entryDone(a.entry)) - Number(entryDone(b.entry))
+    .sort((a, b) => rank(b.entry) - rank(a.entry) || Number(entryDone(a.entry)) - Number(entryDone(b.entry))
       || Number(a.first === a.last) - Number(b.first === b.last));
   for (const span of visible) {
     const { left, right } = weekSegment(span, dates);
     const lane = Math.max(...reserved.slice(left, right + 1));
-    if (lane >= capacity || (lane === capacity - 1 && dates.some((_, i) =>
+    if (lane >= capacity || (lane === capacity - 1 && !(lane === 0 && rank(span.entry)) && dates.some((_, i) =>
       i >= left && i <= right && days[i].matches.length - shown[i] > 1))) continue;
     bars.push({ span, left, right, lane });
     for (let i = left; i <= right; ++i) {
@@ -118,6 +118,12 @@ export function layoutWeek(index: TaskIndex, dates: DateKey[], filter: Completio
     const remaining = matches.length - shown[i];
     const needsMore = remaining > space || timed.length < remaining;
     const picks = timed.slice(0, needsMore ? Math.max(0, space - 1) : space);
+    // Keep a restored appointment visible even when the last row normally
+    // holds the overflow count. Leave the other rows in chronological order.
+    if (space && timed.length > picks.length) {
+      const priority = timed.reduce((a,b) => rank(b.entry) > rank(a.entry) ? b : a);
+      if (rank(priority.entry) && !picks.includes(priority)) picks[Math.max(0, picks.length - 1)] = priority;
+    }
     const counted = countedEntries(all.map(item => item.entry), date);
     return { date, total: counted.length, done: counted.filter(entry => entryDone(dayEntry(entry, date))).length,
       picks, offset: reserved[i], extra: remaining - picks.length };

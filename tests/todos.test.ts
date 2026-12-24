@@ -1,10 +1,125 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { changeStatus, editTaskFields, editorTaskDescription, insertTask, parseTask, parseTasks, replaceLine, replaceTaskTimes, writeNewTask } from '../src/markdown.ts';
-import { dateSpan, editTodo, groupTodos, splitTodoText, timedSchedule, todoStamp, todoText } from '../src/todos.ts';
+import { completionPresets, dateSpan, editTodo, groupTodos, normalizeCompletionFilter, sidebarTodos, splitTodoText, timedSchedule, todoStamp, todoText } from '../src/todos.ts';
+import { TodoCompletionTimes } from '../src/todo-completion-times.ts';
+import { dateKey } from '../src/time.ts';
+import type { App } from 'obsidian';
 
 const today = '2026-12-17';
 const note = (path: string, lines: string[]) => parseTasks(lines.join('\n')).map((task) => ({ path, task }));
+
+test('sidebar counts only roots and lists completed tasks once by completion, never due date', () => {
+  const entries = note('A.md', [
+    '- [x] Old 📅 2026-12-22 ✅ 2026-12-16 23:59',
+    '- [x] No timestamp',
+    '- [x] Morning 📅 2026-12-17 22:00 ✅ 2026-12-17 08:15 %%ecn-tree%%',
+    '    - [x] Child ✅ 2026-12-17 09:00',
+    '- [X] Evening [due:: 2026-12-01] [completion:: 2026-12-17 18:30]',
+    '- [ ] Open 📅 2026-12-17',
+    '- [ ] Undated',
+    '- [-] Cancelled',
+    '- [ ] Cancelled with marker ❌ 2026-12-01',
+  ]);
+  for (const filter of ['all', 'pending', 'done'] as const) {
+    const { groups, counts } = sidebarTodos(entries, today, filter);
+    assert.deepEqual(counts, { all: 6, pending: 2, done: 4 });
+    const titles = Object.values(groups).flat().map(item => item.entry.task.title);
+    assert.deepEqual(titles, [
+      ...(filter === 'done' ? [] : ['Open', 'Undated']),
+      ...(filter === 'pending' ? [] : ['Evening', 'Morning', 'Old', 'No timestamp']),
+    ]);
+    if (filter !== 'pending') assert.equal(groups.done[0].date, '2026-12-01');
+  }
+});
+
+test('completion day filters include today and preserve every unfinished root', () => {
+  const entries = note('Archive.md', [
+    '- [ ] Due today 📅 2027-01-02',
+    '- [ ] No date',
+    '- [x] Today 📅 2026-11-28 ✅ 2027-01-02 00:00',
+    '- [x] Yesterday ✅ 2027-01-01 23:59',
+    '- [x] Three ✅ 2026-12-31',
+    '- [x] Seven ✅ 2026-12-27',
+    '- [x] Thirty ✅ 2026-12-04',
+    '- [x] Earlier ✅ 2026-12-03',
+    '- [x] Tomorrow ✅ 2027-01-03',
+    '- [x] No completion stamp 📅 2027-01-02',
+  ]);
+  const range = normalizeCompletionFilter({mode:'days', days:3});
+  const result = sidebarTodos(entries, '2027-01-02', 'all', undefined, range);
+  assert.deepEqual(result.counts, {all:5,pending:2,done:3});
+  assert.deepEqual(result.groups.done.map(row => row.entry.task.title), ['Today','Yesterday','Three']);
+  assert.deepEqual(result.groups.done.map(row => row.completed?.minute), [0,1439,null]);
+  assert.equal(result.groups.done[0].date,'2026-11-28');
+  assert.deepEqual(completionPresets.map(mode => result.count({...range, mode})), [8,1,2,3,4,5]);
+  assert.equal(result.groups.today.length,1);
+  assert.equal(result.groups.undated.length,1);
+  assert.deepEqual(sidebarTodos(entries, '2027-01-02', 'pending', undefined, range).counts,result.counts);
+  assert.equal(sidebarTodos(entries, '2027-02-02', 'all', undefined, range).counts.done,0);
+});
+
+test('a completion limit takes the most recent roots across all dates, ordering unknown dates last', () => {
+  const entries = note('Tasks.md', [
+    '- [x] Unknown',
+    '- [x] Older ✅ 2025-09-04',
+    '- [x] New ✅ 2026-12-17 08:00 %%ecn-tree%%',
+    '    - [x] Child ✅ 2026-12-17 09:10',
+    '- [x] Locally checked',
+    '- [-] Cancelled ✅ 2026-12-17',
+    '- [ ] In progress',
+  ]);
+  const observed = new Date(2026,11,17,12,30).getTime();
+  const range = normalizeCompletionFilter({mode:'limit',limit:2,days:1});
+  const result = sidebarTodos(entries,today,'done',task => task.title === 'Locally checked' ? observed : undefined,range);
+  assert.deepEqual(result.counts,{all:3,pending:1,done:2});
+  assert.deepEqual(result.groups.done.map(item => item.entry.task.title),['Locally checked','New']);
+  assert.deepEqual(result.groups.done[0].completed,{ date:today, minute:750 });
+  assert.equal(result.count({...range,limit:500}),4);
+  assert.equal(result.count({...range,mode:'days'}),2);
+  assert.equal(result.count({...range,mode:'days',days:900}),3);
+  const one = sidebarTodos(entries,today,'all',undefined,{...range,limit:1});
+  assert.deepEqual(one.groups.done.map(item => item.entry.task.title),['New']);
+  assert.equal(one.groups.undated.length,1);
+});
+
+test('old vaults keep all completions and invalid saved numeric filters recover safely', () => {
+  const defaults = {mode:'all',days:14,limit:20};
+  assert.deepEqual(normalizeCompletionFilter(),defaults);
+  assert.deepEqual(normalizeCompletionFilter(JSON.parse('{"mode":"invalid","days":0,"limit":1.1}')),defaults);
+  const custom = {mode:'limit' as const,days:9,limit:42};
+  assert.deepEqual(normalizeCompletionFilter(JSON.parse(JSON.stringify(custom))),custom);
+});
+
+test('local completion times order date-only tasks, survive reload, and update on recheck', () => {
+  const data = new Map<string, unknown>();
+  const app = { loadLocalStorage: (k: string) => data.get(k),
+    saveLocalStorage: (k: string, v: unknown) => data.set(k, v) } as unknown as App;
+  const day = dateKey(new Date());
+  let times = new TodoCompletionTimes();
+  let tasks: ReturnType<typeof parseTasks> | undefined;
+  const show = (lines: string[]) => {
+    const next = parseTasks(lines.join('\n'));
+    times.update(app, 'A.md', tasks, next);
+    tasks = next;
+    return sidebarTodos(tasks.map(task => ({path: 'A.md', task})), day, 'done',
+      task => times.get(task)).groups.done.map(({ entry }) => entry.task.title);
+  };
+  const a = '- [x] First ✅ ' + day;
+  const b = '- [x] Second ✅ ' + day;
+  const old = '- [x] Earlier ✅ ' + day;
+  assert.deepEqual(show([old, '- [ ] First', '- [ ] Second']), ['Earlier']);
+  assert.equal(data.size, 0);
+  assert.deepEqual(show([old, a, '- [ ] Second']), ['First', 'Earlier']);
+  assert.deepEqual(show([old, a, b]), ['Second', 'First', 'Earlier']);
+  assert.deepEqual(show(['# Heading', old, a, b]), ['Second', 'First', 'Earlier']);
+  times = new TodoCompletionTimes();
+  tasks = undefined;
+  assert.deepEqual(show([old, a, b]), ['Second', 'First', 'Earlier']);
+  assert.deepEqual(show([old, '- [ ] First', b]), ['Second', 'Earlier']);
+  assert.deepEqual(show([old, a, b]), ['First', 'Second', 'Earlier']);
+  assert.deepEqual(show([old, a.replace('First', 'Renamed'), b]), ['Renamed', 'Second', 'Earlier']);
+});
 
 test('all vault tasks appear once, in the order of their due, scheduled or start date', () => {
   const entries = [
@@ -121,7 +236,7 @@ test('multiline edits preserve one checkbox and existing annotations, sibling ta
   };
   const text = 'First\nSecond\n\n最后一行';
   const revised = revise(original, text);
-  assert.equal(revised, first + '  \r\n>       Second  \r\n>         \r\n>       最后一行' + rest);
+  assert.equal(revised, first + '  \r\n>       // Second  \r\n>       //  \r\n>       // 最后一行' + rest);
   const tasks = parseTasks(revised);
   assert.equal(tasks.length, 3);
   assert.equal(todoText(tasks[0], editorTaskDescription(tasks[0], '🎯', true)), text);

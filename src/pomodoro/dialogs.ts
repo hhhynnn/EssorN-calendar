@@ -1,7 +1,6 @@
 import { t } from './labels.ts';
 import type { FocusController } from './controller.ts';
-import { soundPicker, toneLabels } from './sound-picker.ts';
-import { defaults, preferences } from './timer.ts';
+import { soundPicker } from './sound-picker.ts';
 
 function dialog(root: HTMLElement, title: string) {
   const box = root.createEl('dialog', { cls: 'pomodoro-dialog', attr: { 'aria-label': title } });
@@ -12,25 +11,6 @@ function dialog(root: HTMLElement, title: string) {
   box.onclose = () => box.remove();
   box.onkeydown = e => e.stopPropagation();
   return box;
-}
-
-export function restoreDefaultsDialog(root: HTMLElement, plugin: FocusController) {
-  const box = dialog(root, t('Restore default settings?', '恢复番茄钟默认设置？'));
-  const { tone, volume, ringDuration } = preferences();
-  const { focusTime, shortBreak, longBreak } = defaults;
-  box.createEl('p', { text: t(
-    `Focus, short break and long break will return to ${focusTime / 60}, ${shortBreak / 60} and ${longBreak / 60} minutes. The alarm will use ${toneLabels[tone]} at volume ${volume}/5 for ${ringDuration} seconds. Daily totals will be visible.`,
-    `工作钟、短休息、长休息分别恢复为 ${focusTime / 60}、${shortBreak / 60}、${longBreak / 60} 分钟。提示音恢复为${toneLabels[tone]}，音量 ${volume}/5，响铃 ${ringDuration} 秒，并显示今日统计。`,
-  ) });
-  box.createEl('p', { text: t('Your current session, linked task, daily totals and history will be kept.',
-    '当前计时、关联任务、今日统计和历史记录都会保留。') });
-  const actions = box.createDiv({ cls: 'pomo-row' });
-  actions.createEl('button', { type: 'button', text: t('Cancel', '取消') }).onclick = () => box.close();
-  actions.createEl('button', { type: 'button', cls: 'pomo-primary', text: t('Restore defaults', '恢复默认设置') }).onclick = () => {
-    plugin.restoreDefaults();
-    box.close();
-  };
-  box.showModal();
 }
 
 export function settingsDialog(root: HTMLElement, plugin: FocusController) {
@@ -54,7 +34,7 @@ export function settingsDialog(root: HTMLElement, plugin: FocusController) {
   const records = field(t('Show focus totals', '显示专注记录')).createEl('input', { type: 'checkbox' });
   records.checked = prefs.showRecords;
   form.createEl('p', { text: t('Set volume or alarm length to zero to mute.', '音量或响铃时间设为 0 即静音。') });
-  const actions = form.createDiv({ cls: 'pomo-row pomo-save-row' });
+  const actions = form.createDiv({ cls: 'pomo-row pomo-save-row ecn-dialog-actions' });
   actions.createEl('button', { cls: 'pomo-primary', text: t('Save settings', '保存设置'), type: 'submit' });
   form.onsubmit = e => {
     e.preventDefault();

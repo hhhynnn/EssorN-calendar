@@ -37,12 +37,12 @@ export function previewRange(minute: number, length: number, step = 5): Range {
   return place(Math.floor(minute / step) * step, length);
 }
 
-export function dragTime(range: Range, action: TimeDrag, anchor: number, minute: number, step = 5): Range {
+export function dragTime(range: Range, action: TimeDrag, anchor: number, minute: number, step = 5, previewStart?: number): Range {
   const delta = Math.round((minute - anchor) / step) * step;
   if (action === 'move') return place(range.start + delta, range.end - range.start);
   if (action === 'start') return { start: clamp(range.start + delta, 0, range.end - 1), end: range.end };
   if (action === 'end') return changeTime(range, 'end', range.end + delta);
-  const from = previewRange(anchor, step, step);
+  const start = previewStart ?? previewRange(anchor, step, step).start;
   const edge = clamp(Math.round(minute / step) * step, 0, DAY_MINUTES);
-  return { start: Math.min(from.start, edge), end: Math.max(from.end, edge) };
+  return { start: Math.min(start, edge), end: Math.max(Math.min(DAY_MINUTES, start + step), edge) };
 }

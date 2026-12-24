@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { Timer } from '../src/pomodoro/timer.ts';
 import { totals } from '../src/pomodoro/records.ts';
-import { convertLegacyFocus, focusData, interval, readFocus, writeFocus, type FocusRefs } from '../src/pomodoro/journal.ts';
+import { convertLegacyFocus, focusData, focusNoteLines, interval, readFocus, writeFocus, type FocusRefs } from '../src/pomodoro/journal.ts';
 import { parseTasks } from '../src/markdown.ts';
 
 const midnight = new Date(2026, 11, 23).getTime();
@@ -102,6 +102,29 @@ test('diary insertion preserves CRLF, YAML, fenced examples, manual notes and Ma
   assert.deepEqual(totals(timer.log.rows(today, readFocus(updated, today, refs))), { ms: 12000, count: 1 });
 });
 
+test('focus entries keep one gap after template headings and none between sessions', () => {
+  const timer = started(midnight, 10);
+  timer.reset(midnight + 5000);
+  timer.toggle(midnight + 6000);
+  timer.reset(midnight + 17000);
+  const [first, second] = timer.log.pending;
+  for (const title of ['## 专注记录', '### Focus sessions']) {
+    const zh = title.includes('专注');
+    for (const suffix of ['', '\r\n', '\r\n\r\n## Next']) {
+      const newline = suffix ? '\r\n' : '\n';
+      const refs: FocusRefs = {};
+      const one = writeFocus(title + suffix, first, zh, refs);
+      assert.ok(one.startsWith(title + newline + newline + '- '));
+      const two = writeFocus(one, second, zh, refs);
+      assert.match(two, /#01%%\r?\n- .*#02%%/);
+      assert.equal(writeFocus(one.replace(newline + newline, newline), second, zh, refs), two);
+      assert.equal(writeFocus(two, second, zh, refs), two);
+      assert.deepEqual(readFocus(two, today, refs).map(row => ({ continued: false, ...row })), [first, second]);
+      if (suffix.includes('## Next')) assert.ok(two.endsWith('\r\n\r\n## Next'));
+    }
+  }
+});
+
 test('multiple rounds use one section and preserve user notes around it', () => {
   const timer = started(midnight, 10);
   timer.reset(midnight + 5000);
@@ -155,6 +178,65 @@ test('default lengths take effect after a running, paused or overtime session wi
 });
 
 const example = '- 10:39:22–10:39:25 · 未关联任务 [时长:: 3.36 秒] [超时:: 2.36 秒] [状态:: 已完成] %%专注#01%%';
+
+test('note preview is time-first, rounds only for display and keeps linked names separate', () => {
+  const raw = [
+    '### 专注记录', '',
+    '- 14:50:43–14:50:44 · 未关联任务 [时长:: 1.584 秒] [超时:: 0 秒] [状态:: 提前结束] %%专注#01%%',
+    '- 14:51:11–15:16:17 · 任务 A  B [时长:: 25 分钟 6.094 秒] [超时:: 6.094 秒] [状态:: 已完成] %%专注#02%%',
+    '- 15:24:37–15:57:47 · No task [Duration:: 33m 9.804s] [Overtime:: 8m 9.804s] [Status:: Completed] %%Focus#03%%',
+    '- 23:55:00–24:00:00 · 未关联任务 [时长:: 5 分] [超时:: 0 秒] [状态:: 跨天继续] %%专注#04%%',
+  ].join('\r\n');
+  const expected = [
+    { range: '14:50:43–14:50:44', detail: '1.6 秒 · 提前结束', task: undefined },
+    { range: '14:51–15:16', detail: '25 分 06 秒 · 超时 6 秒', task: '任务 A  B' },
+    { range: '15:24–15:57', detail: '33 分 10 秒 · 超时 8 分 10 秒', task: undefined },
+    { range: '23:55–24:00', detail: '5 分 · 跨天继续', task: undefined },
+  ];
+  for (const edited of [raw, raw.replaceAll(' ', ''), raw.replaceAll(' ', '\t\u00a0\u3000\u200b'),
+    raw.split('\r\n').map(s => [...s].join(' \u200b')).join('\r\n')]) {
+    const preview = focusNoteLines(edited, true);
+    assert.deepEqual([...preview.keys()], [2, 3, 4, 5]);
+    assert.deepEqual([...preview.values()], expected.map((row, i) =>
+      i === 1 ? { ...row, task: preview.get(3)?.task } : row));
+    assert.equal(preview.get(3)?.task?.replace(/[\s\u200b]/gu, ''), '任务AB');
+    const { rows, issues } = focusData(edited, today);
+    assert.deepEqual(issues, []);
+    assert.deepEqual(totals(rows), { ms: 3797482, count: 2 });
+    assert.deepEqual(rows.map(r => r.overtime), [0, 6094, 489804, 0]);
+  }
+  assert.equal(focusNoteLines(raw, true).get(3)?.task, '任务 A  B');
+  assert.equal(focusNoteLines(raw, false).get(4)?.detail, '33m 10s · Overtime 8m 10s');
+});
+
+test('whitespace edits cannot double-count a pending snapshot or hide a field after a backslash', () => {
+  for (const zh of [true, false]) {
+    const timer = started(midnight + 74, 60);
+    timer.log.task!.title = 'Release plan ［卡片：：A］ [时长:: 8 秒] \\';
+    timer.reset(midnight + 60074);
+    const row = timer.log.pending[0];
+    const raw = writeFocus('', row, zh).split('\n')[2];
+    const variants = [raw.replaceAll(' ', ''), raw.replaceAll(' ', '\t 　')];
+    for (let i = 0; i <= raw.length; i++) {
+      variants.push(raw.slice(0, i) + ' ' + raw.slice(i));
+      if (raw[i] === ' ') variants.push(raw.slice(0, i) + raw.slice(i + 1));
+    }
+    for (const edited of variants) {
+      const saved = readFocus(edited, today);
+      assert.equal(saved.length, 1, edited);
+      assert.equal(focusNoteLines(edited, zh).size, 1);
+      assert.deepEqual(totals(timer.log.rows(today, saved)), { count: 1, ms: 60000 });
+      assert.equal(readFocus(writeFocus(edited, row, zh), today).length, 1, edited);
+    }
+  }
+});
+
+test('note decoration leaves examples, comments, duplicates and invalid entries as source', () => {
+  const raw = ['---', example, '---', '~~~', example, '~~~', '%%', example, '%%',
+    example.replace('已完成', 'missing'), example, example.replaceAll(' ', '')].join('\n');
+  assert.deepEqual([...focusNoteLines(raw, true).keys()], [10]);
+  assert.deepEqual(focusData(raw, today).issues, [10, 12]);
+});
 
 test('inline values are authoritative, independent of local references and field order', () => {
   const timer = started(midnight + 74, 60);
@@ -212,6 +294,10 @@ test('migration preserves legacy precision, linked tasks, surrounding text and e
   const legacy = (item: object) => '- old %%ec-focus:' + Buffer.from(JSON.stringify(item)).toString('base64') + '%%';
   const old = legacy(row);
   assert.deepEqual(readFocus(old, yesterday), []);
+  for (const spaced of [old.replaceAll(' ', ''), [...old].join('\t ')]) {
+    assert.deepEqual(readFocus(spaced, today), readFocus(old, today));
+    assert.equal(focusNoteLines(spaced, true).get(0)?.range, '00:00:00–00:00:03');
+  }
   const prefix = '手写内容\r\n### 专注记录\r\n';
   const suffix = '\r\n\r\n## 复盘\n没有改动';
   const refs: FocusRefs = {};

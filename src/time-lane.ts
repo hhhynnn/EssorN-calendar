@@ -45,6 +45,7 @@ interface Drag {
   action: TimeDrag;
   original: Range;
   anchor: number;
+  previewStart?: number;
   y: number;
   step: number;
   moved: boolean;
@@ -82,7 +83,7 @@ export function timeLane(parent: HTMLElement, blocks: Block[], date: DateKey, se
   let hour = defaultHour;
   let drag: Drag | undefined;
   let frame: number | undefined;
-  let hover: { x: number; y: number; step: number } | undefined;
+  let hover: { x: number; y: number; step: number; range?: Range; scrollTop?: number } | undefined;
   const touches = new Map<number, { x: number; y: number }>();
   let pinch: { distance: number; hour: number; top: number; y: number } | undefined;
   const minuteAt = (y: number) => clamp((y - day.getBoundingClientRect().top) * 60 / hour, 0, DAY_MINUTES);
@@ -101,6 +102,8 @@ export function timeLane(parent: HTMLElement, blocks: Block[], date: DateKey, se
       return;
     }
     const range = previewRange(minuteAt(y), value.end - value.start, step);
+    hover.range = range;
+    hover.scrollTop = scroll.scrollTop;
     position(preview, range);
     preview.hidden = false;
     caption.setText(times(range));
@@ -147,7 +150,7 @@ export function timeLane(parent: HTMLElement, blocks: Block[], date: DateKey, se
   scroll.addEventListener('pointerleave', hide);
 
   const update = () => {
-    if (drag) change(dragTime(drag.original, drag.action, drag.anchor, minuteAt(drag.y), drag.step));
+    if (drag) change(dragTime(drag.original, drag.action, drag.anchor, minuteAt(drag.y), drag.step, drag.previewStart));
   };
   function autoScroll() {
     frame = undefined;
@@ -184,6 +187,8 @@ export function timeLane(parent: HTMLElement, blocks: Block[], date: DateKey, se
     event.preventDefault();
     scroll.focus({ preventScroll: true });
     scroll.setPointerCapture(event.pointerId);
+    const visible = !preview.hidden && hover && event.pointerType !== 'touch' && hover.step === step(event) &&
+      hover.scrollTop === scroll.scrollTop && Math.abs(event.clientY - hover.y) <= DRAG_PIXELS ? hover.range : undefined;
     hide();
     if (event.pointerType === 'touch') {
       touches.set(event.pointerId, { x: event.clientX, y: event.clientY });
@@ -197,7 +202,11 @@ export function timeLane(parent: HTMLElement, blocks: Block[], date: DateKey, se
     drag = { action, anchor: minuteAt(event.clientY), original: value, id: event.pointerId,
       y: event.clientY, step: step(event), moved: false };
     scroll.addClass('is-selecting');
-    if (action === 'draw' && event.pointerType !== 'touch') change(previewRange(drag.anchor, value.end - value.start, drag.step));
+    if (action === 'draw' && event.pointerType !== 'touch') {
+      const shown = visible ?? previewRange(drag.anchor, value.end - value.start, drag.step);
+      drag.previewStart = shown.start;
+      change(shown);
+    }
   });
   scroll.addEventListener('pointermove', event => {
     if (touches.has(event.pointerId)) {

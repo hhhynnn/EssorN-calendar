@@ -1,3 +1,6 @@
+import { excludesChild } from './arrange-tasks.ts';
+import type { ArrangePanel } from './arrange-panel.ts';
+import { captureMotion } from './schedule-motion.ts';
 import { setIcon } from 'obsidian';
 import { DRAG_PIXELS, HOLD_MS } from './gestures.ts';
 import { chinese, language, t } from './labels.ts';
@@ -8,15 +11,16 @@ import { matchesStatus, type Completion } from './month-layout.ts';
 import { arrangeBars, type DaySpan } from './parallel-layout.ts';
 import { daysBetween } from './recurrence.ts';
 import { applyLabelColor, type Settings, type TimelineLabel } from './settings.ts';
-import { drawAllDayContent, drawChildProgress, drawSlotMark, styleTaskCard } from './task-card.ts';
+import { drawAllDayContent, drawChildProgress, drawSlotMark, labelTaskCard, styleTaskCard } from './task-card.ts';
 import { openTaskMenu, taskMenuBlocksPointer } from './task-menu.ts';
-import { CardTooltip } from './task-tooltip.ts';
+import type { CardTooltip } from './task-tooltip.ts';
 import { calendarDate, clamp, dateKey, plusDays, type DateKey, type Stamp } from './time.ts';
 import { laneStep, TimelineLane } from './timeline-lane.ts';
 import { adjustSpan, dayWidth, defaultDayWidth, sortSpans,
   TimelineAxis, type TimelineLayout, type TimelineSort } from './timeline-layout.ts';
 
 interface Actions {
+  panel?: ArrangePanel;
   settings: Settings;
   labels: () => TimelineLabel[];
   label: (entry: Entry) => TimelineLabel | undefined;
@@ -65,10 +69,14 @@ export class PlannerTimeline {
   private dates: HTMLElement;
   private corner: HTMLElement;
   private rows: HTMLElement;
+  private pins: HTMLElement;
+  private pinned: HTMLElement;
+  private pinCount: HTMLElement;
+  private lastRank = 0;
+  private get activeLayout() { return this.actions.panel?.open ? 'list' : this.layout; }
   private controls: Record<TimelineLayout, HTMLButtonElement>;
   private preview: HTMLElement;
   private hint: HTMLElement;
-  private tooltip = new CardTooltip();
   private spans: DaySpan[] = [];
   private sort: TimelineSort = 'multi';
   private folded = new Set<string>();
@@ -81,7 +89,7 @@ export class PlannerTimeline {
   private frame?: number;
   private saveTimer?: number;
 
-  constructor(parent: HTMLElement, private actions: Actions) {
+  constructor(parent: HTMLElement, private actions: Actions, private tooltip: CardTooltip) {
     this.layout = actions.settings.timelineLayout ?? 'list';
     this.width = dayWidth(actions.settings.timelineDayWidth);
     this.el = parent.createDiv({ cls: 'ecn-parallel et-timeline', attr: { tabindex: '0' } });
@@ -103,7 +111,28 @@ export class PlannerTimeline {
     this.dates.title = t('Drag to browse. Pinch or Ctrl + scroll to zoom. Double-click to reset.',
       '左右拖动浏览日期，双指捏合或 Ctrl + 滚轮缩放，双击恢复默认日宽');
     this.dates.addEventListener('dblclick', event => {
-      if (event.button === 0) this.zoom(defaultDayWidth, event.clientX - this.dates.getBoundingClientRect().left);
+      if (event.button === 0) this.zoom(defaultDayWidth, event.clientX - this.dates.getBoundingClientRect().left,true);
+    });
+    this.pins = this.scroll.createDiv({cls:'et-pins'});
+    this.pins.hidden = true;
+    this.pinCount = this.pins.createDiv({cls:'et-pins-caption'});
+    this.pinned = this.pins.createDiv({cls:'et-pins-body'});
+    const handle = this.pins.createDiv({cls:'et-pins-handle',attr:{role:'separator','aria-label':t('Resize scheduled area','调整本次安排高度')}});
+    handle.addEventListener('pointerdown', event => {
+      if (event.button) return;
+      event.stopPropagation();
+      event.preventDefault();
+      handle.setPointerCapture(event.pointerId);
+      const height = this.pinned.clientHeight;
+      this.pins.addClass('is-sizing');
+      handle.onpointermove = move => {
+        this.pinned.style.height = clamp(height+move.clientY-event.clientY,41,Math.max(41,this.scroll.clientHeight/2))+'px';
+      };
+      handle.onlostpointercapture = () => {
+        handle.onpointermove = null;
+        this.pins.removeClass('is-sizing');
+        this.pinned.style.height = Math.max(1,Math.round(this.pinned.clientHeight/41))*41+'px';
+      };
     });
     this.rows = this.scroll.createDiv({ cls: 'et-rows' });
     this.preview = this.el.createDiv({ cls: 'et-preview' });
@@ -121,7 +150,16 @@ export class PlannerTimeline {
 
   reveal(date: DateKey) {
     const a = this.axis;
-    if (!a || a.left(date) < 0 || a.left(date) + this.width > this.viewport) this.center(date);
+    if (a && a.left(date) >= 0 && a.left(date) + this.width <= this.viewport) return false;
+    this.center(date);
+    return true;
+  }
+
+  revealTask(date: DateKey, entry: Entry) {
+    const shifted = this.reveal(date);
+    const unfolded = this.activeLayout === 'lanes' && this.folded.delete(this.actions.label(entry)?.name ?? '');
+    if (shifted || unfolded) this.paint();
+    return shifted;
   }
 
   private center(day: DateKey) {
@@ -146,9 +184,8 @@ export class PlannerTimeline {
   }
 
   private switchLayout(layout: TimelineLayout) {
-    if (this.layout === layout || this.press) return;
+    if (this.actions.panel?.open || this.layout === layout || this.press) return;
     this.layout = layout;
-    this.scroll.scrollTop = 0;
     this.paint();
     this.save();
   }
@@ -159,11 +196,12 @@ export class PlannerTimeline {
     this.actions.save(this.layout, this.width);
   }
 
-  private zoom(value: number, anchor = this.viewport / 2) {
+  private zoom(value: number, anchor = this.viewport / 2, reset = false) {
     if (!this.axis || this.press) return;
     this.axis = this.axis.zoom(value, clamp(anchor, 0, this.viewport));
     this.width = this.axis.width;
-    this.schedulePaint();
+    if (reset) this.paint();
+    else this.schedulePaint();
     this.el.win.clearTimeout(this.saveTimer);
     this.saveTimer = this.el.win.setTimeout(() => this.save(), 250);
   }
@@ -171,7 +209,7 @@ export class PlannerTimeline {
   private schedulePaint() {
     this.frame ??= this.el.win.requestAnimationFrame(() => {
       this.frame = undefined;
-      this.paint();
+      this.paint(true);
       this.actions.changed();
     });
   }
@@ -184,12 +222,13 @@ export class PlannerTimeline {
   }
 
   private measure() {
-    this.el.dataset.layout = this.layout;
+    this.el.dataset.layout = this.activeLayout;
     this.viewport = this.dates.getBoundingClientRect().width;
   }
 
-  private paint() {
+  private paint(continuous = false) {
     if (!this.axis || this.el.hidden) return;
+    const finish = captureMotion(this.scroll,continuous);
     this.measure();
     if (!this.viewport) return;
     this.tooltip.clear();
@@ -198,7 +237,8 @@ export class PlannerTimeline {
     const a = this.axis, count = a.count(this.viewport);
     const last = plusDays(a.first, count - 1);
     this.actions.range(a.first, last);
-    for (const key of ['list', 'lanes'] as const) this.controls[key].setAttribute('aria-pressed', String(this.layout === key));
+    this.controls.lanes.toggleAttribute('disabled', !!this.actions.panel?.open);
+    for (const key of ['list', 'lanes'] as const) this.controls[key].setAttribute('aria-pressed', String(this.activeLayout === key));
     this.el.style.setProperty('--et-day', this.width + 'px');
     const top = this.scroll.scrollTop;
     for (const lane of this.laneRows.values()) lane.finish();
@@ -212,6 +252,7 @@ export class PlannerTimeline {
       const date = plusDays(a.first, i), day = calendarDate(date);
       const cls = 'et-col' + (date === today ? ' is-today' : [6, 0].includes(day.getDay()) ? ' is-weekend' : '');
       const cell = this.dates.createDiv({ cls, attr: { 'data-date': date } });
+      cell.dataset.flowKey = 'column-'+date;
       cell.style.left = background.createDiv({ cls }).style.left = (i * a.width - a.skip) + 'px';
       const week = weekday.format(day), first = day.getDate() === 1;
       cell.createSpan({ text: week });
@@ -223,7 +264,11 @@ export class PlannerTimeline {
     }
 
     const visible = this.spans.filter(span => span.first <= last && span.last >= a.first);
-    if (this.layout === 'list') {
+    const panel = this.actions.panel;
+    this.pins.hidden = !panel?.open;
+    const previous = this.pinned.scrollTop;
+    this.pinned.empty();
+    if (this.activeLayout === 'list') {
       this.corner.createSpan({ text: t('All-day tasks', '全天任务') });
       const sort = control(this.corner, orderNames[this.sort], () => {
         this.closeSort = openTaskMenu(this.el.doc, sort, [(Object.keys(orderNames) as TimelineSort[]).map(order => ({
@@ -231,7 +276,20 @@ export class PlannerTimeline {
           run: () => { this.sort = order; this.paint(); },
         }))]);
       }, 'arrow-down-wide-narrow', true);
-      for (const span of sortSpans(visible, this.sort)) this.listRow(span);
+      const rank = (span: DaySpan) => panel?.open ? panel.history.rank(span.entry) : 0;
+      if (panel?.open) {
+        const placed = visible.filter(rank).sort((a,b) => rank(a)-rank(b));
+        this.pinCount.setText(t('Scheduled this session','本次安排') + '  ·  ' + placed.length);
+        for (const span of placed) this.listRow(span,this.pinned);
+        this.pinned.toggleClass('has-items', placed.length > 0);
+        const next = this.pinned.createDiv({cls:'et-row et-pins-next'});
+        next.createDiv({cls:'et-side',text:t('Drop onto a date','拖到右侧日期安排')});
+        next.createDiv({cls:'et-track'});
+        const latest = placed.length ? rank(placed.at(-1)!) : 0;
+        this.pinned.scrollTop = latest > this.lastRank ? this.pinned.scrollHeight : previous;
+        this.lastRank = latest;
+      }
+      for (const span of sortSpans(visible.filter(span => !rank(span)), this.sort)) this.listRow(span);
     } else {
       this.corner.createSpan({ text: t('Labels', '标签') });
       const groups = new Map<string, DaySpan[]>();
@@ -247,10 +305,11 @@ export class PlannerTimeline {
     if (!visible.length) side.createSpan({ text: t('No matching tasks', '暂无匹配任务') });
     blank.createDiv({ cls: 'et-track' });
     this.scroll.scrollTop = top;
+    finish();
   }
 
-  private listRow(span: DaySpan) {
-    const row = this.rows.createDiv({ cls: 'et-row' });
+  private listRow(span: DaySpan, parent = this.rows) {
+    const row = parent.createDiv({ cls: 'et-row' });
     const title = this.actions.title(span.entry), label = this.actions.label(span.entry);
     const name = this.taskButton(row, span, 'et-side et-name', title, label);
     const check = name.createSpan({ cls: 'et-check' });
@@ -291,6 +350,7 @@ export class PlannerTimeline {
     const key = label?.name ?? '';
     const side = control(row, key || t('Uncategorized', '未分类'), toggle, 'chevron-right', true);
     side.addClass('et-side');
+    side.dataset.flowKey = 'label-' + key;
     if (label) applyLabelColor(side, label);
     const track = row.createDiv({ cls: 'et-track' });
     if (label) this.lanes.set(track, label);
@@ -311,9 +371,11 @@ export class PlannerTimeline {
   private taskButton(parent: HTMLElement, span: DaySpan, cls: string, title: string, label?: TimelineLabel) {
     const done = isDone(span.entry.task.status);
     const card = parent.createEl('button', { cls, type: 'button', attr: {
-      'aria-label': title + ' · ' + span.first + ' – ' + span.last, 'aria-pressed': String(done),
+      'aria-pressed': String(done),
     } });
+    labelTaskCard(card, title + ' · ' + span.first + ' – ' + span.last);
     styleTaskCard(card, done, label);
+    this.actions.panel?.decorate(card,span.entry);
     this.cards.set(card, span);
     card.addEventListener('pointerenter', event => {
       if (this.press || event.pointerType === 'touch' || taskMenuBlocksPointer(card.doc)) return;
@@ -341,7 +403,7 @@ export class PlannerTimeline {
     const a = this.axis!, x = a.left(span.first), end = a.left(span.last) + this.width;
     const left = Math.max(0, x), right = Math.min(end, this.viewport), width = right - left - 6;
     if (width < 2) return;
-    const list = this.layout === 'list', title = this.actions.title(span.entry);
+    const list = this.activeLayout === 'list', title = this.actions.title(span.entry);
     const el = this.taskButton(track, span, 'et-bar ecn-all-day-button', title, label);
     el.style.left = left + 3 + 'px';
     el.style.width = width + 'px';
@@ -352,13 +414,13 @@ export class PlannerTimeline {
     else el.createSpan({ cls: 'et-grip', attr: { 'data-edge': 'start' } });
     const showDays = days > 1 && width >= (list ? 153 : 170);
     const text = list ? (days > 1 && width < 114 ? lengthText(days) : dates) : title;
-    drawAllDayContent(el, text, !!fieldValue(span.entry.task, 'repeat') && width > 80);
+    drawAllDayContent(el, text, !!fieldValue(span.entry.task, 'repeat') && width > 80, span.entry.task);
     drawChildProgress(el, span.entry.task, () => this.actions.edit(span.entry));
     if (showDays) el.createSpan({ cls: 'et-length', text: lengthText(days) });
     if (end - this.width >= this.viewport) setIcon(el.createSpan({ cls: 'et-after' }), 'chevron-right');
     else el.createSpan({ cls: 'et-grip', attr: { 'data-edge': 'end' } });
     el.toggleClass('et-short', width < 94);
-    const limit = width - (showDays ? 46 : 15) - (end - this.width >= this.viewport ? 18 : 0);
+    const limit = width - (showDays ? 66 : 36) - (end - this.width >= this.viewport ? 18 : 0);
     let titleWidth = width;
     for (const slot of activeSlots(span.entry)) {
       const from = a.left(slot.date) - left - 3;
@@ -401,6 +463,7 @@ export class PlannerTimeline {
   private down(event: PointerEvent) {
     if (!this.axis || event.button !== 0 || !event.isPrimary || this.press || taskMenuBlocksPointer(this.el.doc, event)) return;
     const target = event.target as Element;
+    if (target.closest('.et-pins-next,.et-pins-handle')) return;
     const card = target.closest<HTMLElement>('.et-name,.et-bar') ?? undefined;
     const span = card && this.cards.get(card);
     const track = target.closest<HTMLElement>('.et-track');
@@ -438,6 +501,7 @@ export class PlannerTimeline {
     const result = p.span && p.kind !== 'create' ? adjustSpan(p.span, p.kind, p.delta) :
       { first: plusDays(p.day, Math.min(0, p.delta)), last: plusDays(p.day, Math.max(0, p.delta)) };
     const { first, last } = result;
+    const extra = p.span && this.actions.panel?.highlight(p.span.entry,first,last);
     const root = this.el.getBoundingClientRect();
     const x1 = clamp(p.origin.left(first), 0, this.viewport);
     const x2 = clamp(p.origin.left(last) + p.origin.width, 0, this.viewport);
@@ -448,7 +512,8 @@ export class PlannerTimeline {
     this.preview.style.width = Math.max(0, x2 - x1 - 5) + 'px';
     this.preview.style.top = top - root.top - 15 + 'px';
     this.hint.hidden = false;
-    this.hint.setText(md(first) + (first === last ? '' : ' – ' + md(last)) + ' · ' + lengthText(daysBetween(first, last) + 1));
+    const invalid = p.span && p.kind !== 'move' && excludesChild(p.span.entry.task, first, last);
+    this.hint.setText(invalid ? t('Outside subtask dates', '有子任务超出所选日期') : md(first) + (first === last ? '' : ' – ' + md(last)) + ' · ' + lengthText(daysBetween(first, last) + 1) + (extra ? ' · ' + extra : ''));
     this.hint.style.left = clamp(event.clientX - root.left - this.hint.offsetWidth / 2, 0, root.width - this.hint.offsetWidth - 3) + 'px';
     this.hint.style.top = clamp(top - root.top - 53, 0, root.height - 36) + 'px';
   }
@@ -471,7 +536,8 @@ export class PlannerTimeline {
       if (p.kind === 'move') this.actions.move(entry, p.delta);
       else {
         const result = adjustSpan(p.span, p.kind, p.delta);
-        if ('stamp' in result && (result.first !== p.span.first || result.last !== p.span.last)) {
+        if ('stamp' in result && !excludesChild(entry.task, result.first, result.last) &&
+            (result.first !== p.span.first || result.last !== p.span.last)) {
           this.actions.resize(p.span, p.kind, result.stamp);
         }
       }
@@ -500,6 +566,7 @@ export class PlannerTimeline {
   private release() {
     const p = this.press;
     this.press = undefined;
+    this.actions.panel?.clearParent();
     p?.card?.removeClass('is-drag-source');
     const capture = p?.kind === 'pan' ? this.dates : this.scroll;
     if (p && capture.hasPointerCapture(p.id)) capture.releasePointerCapture(p.id);

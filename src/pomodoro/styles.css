@@ -45,7 +45,7 @@
   margin: auto;
   padding: 0 clamp(10px, 5.5cqi, 24px) 20px;
 }
-.ecn-pomodoro-panel button {
+.ecn-pomodoro-panel button:where(:not(.ecn-dialog-actions > button)) {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -66,7 +66,7 @@
   white-space: nowrap;
   -webkit-tap-highlight-color: transparent;
 }
-.ecn-pomodoro-panel button:hover { color: var(--ink); background: var(--soft); box-shadow: none; }
+.ecn-pomodoro-panel button:where(:not(.ecn-dialog-actions > button)):hover { color: var(--ink); background: var(--soft); box-shadow: none; }
 .ecn-pomodoro-panel :is(button, input):focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .ecn-pomodoro-panel .svg-icon { width: 16px; height: 16px; stroke-width: 1.9; display: block; }
 .ecn-pomodoro-panel .pomo-header, .pomo-row, .pomo-footer, .pomo-slider {
@@ -165,8 +165,8 @@
 .pomo-digit-wrap:is(:hover, :focus-within) .pomo-step { opacity: 1; }
 .pomo-time:is(:hover, :focus-within) ~ :is(.pomo-state, .pomo-rounds) { visibility: hidden; }
 .ecn-pomodoro-panel .pomo-controls { gap: 8px; }
-.pomo-controls button { height: 42px; }
-.pomo-controls button, .pomodoro-dialog .pomo-row:last-child button:not(.pomo-primary) {
+.pomo-controls button {
+  height: 42px;
   color: var(--ink);
   border: 1px solid var(--line);
   border-radius: 10px;
@@ -243,27 +243,6 @@
   font-weight: 500;
   line-height: 17px;
 }
-.ecn-pomodoro-panel .pomo-header button.pomo-reset {
-  flex: none;
-  gap: 4px;
-  height: 28px;
-  padding: 0 5px;
-  margin-right: 4px;
-  font-size: 12px;
-  font-weight: 550;
-}
-.pomo-header .pomo-reset .svg-icon { width: 15px; height: 15px; }
-.pomo-header .pomo-reset + button { position: relative; }
-.pomo-header .pomo-reset + button::before {
-  content: '';
-  position: absolute;
-  left: -4px;
-  width: 1px;
-  height: 14px;
-  background: var(--line);
-}
-.pomo-header .pomo-unlink:not([hidden]) + .pomo-reset { width: 28px; margin-left: 4px; }
-.pomo-header .pomo-unlink:not([hidden]) + .pomo-reset span:last-child { display: none; }
 .pomodoro-dialog {
   width: min(390px, calc(100vw - 26px));
   max-height: calc(100dvh - 32px);
@@ -299,7 +278,10 @@
 }
 .pomodoro-dialog input[type=checkbox] { justify-self: start; margin: 0; }
 .pomodoro-dialog p { font-size: 13px; line-height: 1.65; color: var(--subtle); margin: 16px 0; }
-.pomodoro-dialog .pomo-row:last-child button { height: 36px; padding-inline: 14px; font-size: 14px; font-weight: 600; }
+.pomodoro-dialog .ecn-dialog-actions {
+  --ecn-action-fill: var(--accent); --ecn-action-hover: var(--accent);
+}
+.pomodoro-dialog .pomo-row.ecn-dialog-actions { flex-wrap: wrap; justify-content: flex-end; gap: 10px; }
 .ecn-pomodoro-panel:lang(en) .pomo-tabs button { font-size: clamp(10px, 4.2cqi, 13px); }
 .ecn-pomodoro-panel:lang(en) .pomo-controls button { font-size: clamp(11px, 4.7cqi, 15px); }
 @container pomodoro (width < 245px) {
@@ -316,7 +298,6 @@
 }
 .ecn-pomodoro-panel button:disabled { opacity: .5; cursor: default; }
 .pomodoro-dialog.pomo-choosing form p { visibility: hidden; }
-.pomodoro-dialog .pomo-save-row { justify-content: flex-end; }
 .pomodoro-dialog button.pomo-sound-trigger {
   padding-inline: 10px;
   justify-content: space-between;
@@ -388,13 +369,7 @@
   font-size: 12px;
   color: var(--subtle);
 }
-.pomo-sound-footer button.pomo-primary {
-  margin-left: auto;
-  padding: 0 16px;
-  height: 31px;
-  font-size: 13px;
-  font-weight: 600;
-}
+.pomo-sound-footer button.pomo-primary { margin-left: auto; }
 
 /* Task link and daily focus history */
 .ecn-pomodoro-panel .pomo-header .pomo-title { min-width: 0; }

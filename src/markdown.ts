@@ -1,3 +1,4 @@
+import { documentLink, removeDocuments } from './task-documents.ts';
 import { shiftSlots, syncSlots } from './slots.ts';
 import { compareStamp, parseStamp, plusDays, writeStamp } from './time.ts';
 import { daysBetween, nextRepetition } from './recurrence.ts';
@@ -15,18 +16,20 @@ const markerToField = new Map<string, Field>(Object.entries(fields).map(([key, v
 const dateValue = /^(\d{4}-\d\d-\d\d(?:[ T]\d\d:\d\d)?)(?=\s|$)/;
 const dateFields = new Set<Field>(['created', 'start', 'scheduled', 'due', 'completion', 'cancelled']);
 const linePrefix = /^([\t >]*(?:[-+*]|\d+[.)])[\t ]+\[)([^\]\r\n])(\][\t ]+)(.*)$/u;
-const taskTag = /(^|\s)#([\p{L}\p{N}_-]+(?:\/[\p{L}\p{N}_-]+)*)(?=\s|$)/gu;
+export const taskTag = /(^|\s)#([\p{L}\p{N}_-]+(?:\/[\p{L}\p{N}_-]+)*)(?=\s|$)/gu;
 const taskComment = /%%(?:[^%\r\n]|%(?!%))*%%/gu;
 const taskCommentParts = new RegExp(`(${taskComment.source})`, 'u');
-const taskTail = new RegExp(String.raw`(?:[\t ]+(?:\^[\w-]+|${taskComment.source}))+[\t ]*$`, 'u');
+const taskTail = new RegExp(String.raw`(?:[\t ]+(?:\^[\w-]+|${documentLink.source}|${taskComment.source}))+[\t ]*$`, 'u');
 const inlinePriority = /\[priority::[^\]]+\]/gi;
 export const visibleAnnotationFields: ReadonlySet<Field> = new Set(['id', 'dependsOn', 'onCompletion']);
 
 interface Token { field: Field; value: string; raw: string; suffix: string }
+interface ContinuationLine { raw: string; marker?: number }
 export interface Task {
   line: number;
   raw: string;
   continuation?: string[];
+  continuationSource?: { hardBreak: boolean; lines: ContinuationLine[] };
   prefix: string;
   gap: string;
   status: string;
@@ -54,6 +57,7 @@ export interface ChildEdit {
 }
 export type ExtraField = 'created' | 'scheduled' | 'completion' | 'cancelled' | 'repeat';
 export interface TaskEdit {
+  removedDocuments?: string[];
   children?: ChildEdit[];
   title: string;
   continuation?: string[];
@@ -119,7 +123,13 @@ function projectDescription(task: Task, hiddenPrefix?: string, titleOnly = false
     cursor = start + token.raw.length;
     visible.fill(1, !titleOnly && visibleAnnotationFields.has(token.field) ? start : cursor - token.suffix.length, cursor);
   }
-  if (!titleOnly) visible.fill(1, raw.length - task.tail.length);
+  if (!titleOnly) {
+    const start = raw.length - task.tail.length;
+    visible.fill(1, start);
+    for (const match of task.tail.matchAll(documentLink)) {
+      visible.fill(0, start + match.index, start + match.index + match[0].length);
+    }
+  }
   for (const pattern of [taskComment, taskTag, inlinePriority]) {
     for (const match of raw.matchAll(pattern)) visible.fill(0, match.index, match.index + match[0].length);
   }
@@ -252,56 +262,86 @@ function* visibleLines(lines: string[]) {
   }
 }
 
-// A Markdown hard break and the list item's content indent link the next line
-// to its checkbox. A nested list or a new block must stay independent.
+// Legacy descriptions use Markdown hard breaks. An indented // line directly
+// under a checkbox also belongs to it, even if trailing spaces were stripped.
 const blockStart = /^(?:[-+*](?:\s|$)|\d+[.)](?:\s|$)|>|#{1,6}(?:\s|$)|`{3,}|~{3,}|%%)/;
-function contentIndent(raw: string): string {
+export function contentIndent(raw: string): string {
   const match = /^([\t >]*)((?:[-+*]|\d+[.)])[\t ]+)\[/.exec(raw)!;
   return match[1] + ' '.repeat(match[2].length);
 }
 
-function readContinuation(lines: string[], line: number): string[] {
-  if (!lines[line].endsWith('  ')) return [];
+const slashLine = /^([ \t]*)\/\/(?!\/|[\w-]+\.[\w-])[ \t]?(.*)$/u;
+
+function readContinuation(lines: string[], line: number, source?: ContinuationLine[]): string[] {
   const indent = contentIndent(lines[line]);
+  const base = /^[\t >]*/.exec(lines[line])![0];
   const result: string[] = [];
-  while (lines[line].endsWith('  ') && lines[line + 1]?.startsWith(indent)) {
-    let text = lines[line + 1].slice(indent.length);
-    if (!text || blockStart.test(text.trimStart())) break;
-    if (result.length) result[result.length - 1] = result[result.length - 1].slice(0, -2);
-    if (text.startsWith('\\') && (text.startsWith('\\\\') || blockStart.test(text.slice(1).trimStart()))) {
-      text = text.slice(1);
+  while (line + 1 < lines.length) {
+    const raw = lines[line + 1];
+    const hardBreak = lines[line].endsWith('  ');
+    const aligned = raw.startsWith(indent);
+    const tabbed = !aligned && raw.startsWith(base + '\t');
+    if (!aligned && !tabbed) break;
+    const start = aligned ? indent.length : base.length + 1;
+    let text = raw.slice(start);
+    const slash = slashLine.exec(text);
+    // Four additional spaces inside the list item introduce an indented code block.
+    const marked = slash && slash[1].length < 4 && !slash[1].includes('\t');
+    if (marked) {
+      source?.push({raw, marker: start + slash[1].length});
+      text = slash[2];
+    } else {
+      if (!hardBreak || !aligned || !text || blockStart.test(text.trimStart())) break;
+      if (text.startsWith('\\') && (text.startsWith('\\\\') || blockStart.test(text.slice(1).trimStart()))) {
+        text = text.slice(1);
+      }
+      source?.push({raw});
     }
+    if (hardBreak && result.length) result[result.length - 1] = result[result.length - 1].slice(0, -2);
     result.push(text);
     line++;
   }
   return result;
 }
 
-export function taskLines(first: string, continuation?: string[]): string[] {
+export function taskLines(first: string, continuation?: string[], original?: Task): string[] {
   if (!continuation?.length) return [first];
-  const indent = contentIndent(first);
-  const lines = [first];
-  for (const text of continuation) {
-    const escape = text.startsWith('\\') || blockStart.test(text.trimStart());
-    lines[lines.length - 1] += '  ';
-    lines.push(indent + (escape ? '\\' : '') + text);
+  const source = original?.continuationSource;
+  if (original && source && continuation.length === source.lines.length &&
+      continuation.every((text, i) => text === original.continuation?.[i])) {
+    // Scheduling, checking and moving a task must not reformat handwritten notes.
+    const before = taskIndent(original), after = /^[\t >]*/.exec(first)![0];
+    return [first + (source.hardBreak ? '  ' : ''), ...source.lines.map(({raw}) => after + raw.slice(before.length))];
   }
-  return lines;
+  const indent = contentIndent(first);
+  return [first + '  ', ...continuation.map((text, i) =>
+    indent + '//' + (text ? ' ' + text : '') + (i < continuation.length - 1 ? '  ' : ''))];
 }
 
 export function parseTasks(text: string): Task[] {
+  return parseTaskWindow(text, 0, Infinity);
+}
+
+// Rendering can skip parsing off-screen tasks. Keep scanning delimiters above
+// the viewport for code fences/comments, and finish the last indented list.
+// Writes and duplicate detection must always use parseTasks on the full note.
+export function parseTaskWindow(text: string, first: number, last: number): Task[] {
   const tasks: Task[] = [];
   const occurrences = new Map<string, Task[]>();
   const lines = text.split(/\r?\n/);
   for (const { line, raw } of visibleLines(lines)) {
+    if (line < first) continue;
+    if (line > last && !/^[\t >]/.test(raw)) break;
     let task = parseTask(raw, line);
     if (!task) continue;
-    if (raw.endsWith('  ')) {
-      const continuation = readContinuation(lines, line);
-      const first = continuation.length && parseTask(raw.slice(0, -2), line);
-      if (first) {
+    if (raw.endsWith('  ') || lines[line + 1]?.includes('//')) {
+      const source: NonNullable<Task['continuationSource']> = {hardBreak: raw.endsWith('  '), lines: []};
+      const continuation = readContinuation(lines, line, source.lines);
+      const first = source.hardBreak ? parseTask(raw.slice(0, -2), line) : task;
+      if (first && continuation.length) {
         task = first;
         task.continuation = continuation;
+        task.continuationSource = source;
       }
     }
     tasks.push(task);
@@ -310,25 +350,29 @@ export function parseTasks(text: string): Task[] {
     if (repeated) repeated.push(task);
     else occurrences.set(key, [task]);
   }
-  // Only explicitly split tasks own a list. Never infer a third level or
-  // make an ordinary nested checklist participate in completion updates.
-  for (let i = 0; i < tasks.length; i++) {
-    const parent = tasks[i];
-    if (parent.parentLine !== undefined || !parent.tail.includes('%%ecn-tree%%')) continue;
-    parent.children = [];
-    const base = taskIndent(parent);
-    let next = afterTask(parent);
-    let indent: string | undefined;
-    for (let j = i + 1; j < tasks.length; j++) {
-      const child = tasks[j];
-      const spaces = taskIndent(child);
-      if (child.line !== next || !spaces.startsWith(base) || spaces.length <= base.length ||
-          (indent && indent !== spaces)) break;
-      indent = spaces;
-      child.parentLine = parent.line;
-      parent.children.push(child);
-      next = afterTask(child);
+  // Only marked tasks can own a list. An unscheduled checklist can itself
+  // belong to a child. Keep each list contiguous and at a consistent indent.
+  const stack: { task: Task; base: string; indent?: string }[] = [];
+  let next = -1;
+  for (const task of tasks) {
+    if (task.line !== next) stack.length = 0;
+    const spaces = taskIndent(task);
+    while (stack.length) {
+      const parent = stack.at(-1)!;
+      if (spaces.startsWith(parent.base) && spaces.length > parent.base.length &&
+          (!parent.indent || parent.indent === spaces)) {
+        parent.indent = spaces;
+        task.parentLine = parent.task.line;
+        parent.task.children!.push(task);
+        break;
+      }
+      stack.pop();
     }
+    if (task.tail.includes('%%ecn-tree%%')) {
+      task.children = [];
+      stack.push({ task, base: spaces });
+    }
+    next = afterTask(task);
   }
   for (const repeated of occurrences.values()) {
     if (repeated.length < 2) continue;
@@ -366,6 +410,9 @@ export function updateAllDayTask(task: Task, edit: TaskEdit, today: DateKey): st
 }
 
 export function editTaskFields(task: Task, edit: TaskEdit, today: DateKey, hiddenPrefix?: string): string {
+  if (edit.removedDocuments?.length) {
+    task = parseTask(removeDocuments(task, edit.removedDocuments), task.line)!;
+  }
   if (edit.editorDescription === undefined) return updateTaskFields(task, edit, today, 'due');
   const source = replaceEditorDescription(task, edit.editorDescription, hiddenPrefix, edit.titleOnly);
   let title = source.title;
@@ -575,16 +622,26 @@ export function revertTaskChange(text: string, change: TaskChange): string | nul
   // An edit outside the block can hide it in a code fence or extend the last task.
   const tasks = parseTasks(text).filter(task => task.line >= line && task.line < line + count);
   const last = tasks.at(-1);
-  if (tasks[0]?.line !== line || !last || last.line + (last.continuation?.length ?? 0) !== line + count - 1) return null;
+  // Adding the first child can insert a blank line to keep the following
+  // indented list independent. The exact block comparison also covers that line.
+  const boundary = line + count - (after.endsWith('\n') ? 1 : 0);
+  if (tasks[0]?.line !== line || !last || afterTask(last) !== boundary) return null;
   segments.splice(line, count, before + ending);
   return segments.join('');
 }
 
 export interface LineChange {
   task: Task; replacement: string | null; successor?: string | null; continuation?: string[];
+  continuationFrom?: Task;
   append?: string[];
   capture?: (change: TaskChange) => void;
 }
+
+function sameStamp(a: Stamp | null, b: Stamp | null) {
+  if (!a || !b) return a === b;
+  return (a.minute === null) === (b.minute === null) && compareStamp(a, b) === 0;
+}
+
 export function replaceTaskLines(text: string, changes: LineChange[]): string {
   // Locate every task in the same snapshot before insertions or deletions shift lines.
   const tasks = parseTasks(text);
@@ -593,7 +650,7 @@ export function replaceTaskLines(text: string, changes: LineChange[]): string {
   // Keep original line endings, including mixed CRLF/LF and the final newline.
   const segments = text.match(/[^\n]*(?:\n|$)/g) ?? [];
   const ending = (index: number) => /\r?\n$/.exec(segments[index])?.[0];
-  for (const [index, { task, line, replacement, successor, continuation = task.continuation, capture, append }] of edits.entries()) {
+  for (const [index, { task, line, replacement, successor, continuation = task.continuation, continuationFrom, capture, append }] of edits.entries()) {
     if (edits[index - 1]?.line === line) throw new Error('Two selected items match the same task line.');
     const count = 1 + (task.continuation?.length ?? 0);
     if (replacement === null) {
@@ -603,19 +660,20 @@ export function replaceTaskLines(text: string, changes: LineChange[]): string {
     const newline = ending(line + count - 1) ?? '';
     const next = successor ? parseTask(successor, -1) : null;
     const add = next && !tasks.some((candidate) =>
-      candidate.line !== line && candidate.title === next.title && fieldValue(candidate, 'repeat') === fieldValue(next, 'repeat') &&
-      candidate.start && next.start && compareStamp(candidate.start, next.start) === 0 &&
-      candidate.end && next.end && compareStamp(candidate.end, next.end) === 0,
+      candidate.line !== line && candidate.parentLine === task.parentLine && candidate.title === next.title &&
+      fieldValue(candidate, 'repeat') === fieldValue(next, 'repeat') &&
+      sameStamp(candidate.start, next.start) && sameStamp(candidate.end, next.end),
     );
-    if (add) tasks.push(next);
+    if (add) tasks.push({ ...next, parentLine: task.parentLine });
     const separator = ending(line) ?? (text.includes('\r\n') ? '\r\n' : '\n');
-    const updated = taskLines(replacement, continuation);
+    const source = continuationFrom ?? tasks.find(item => item.line === line);
+    const updated = taskLines(replacement, continuation, source);
     if (append) updated.push(...append);
     const block = updated.map((raw, i) => {
       if (i === updated.length - 1) return raw;
       return raw + (i < count - 1 ? ending(line + i) : separator);
     }).join('');
-    const following = add && successor ? separator + taskLines(successor, continuation).join(separator) : '';
+    const following = add && successor ? separator + taskLines(successor, continuation, source).join(separator) : '';
     const removed = segments.splice(line, count, block + following + newline);
     capture?.({ line, before: removed.join('').replace(/\r?\n$/, ''), after: block + following });
   }
@@ -632,7 +690,7 @@ export function replaceTaskTimes(text: string, changes: Array<{ task: Task; draf
     seen.add(line);
     const raw = updateTask(task, draft, today);
     const ending = /\r?\n$/.exec(segments[line])?.[0] ?? '';
-    segments[line] = raw + (task.continuation ? '  ' : '') + ending;
+    segments[line] = raw + (task.continuationSource?.hardBreak ? '  ' : '') + ending;
     return { line, raw, continuation: task.continuation };
   });
   return { text: segments.join(''), moved };
@@ -672,13 +730,20 @@ export function insertTask(text: string, task: string, heading: string, continua
     while (insertion > headingLine + 1 && lines[insertion - 1].trim() === '') insertion--;
     const previous = segments[insertion - 1];
     const ending = /\r?\n$/.exec(previous)?.[0];
-    inserted?.(insertion);
     segments.splice(insertion, 0, `${ending ? '' : newline}${block}${ending ?? newline}`);
+    const first = headingLine + 1;
+    // Keep the list compact, including when appending to a previously unspaced list.
+    if (rank && (insertion === first || linePrefix.test(lines[first]))) {
+      segments.splice(first, 0, /\r?\n$/.exec(segments[headingLine])?.[0] ?? newline);
+      insertion++;
+    }
+    inserted?.(insertion);
     return segments.join('');
   }
   const suffix = text === '' || /\r?\n\r?\n$/.test(text) ? '' : lastEnding ? newline : newline + newline;
   const title = marker ? wanted : defaultSection;
-  const header = title ? `${/^#+\s|^%%/.test(title) ? title : `## ${title}`}${newline}` : '';
+  const header = !title ? '' : title.startsWith('%%') ? title + newline :
+    (/^#+\s/.test(title) ? title : `## ${title}`) + newline + newline;
   const before = text + suffix + header;
   inserted?.(before.split('\n').length - 1);
   return before + block + newline;

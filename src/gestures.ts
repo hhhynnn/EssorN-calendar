@@ -24,6 +24,14 @@ export function slotAt(minute: number, hours: Range): Range {
   return { start: Math.max(hours.start, slot), end: Math.min(hours.end, Math.max(slot + STEP, hours.start + 1)) };
 }
 
+// Pointerdown can land a few pixels past the last pointermove, especially
+// at a fractional grid line. Never cross half a slot to reuse an old preview.
+export function previewAtPress(range: Range | undefined, minute: number, minutesPerPixel: number) {
+  if (!range) return;
+  const slop = Math.min(DRAG_PIXELS * minutesPerPixel, (range.end - range.start) / 2);
+  if (minute >= range.start - slop && minute <= range.end + slop) return range;
+}
+
 export function extendSlot(anchor: Range, to: number, hours: Range): Range {
   const edge = clamp(snap(to), hours.start, hours.end);
   return { start: Math.min(anchor.start, edge), end: Math.max(anchor.end, edge) };

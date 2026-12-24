@@ -3,22 +3,24 @@ import test, { type TestContext } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { readFile } from 'node:fs/promises';
 import { build } from 'esbuild';
-import { dayEntry, entryDone } from '../src/layout.ts';
+import { arrange, dayEntry, entryDone } from '../src/layout.ts';
+import { scheduleKey, replayTarget, waitForNavigation } from '../src/schedule-replay.ts';
+import { scheduleEdit } from '../src/arrange-tasks.ts';
 import { dateSpan, groupTodos, timedSchedule } from '../src/todos.ts';
 import { linkTaskNote, parseTask, parseTasks, updateTask } from '../src/markdown.ts';
 import type { OnTaskSaved, TodoCompletion } from '../src/store.ts';
 import type { Entry } from '../src/layout.ts';
 import type { Draft } from '../src/markdown.ts';
-import { normalizeMonthSettings } from '../src/settings.ts';
+import { defaultLabels, normalizeMonthSettings } from '../src/settings.ts';
 import { TimelineAxis } from '../src/timeline-layout.ts';
 import { WeekColumns } from '../src/parallel-layout.ts';
-import type { MonthSettings, WeeklyNoteSettings } from '../src/settings.ts';
+import type { JournalOverrides, MonthSettings, WeeklyNoteSettings } from '../src/settings.ts';
 import { weekStart as startOfWeek } from '../src/time.ts';
 import type { Range, Stamp } from '../src/time.ts';
 
 const directory = fileURLToPath(new URL('../', import.meta.url));
 const [bundle] = (await build({
-  stdin: { contents: "export { createTodoRows } from './src/month-todos.ts'; export { todoRepeatHint, completionMessage, todoCompletionBubble } from './src/todo-repeat.ts'; export { PlannerTimeline } from './src/planner-timeline.ts'; export { PlannerMonth } from './src/planner-month.ts'; export { ParallelView } from './src/parallel.ts'; export { taskActions } from './src/task-menu.ts'; export { AllDayGesture, registerDrop } from './src/all-day-drag.ts'; export { CalendarView } from './src/timeline.ts'; export { CalendarSidebar, viewTypes } from './src/sidebar.ts'; export { legacyTaskMarker, TaskStore } from './src/store.ts'; export { CreateJournalDialog, DeleteDialog, TaskDialog } from './src/dialogs.ts'; export { renderMonth } from './src/month.ts'; export { parseDateInput, moveTaskDate, spansDates, TaskRangeDialog } from './src/task-date-picker.ts'; export { CardTooltip } from './src/task-tooltip.ts'; export { MarkdownView } from 'obsidian';", resolveDir: directory },
+  stdin: { contents: "export { MovePreview } from './src/move-preview.ts'; export { customFilter } from './src/todo-filters.ts'; export { createTodoRows } from './src/month-todos.ts'; export { todoRepeatHint, completionMessage, todoCompletionBubble } from './src/todo-repeat.ts'; export { PlannerTimeline } from './src/planner-timeline.ts'; export { PlannerMonth } from './src/planner-month.ts'; export { ParallelView } from './src/parallel.ts'; export { taskActions } from './src/task-menu.ts'; export { AllDayGesture, registerDrop } from './src/all-day-drag.ts'; export { CalendarView } from './src/timeline.ts'; export { CalendarSidebar, viewTypes } from './src/sidebar.ts'; export { legacyTaskMarker, TaskStore } from './src/store.ts'; export { CreateJournalDialog, DeleteDialog, TaskDialog } from './src/dialogs.ts'; export { renderMonth } from './src/month.ts'; export { parseDateInput, moveTaskDate, spansDates, TaskRangeDialog } from './src/task-date-picker.ts'; export { CardTooltip } from './src/task-tooltip.ts'; export { MarkdownView } from 'obsidian';", resolveDir: directory },
   bundle: true,
   format: 'esm',
   platform: 'node',
@@ -69,7 +71,7 @@ const [bundle] = (await build({
     },
   }],
 })).outputFiles;
-const { createTodoRows, todoRepeatHint, completionMessage, todoCompletionBubble, PlannerTimeline, PlannerMonth, ParallelView, taskActions, AllDayGesture, registerDrop, CalendarView, CalendarSidebar, viewTypes, legacyTaskMarker, TaskStore, CreateJournalDialog, DeleteDialog, TaskDialog, renderMonth, parseDateInput, moveTaskDate, spansDates, TaskRangeDialog, CardTooltip, MarkdownView } = await import(`data:text/javascript;base64,${Buffer.from(bundle.contents).toString('base64')}`);
+const { MovePreview, customFilter, createTodoRows, todoRepeatHint, completionMessage, todoCompletionBubble, PlannerTimeline, PlannerMonth, ParallelView, taskActions, AllDayGesture, registerDrop, CalendarView, CalendarSidebar, viewTypes, legacyTaskMarker, TaskStore, CreateJournalDialog, DeleteDialog, TaskDialog, renderMonth, parseDateInput, moveTaskDate, spansDates, TaskRangeDialog, CardTooltip, MarkdownView } = await import(`data:text/javascript;base64,${Buffer.from(bundle.contents).toString('base64')}`);
 
 test('standalone and main tasks offer Delete task without a cancellation status', () => {
   const calls: string[] = [];
@@ -136,10 +138,8 @@ test('the month and timeline share journal settings and use Calendar-compatible 
   const folds = { folds: [{ from: 0, to: 2 }], lines: raw.split('\n').length };
   const weeklyFolds = { folds: [{ from: 0, to: 1 }], lines: 3 };
   const savedFolds = new Map<string, typeof folds>();
+  const journalOverrides: JournalOverrides = { day: { folder: 'Journal', format: 'YYYY/MM-DD', template: 'Daily' } };
   const configs = new Map([
-    ['.obsidian/plugins/periodic-notes/data.json', JSON.stringify({
-      daily: { enabled: true, folder: 'Journal', format: 'YYYY/MM-DD', template: 'Daily' },
-    })],
     ['.obsidian/daily-notes.json', JSON.stringify({ folder: 'Core', template: template.path })],
   ]);
   let weeklyNotes: WeeklyNoteSettings | undefined;
@@ -177,7 +177,7 @@ test('the month and timeline share journal settings and use Calendar-compatible 
         opened.push(file.path);
       } };
     } },
-  }, () => {}, () => ({ weeklyNotes, monthSettings, taskPrefix }));
+  }, () => {}, () => ({ journalOverrides, weeklyNotes, monthSettings, taskPrefix }));
 
   const cancel = async (name: string) => { prompted.push(name); return false; };
   const confirm = async (name: string) => { prompted.push(name); return true; };
@@ -207,11 +207,11 @@ test('the month and timeline share journal settings and use Calendar-compatible 
   assert.deepEqual(opened, [path, path]);
   assert.deepEqual(panes, [false, 'split']);
   assert.deepEqual(prompted, ['2026/12-31', '2026/12-31']);
-  assert.match(daily.text, /A journal entry already written\n\n## Agenda\n- \[ \] Review notes/);
+  assert.match(daily.text, /A journal entry already written\n\n## Agenda\n\n- \[ \] Review notes/);
   assert.equal((await store.monthMarks([day], [])).get(`day-${day}`).hasTasks, true);
   assert.equal(template.text, raw);
 
-  configs.delete('.obsidian/plugins/periodic-notes/data.json');
+  delete journalOverrides.day;
   assert.equal(await store.openJournal('2027-01-02', 'day', confirm), true);
   assert.equal(opened.at(-1), 'Core/2027-01-02.md');
   assert.match(files.get('Core/2027-01-02.md')!.text, /^# 2027-01-02\n2027-01-02 · 2027-01-01 · 2027-01-03\n/);
@@ -313,10 +313,10 @@ test('the month and timeline share journal settings and use Calendar-compatible 
   assert.deepEqual(await store.weeklyNoteSettings(), { folder: 'Core', format: 'GGGG-[W]WW', template: '', showWeeks: true });
 });
 
-test('monthly and yearly journals use their own Periodic Notes paths and templates and fall back to the daily folder', async () => {
-  const config = {
-    monthly: { enabled: true, folder: 'Monthly', format: 'YYYY年MM月记录', template: 'Templates/Month' },
-    yearly: { enabled: true, folder: 'Yearly', format: 'YYYY年规划', template: 'Templates/Year.md' },
+test('monthly and yearly journals use their own paths and templates and fall back to the daily folder', async () => {
+  let journalOverrides: JournalOverrides = {
+    month: { folder: 'Monthly', format: 'YYYY年MM月记录', template: 'Templates/Month' },
+    year: { folder: 'Yearly', format: 'YYYY年规划', template: 'Templates/Year.md' },
   };
   const note = (path: string, text: string) => {
     const name = path.split('/').at(-1)!;
@@ -327,17 +327,16 @@ test('monthly and yearly journals use their own Periodic Notes paths and templat
     return [item.path, item];
   }));
   const opened: [string, string | boolean][] = [];
-  let periodic = true;
   let reads = 0;
   const store = new TaskStore({
     vault: {
       configDir: '.obsidian',
       adapter: {
-        exists: async (path: string) => path.endsWith('daily-notes.json') || periodic && path.includes('periodic-notes'),
+        exists: async (path: string) => path.endsWith('daily-notes.json'),
         read: async (path: string) => {
-          if (path.endsWith('daily-notes.json')) return JSON.stringify({ folder: 'Daily', template: 'Missing' });
+          assert.equal(path, '.obsidian/daily-notes.json');
           reads++;
-          return JSON.stringify(config);
+          return JSON.stringify({ folder: 'Daily', template: 'Missing' });
         },
       },
       getFolderByPath: () => true,
@@ -352,7 +351,7 @@ test('monthly and yearly journals use their own Periodic Notes paths and templat
       },
     },
     workspace: { getLeaf: (mode: string | boolean) => ({ openFile: async (item: { path: string }) => opened.push([item.path, mode]) }) },
-  }, () => {});
+  }, () => {}, () => ({ journalOverrides }));
   const accept = async () => true;
   assert.equal(await store.openJournal('2027-02-01', 'month', async () => false), false);
   assert.equal(files.size, 2);
@@ -370,7 +369,7 @@ test('monthly and yearly journals use their own Periodic Notes paths and templat
   await store.openJournal('2027-12-01', 'year', () => assert.fail('unexpected prompt'));
   assert.equal(yearly.text, 'User plans');
   assert.equal(files.size, 4);
-  periodic = false;
+  journalOverrides = {};
   await store.openJournal('2027-02-20', 'month', accept);
   await store.openJournal('2027-02-20', 'year', accept);
   assert.equal(files.get('Daily/2027-02.md')?.text, '');
@@ -421,7 +420,7 @@ test('the daily template separates the selected day from creation time and keeps
   await store.add({ title: 'Second', status: ' ', start: { date: day, minute: 540 }, end: { date: day, minute: 570 } }, '');
   await store.saveFocus(record);
   assert.equal(daily.text.split('## EssorN 日程')[0], original);
-  assert.match(daily.text, /## EssorN 日程\n- \[ \] First 📅 2027-01-01\n- \[ \] Second [^\n]+\n+## 专注记录\n- .*%%(?:专注|Focus)#01%%/);
+  assert.match(daily.text, /## EssorN 日程\n\n- \[ \] First 📅 2027-01-01\n- \[ \] Second [^\n]+\n+## 专注记录\n\n- .*%%(?:专注|Focus)#01%%/);
   assert.deepEqual((await store.focusHistory(day)).rows, [record]);
   assert.equal(store.entries().length, 2);
   await store.addTodo('Manual', day, '今日待办', async () => true);
@@ -503,7 +502,7 @@ test('month and timeline wait for the same journal to finish creating', async ()
     assert.equal(resolved, note);
     assert.equal(events[0], 'folds');
     assert.deepEqual(events.slice(1).sort(), ['open', 'write']);
-    assert.match(note!.text, /^# 2057-06-04\n\n## Agenda\n- \[ \] A shared task /);
+    assert.match(note!.text, /^# 2057-06-04\n\n## Agenda\n\n- \[ \] A shared task /);
   }
 });
 
@@ -820,8 +819,8 @@ test('journal settings changes stop an existing-note lookup before it can open t
   const stale = store.openJournal('2026-12-16', 'day', confirm);
   await Promise.resolve();
   store.cancelJournalOpen();
-  settings = Promise.resolve(JSON.stringify({ daily: { enabled: true, folder: 'New' } }));
-  readSettings(JSON.stringify({ daily: { enabled: true, folder: 'Old' } }));
+  settings = Promise.resolve(JSON.stringify({ folder: 'New' }));
+  readSettings(JSON.stringify({ folder: 'Old' }));
   assert.equal(await stale, false);
   assert.deepEqual(opened, []);
   assert.equal(await store.openJournal('2026-12-16', 'day', confirm), true);
@@ -1031,7 +1030,7 @@ test('changing months cancels a journal creation prompt still resolving the note
 test('changing months cancels a pending open of an existing journal', async () => {
   let releaseSettings!: () => void;
   const settings = new Promise<string>((resolve) => {
-    releaseSettings = () => resolve(JSON.stringify({ daily: { enabled: true, folder: 'Journal' } }));
+    releaseSettings = () => resolve(JSON.stringify({ folder: 'Journal' }));
   });
   const file = { path: 'Journal/2026-12-18.md' };
   const opened: string[] = [];
@@ -1579,6 +1578,23 @@ function weekCreation() {
   return { view, clip, win, created, fire };
 }
 
+test('week drag starts from the visible slot and commits the last preview across release jitter', () => {
+  const { view, clip, win, created, fire } = weekCreation();
+  view.hoveredSlot = { date: '2026-12-22', range: { start: 795, end: 810 } };
+  fire(clip, 'pointerdown', 810.4);
+  assert.equal(view.drag.previewDraft.start.minute, 795);
+  fire(win, 'pointermove', 847.4);
+  assert.equal(view.drag.previewDraft.end.minute, 840);
+  fire(win, 'pointerup', 847.7);
+  assert.equal(created[0].start.minute, 795);
+  assert.equal(created[0].end.minute, 840);
+
+  view.hoveredSlot = { date: '2026-12-21', range: { start: 795, end: 810 } };
+  fire(clip, 'pointerdown', 810.4);
+  fire(win, 'pointerup', 810.4);
+  assert.equal(created[1].start.minute, 810);
+});
+
 test('week creation survives repeated reversals and lost capture, committing once on release', () => {
   const { view, clip, win, created, fire } = weekCreation();
   fire(clip, 'pointerdown', 820); // 13:40, inside the 13:30–13:45 slot
@@ -1671,7 +1687,19 @@ function parallelGripPress(edge: 'start' | 'end' | 'span' = 'span') {
     addClass(this: MonthElement, name: string) { this.classes.add(name); },
     removeClass(this: MonthElement, ...names: string[]) { names.forEach(name => this.classes.delete(name)); },
   });
-  view.cards.set(card, { task, path: 'review.md' });
+  const entry = { task: task!, path: 'review.md' };
+  view.cards.set(card, entry);
+  const next = { task: parseTask('- [ ] Next 🛫 2026-12-22 11:00 📅 2026-12-22 12:00', 1)!, path: 'review.md' };
+  const neighbor = new MonthElement();
+  const moves = view.moves = new MovePreview(view.hours, grid, (el: HTMLElement, range: Range) => view.positionCard(el, range));
+  const cards = moves.addDay(date, grid, [entry, next]);
+  const time = { textContent: '10:00–11:00' };
+  Object.assign(card, { querySelector: () => time });
+  for (const block of arrange([entry, next], date, view.hours)) {
+    const element = block.task === task ? card : neighbor;
+    view.positionCard(element, block);
+    cards.set(block.task, { element, block });
+  }
   Object.assign(view, {
     root: { focus() {}, doc: {} }, tooltip: { clear() {} }, scroll: {}, hover: { preview: {} },
     head: { getBoundingClientRect: () => ({ top: 20 }) },
@@ -1688,7 +1716,7 @@ function parallelGripPress(edge: 'start' | 'end' | 'span' = 'span') {
     Object.assign(new Event(type), { isPrimary: true, button: 0, pointerId: 1, pointerType: 'mouse',
       clientX: x, clientY: y + dy, altKey }));
   fire('pointerdown', 350, 0);
-  return { view, card, grid, clip, fire, saved };
+  return { view, card, grid, clip, fire, saved, neighbor, time };
 }
 
 test('week handles preview and save the same nearest half-hour without creating a selection', () => {
@@ -1704,6 +1732,24 @@ test('week handles preview and save the same nearest half-hour without creating 
     fire('pointerup', 350, direction * 16);
     assert.deepEqual(saved, [[edge, { date: '2026-12-22', minute: edge === 'start' ? 570 : 690 }]]);
   }
+});
+
+test('week resizing splits the occupied time as it is dragged and restores it on cancel', () => {
+  const { card, fire, saved, neighbor, time } = parallelGripPress('end');
+  fire('pointermove', 350, 30);
+  assert.equal(time.textContent, '10:00–11:30');
+  assert.equal(card.attrs['--ecn-width'], '50%');
+  assert.equal(neighbor.attrs['--ecn-left'], '50%');
+  assert.equal(neighbor.attrs['--ecn-width'], '50%');
+  fire('pointermove', 350, 4);
+  assert.equal(card.attrs['--ecn-width'], '100%');
+  assert.equal(neighbor.attrs['--ecn-left'], '0%');
+  fire('pointermove', 350, 30);
+  fire('pointercancel', 350, 30);
+  assert.equal(time.textContent, '10:00–11:00');
+  assert.equal(card.attrs['--ecn-width'], '100%');
+  assert.equal(neighbor.attrs['--ecn-width'], '100%');
+  assert.deepEqual(saved, []);
 });
 
 test('a side grip can turn vertically in a neighboring column and resize the original day on release', () => {
@@ -1904,6 +1950,84 @@ test('a delayed month preview belongs to the pointer visit that requested it', a
   assert.equal(previews.length, 1);
 });
 
+function previewTask(text: string, index = 0, slot?: Entry['slot']) {
+  const tasks = parseTasks(text);
+  const task = tasks[index];
+  const body = new MonthElement();
+  const card = {
+    doc: { body }, win: { innerWidth: 1100, innerHeight: 750 },
+    getBoundingClientRect: () => ({ left: 900, right: 1030, top: 100 }),
+    closest: () => null,
+  };
+  const tooltip = new CardTooltip({
+    settings: { taskPrefix: '🎯' },
+    store: { parentOf: (entry: Entry) => tasks.find(t => t.line === entry.task.parentLine) },
+  });
+  tooltip.show(card, { task, path: 'Journal/Release.md', slot }, task.title);
+  return body.findClass('ecn-card-tooltip')!;
+}
+
+test('calendar rings and hover previews count the same active children, including unscheduled work', () => {
+  const text = [
+    '- [ ] Release #project 📅 2026-12-24 %%ecn-tree%%  ',
+    '  First line  ',
+    '  Second line',
+    '    - [x] 🎯 [[Review|Review copy]] #project 🛫 2026-12-24 09:00 📅 2026-12-24 09:30',
+    '    - [-] Removed',
+    '    - [ ] Publish',
+  ].join('\n');
+  const task = parseTasks(text)[0];
+  const view = Object.assign(Object.create(PlannerMonth.prototype), { actions: { title: () => task.title } });
+  const row = view.drawTask(new MonthElement(), { entry: { task, path: 'Release.md' }, start: 540 }, 'em-line');
+  const popup = previewTask(text);
+  for (const el of [row, popup]) assert.equal(el.findClass('ecn-progress-ring').attrs['--ecn-progress'], '50%');
+  assert.equal(popup.findClass('ecn-tooltip-description')?.textContent, 'First line\nSecond line');
+  assert.equal(popup.findClass('ecn-tooltip-tag')?.children[0].textContent, '#project');
+  assert.equal(popup.findClass('ecn-tooltip-source')?.children[1].textContent, 'Release');
+  const [, first, last] = popup.findClass('ecn-tooltip-checklist')!.children;
+  assert.ok(first.classes.has('is-done'));
+  assert.equal(first.findClass('ecn-tooltip-child-name')?.textContent, 'Review copy');
+  assert.equal(first.findClass('ecn-tooltip-child-time')?.textContent, '09:00');
+  assert.equal(last.findClass('ecn-tooltip-child-time')?.textContent, 'Unscheduled');
+  assert.equal(popup.findClass('ecn-tooltip-checklist')?.childElementCount, 3);
+});
+
+test('child previews show the immediate parent and their own notes, without an empty checklist', () => {
+  const text = '- [ ] 🎯 Release #work %%ecn-tree%%\n    - [ ] Notes  \n          Read carefully';
+  const child = previewTask(text, 1);
+  assert.equal(child.findClass('ecn-tooltip-parent')?.children[1].textContent, 'Release');
+  assert.equal(child.findClass('ecn-tooltip-description')?.textContent, 'Read carefully');
+  assert.equal(child.findClass('ecn-tooltip-checklist'), undefined);
+  const ordinary = previewTask('- [ ] Meeting');
+  for (const cls of ['parent', 'description', 'checklist']) assert.equal(ordinary.findClass('ecn-tooltip-' + cls), undefined);
+  assert.equal(previewTask('- [ ] Empty %%ecn-tree%%\n    - [-] Removed').findClass('ecn-progress-ring'), undefined);
+});
+
+test('long previews prioritize open work and keep dates on multi-day parents', () => {
+  const popup = previewTask([
+    '- [ ] Trip 🛫 2026-12-23 📅 2026-12-26 %%ecn-tree%%',
+    '    - [x] Done',
+    '    - [ ] Book 🛫 2026-12-24 10:00 📅 2026-12-24 11:00',
+    '    - [ ] Pack 📅 2026-12-25',
+    '    - [ ] Open 3', '    - [ ] Open 4', '    - [ ] Open 5',
+  ].join('\n'));
+  const items = popup.findClass('ecn-tooltip-checklist')!.children.slice(1, -1);
+  assert.equal(items.length, 4);
+  assert.equal(items[0].findClass('ecn-tooltip-child-name')?.textContent, 'Book');
+  assert.equal(items[0].findClass('ecn-tooltip-child-time')?.textContent, '12/24 10:00');
+  assert.equal(items[1].findClass('ecn-tooltip-child-time')?.textContent, '12/25');
+  assert.equal(popup.findClass('ecn-tooltip-more')?.textContent, '2 more');
+});
+
+test('legacy allocations appear on the summary only and ignore hidden dates', () => {
+  const text = '- [ ] Release 🛫 2026-12-23 📅 2026-12-25 %%ecn-slot 2026-12-24 09:00-10:00 done%% %%ecn-slot 2026-12-26 10:00-11:00%%';
+  const popup = previewTask(text);
+  assert.equal(popup.findClass('ecn-progress-ring')?.attrs['--ecn-progress'], '100%');
+  assert.equal(popup.findClass('ecn-tooltip-child-name')?.textContent, '09:00–10:00');
+  const block = previewTask(text, 0, { date: '2026-12-24', start: 540, end: 600, done: true });
+  assert.equal(block.findClass('ecn-tooltip-checklist'), undefined);
+});
+
 test('replacing the hovered card keeps its pending tooltip and does not restart the timer', () => {
   const timers = new Map<number, { callback: () => void; delay: number }>();
   let id = 0;
@@ -1979,12 +2103,21 @@ class FormNode extends EventTarget {
   }
   setText(value: string) { this.textContent = value; }
   focus() {}
-  matches(selector: string) { return selector.split(', ').includes('.' + this.options.cls); }
+  selectionStart = 0;
+  selectionEnd = 0;
+  setSelectionRange(start: number, end: number) { this.selectionStart = start; this.selectionEnd = end; }
+  setRangeText(text: string, start: number, end: number) {
+    this.value = this.value.slice(0, start) + text + this.value.slice(end);
+    this.setSelectionRange(start + text.length, start + text.length);
+  }
+  matches(selector: string) {
+    return this.options.cls?.split(' ').some(cls => selector.split(', ').includes('.' + cls)) ?? false;
+  }
   empty() { this.children = []; }
   addClass() {}
   toggleClass() {}
-  setAttribute() {}
-  removeAttribute() {}
+  setAttribute(name: string, value: string) { (this.options.attr ??= {})[name] = value; }
+  removeAttribute(name: string) { delete this.options.attr?.[name]; }
 
   constructor(tag: string, options: FormNode['options'] = {}) {
     super();
@@ -2003,6 +2136,53 @@ class FormNode extends EventTarget {
   createSpan(options?: FormNode['options']) { return this.createEl('span', options); }
 }
 
+test('custom completed-task controls scroll and drag up to increase, and only Apply submits', () => {
+  const menu = new FormNode('div');
+  const saved: unknown[] = [];
+  let cancelled = false;
+  const preview = customFilter(menu, {mode:'days',days:14,limit:20}, () => {}, () => { cancelled = true; },
+    (range: unknown) => saved.push(range));
+  preview('2026-12-24', ({days}: {days: number}) => days);
+  const form = menu.children[1] as FormNode & {onsubmit: (e:Event) => void};
+  const field = menu.querySelector('.ecn-count-step')!;
+  const [minus, value, plus] = field.children;
+  const [cancel, apply] = menu.querySelector('.ecn-completion-actions')!.children;
+  assert.deepEqual([minus,plus,cancel,apply].map(node=>node.options.attr?.type),['button','button','button','submit']);
+  const wheel = (deltaY:number) => {
+    const event = Object.assign(new Event('wheel',{cancelable:true}), {deltaY,deltaMode:0});
+    field.dispatchEvent(event);
+    assert.ok(event.defaultPrevented);
+  };
+  wheel(-100);
+  assert.equal(value.value,'15');
+  wheel(100);
+  assert.equal(value.value,'14');
+  const input = Object.assign(value, {setPointerCapture() {}}) as unknown as HTMLInputElement;
+  const pointer = (clientY: number) => ({pointerId:1,button:0,isPrimary:true,clientY}) as PointerEvent;
+  input.onpointerdown!(pointer(90));
+  input.onpointermove!(pointer(66));
+  assert.equal(value.value,'16');
+  input.onpointermove!(pointer(102));
+  assert.equal(value.value,'13');
+  input.onpointerup!(pointer(102));
+  assert.equal(input.onpointermove,null);
+  minus.click();
+  plus.click();
+  cancel.click();
+  assert.equal(cancelled,true);
+  assert.deepEqual(saved,[]);
+  input.value='0';
+  input.oninput!(new Event('input'));
+  assert.ok(apply.disabled);
+  input.value='1';
+  input.oninput!(new Event('input'));
+  wheel(100);
+  assert.ok(minus.disabled);
+  assert.equal(input.value,'1');
+  form.onsubmit(new Event('submit'));
+  assert.deepEqual(saved,[{mode:'days',days:1,limit:20}]);
+});
+
 function clickTaskEditor(container: FormNode, target: FormNode, start = target) {
   for (const [name, node] of [['pointerdown', start], ['click', target]] as const) {
     const event = Object.assign(new Event(name, { cancelable: true }), { button: 0, detail: 1 });
@@ -2011,6 +2191,183 @@ function clickTaskEditor(container: FormNode, target: FormNode, start = target) 
     if (name === 'click') return event.defaultPrevented;
   }
 }
+
+test('linked documents follow all task labels, precede the footer and hide after the last unlink', () => {
+  const task = parseTask('- [ ] Plan %%ecn-doc%% [[Design.md]] %%ecn-doc%% [[Notes.md]]', 0)!;
+  const root = new FormNode('div');
+  const store = { documentFile: (_: Entry, path: string) => ({ path, name: path }) };
+  const dialog = new TaskDialog({}, task, async () => {}, task, undefined,
+    { settings: {}, store, entry: { task, path: 'Daily.md' }, schedule: () => [] });
+  Object.assign(dialog, {containerEl: new FormNode('div'), contentEl: root, modalEl: {addClasses() {}}, setTitle() {}});
+  dialog.onOpen();
+  const form = root.querySelector('.ecn-task-form')!;
+  const tags = form.querySelector('.ecn-task-tags')!;
+  const links = form.querySelector('.ecn-documents')! as FormNode & { hidden: boolean };
+  assert.ok(tags.querySelector('.ecn-tag-custom'));
+  assert.equal(form.children[form.children.indexOf(tags) + 1], links);
+  assert.ok(form.children.indexOf(links) < form.children.indexOf(form.querySelector('.ecn-edit-actions')!));
+  for (const count of [2, 1]) {
+    assert.equal(links.hidden, false);
+    assert.equal(links.querySelector('.ecn-doc-list')!.children.length, count);
+    links.querySelector('.ecn-doc-unlink')!.click();
+  }
+  assert.equal(links.hidden, true);
+  dialog.onClose();
+});
+
+test('new and existing tasks share the writing area and preserve notes when pasting a title and checklist', async () => {
+  const task = parseTasks('- [ ] Draft 🛫 2026-12-23 11:00 📅 2026-12-23 11:45  \n  Notes')[0];
+  for (const existing of [undefined, task]) {
+    const root = new FormNode('div'), container = new FormNode('div');
+    const saved: import('../src/markdown.ts').TaskEdit[] = [];
+    const day = { date: '2026-12-23', minute: null };
+    const dialog = new TaskDialog({}, existing ?? { title:'', status:' ', start: day, end: day },
+      async (edit: typeof saved[number]) => { saved.push(edit); }, existing, undefined,
+      { settings:{}, entry: existing && { task, path:'Tasks.md' }, schedule:()=>[] });
+    Object.assign(dialog, {containerEl:container,contentEl:root,modalEl:{addClasses() {}},setTitle() {},close() {}});
+    dialog.onOpen();
+    const heading = root.querySelector('.ecn-edit-heading')!;
+    const title = heading.querySelector('.ecn-edit-title')!, notes = heading.querySelector('.ecn-edit-description')!;
+    const submit = root.querySelector('.mod-cta')!;
+    assert.equal(submit.disabled, !existing);
+    assert.equal(notes.options.attr?.placeholder, 'Description');
+    assert.equal(clickTaskEditor(container, new FormNode('div', {cls:'modal-bg'})), true);
+    let focused: FormNode | undefined;
+    title.focus = () => { focused = title; };
+    notes.focus = () => { focused = notes; };
+    const key = (key: string, extra = {}) => Object.assign(new Event('keydown',{cancelable:true}),{key,...extra});
+    assert.equal(title.dispatchEvent(key('Enter', {isComposing:true})), true);
+    assert.equal(title.dispatchEvent(key('Enter', {keyCode:229})), true);
+    assert.equal(title.dispatchEvent(key('Enter', {metaKey:true})), true);
+    assert.equal(focused, undefined);
+    title.setSelectionRange(title.value.length, title.value.length);
+    assert.equal(title.dispatchEvent(key('ArrowDown')), false);
+    assert.equal(focused, notes);
+    assert.equal(notes.dispatchEvent(key('Enter')), true);
+    assert.equal(notes.dispatchEvent(key('Backspace')), !!existing);
+    if (existing) assert.equal(notes.dispatchEvent(key('ArrowUp')), false);
+    assert.equal(focused, title);
+    assert.equal(title.selectionStart, title.value.length);
+    assert.equal(title.dispatchEvent(Object.assign(new Event('beforeinput', {cancelable:true}), {inputType:'insertLineBreak'})), false);
+    assert.equal(focused, notes);
+    title.value = '  #Study ';
+    title.dispatchEvent(new Event('input'));
+    assert.equal(submit.disabled, true);
+    title.setSelectionRange(0, title.value.length);
+    const paste = Object.assign(new Event('paste', {cancelable:true}), {
+      clipboardData: { getData: () => 'Plan\r\nDetails\r\n- [ ] Review' },
+    });
+    assert.equal(title.dispatchEvent(paste), false);
+    assert.equal(title.value, 'Plan');
+    assert.equal(submit.disabled, false);
+    assert.equal(notes.value, existing ? 'Details\nNotes' : 'Details');
+    assert.equal(clickTaskEditor(container, heading), false);
+    assert.equal(clickTaskEditor(container, heading.querySelector('.ecn-description-area')!), false);
+    root.children[0].dispatchEvent(new Event('submit',{cancelable:true}));
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(saved.length, 1);
+    assert.equal(existing ? saved[0].editorDescription : saved[0].title, 'Plan');
+    assert.deepEqual(saved[0].continuation, existing ? ['Details','Notes'] : ['Details']);
+    assert.equal(saved[0].children?.length, 1);
+    dialog.onClose();
+  }
+});
+
+test('the full editor keeps its title and each checklist item on one line, and only the description accepts line breaks', async () => {
+  const root = new FormNode('div');
+  const task = parseTasks('- [ ] Draft 🛫 2026-12-23 11:00 📅 2026-12-23 11:45  \n  Notes')[0];
+  const saved: import('../src/markdown.ts').TaskEdit[] = [];
+  const dialog = new TaskDialog({}, task, async (edit: typeof saved[number]) => {saved.push(edit);}, task, undefined,
+    {settings:{}, entry:{task,path:'Tasks.md'}, schedule:()=>[]});
+  Object.assign(dialog, {containerEl:new FormNode('div'),contentEl:root,modalEl:{addClasses() {}},setTitle() {},close() {}});
+  dialog.onOpen();
+  const title = root.querySelector('.ecn-edit-title')!, description = root.querySelector('.ecn-edit-description')!;
+  assert.equal(title.tag,'textarea');
+  assert.equal(title.value,'Draft');
+  assert.equal(description.tag,'textarea');
+  assert.equal(description.value,'Notes');
+  let focused = '';
+  description.focus = () => {focused='notes';};
+  const enter = () => Object.assign(new Event('keydown',{cancelable:true}),{key:'Enter'});
+  assert.equal(title.dispatchEvent(enter()),false);
+  assert.equal(focused,'notes');
+  const text = 'Notes\nSecond paragraph\n- [ ] First\n- [x] Second';
+  description.value = text;
+  Object.assign(description,{selectionStart:text.length});
+  description.dispatchEvent(Object.assign(new Event('input'),{isComposing:true}));
+  assert.equal(description.value,text);
+  description.dispatchEvent(new Event('compositionend'));
+  assert.equal(description.value,'Notes\nSecond paragraph');
+  const list = root.querySelector('.ecn-child-list')!;
+  const inputs = () => list.children.map(c => c.children.find(i=>i.options.attr?.type==='text')!);
+  assert.deepEqual(inputs().map(i=>[i.tag,i.value]),[['input','First'],['input','Second']]);
+  type ChildInput = FormNode & {onkeydown: (event: Event) => void; oninput: () => void};
+  const [a,b] = inputs() as ChildInput[];
+  b.focus = () => {focused='second';};
+  a.onkeydown(enter());
+  assert.equal(focused,'second');
+  assert.equal(inputs().length,2);
+  b.onkeydown(enter());
+  const third = inputs()[2] as ChildInput;
+  third.value='Third';
+  third.oninput();
+  root.children[0].dispatchEvent(new Event('submit',{cancelable:true}));
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(saved.length,1);
+  assert.equal(saved[0].start?.minute,660);
+  assert.deepEqual(saved[0].continuation,['Notes','Second paragraph']);
+  assert.deepEqual(saved[0].children?.map(c=>[c.title,c.status]),[['First',' '],['Second','x'],['Third',' ']]);
+  dialog.onClose();
+});
+
+test('the sidebar arrow toggles the checklist only, leaving title clicks to the full task editor', () => {
+  const panel = new MonthElement();
+  const [task] = parseTasks('- [ ] Parent %%ecn-tree%%  \n  Notes\n    - [x] Done\n    - [ ] Later');
+  const entry = {path:'Draft.md',task};
+  let expanded = false, opened = 0;
+  const rows = createTodoRows({}, panel, {title: () => task.title, openEditor: (value: Entry) => {
+    assert.equal(value,entry);opened++;
+  }}, () => {}, {expanded:()=>expanded,toggle:()=>{expanded=!expanded;}});
+  const row: MonthElement = rows.createRow(panel,'2026-12-24',{entry});
+  const arrow = row.children[0] as MonthElement & { onclick: () => void };
+  assert.ok(arrow.classes.has('ecn-expand-children'));
+  assert.equal(row.children.some(c=>c.attrs.type==='checkbox'),false);
+  assert.equal(row.findClass('ecn-todo-progress')?.textContent,'1/2');
+  arrow.onclick();
+  assert.equal(arrow.attrs['aria-expanded'],'true');
+  arrow.onclick();
+  assert.equal(arrow.attrs['aria-expanded'],'false');
+  assert.equal(opened,0);
+  assert.equal(task.status,' ');
+  assert.equal(row.findClass('ecn-todo-title')!.textContent,'Parent');
+  row.findClass('ecn-todo-title')!.dispatchEvent(new Event('click'));
+  assert.equal(opened,1);
+});
+
+test('consecutive saves follow the promoted task past its siblings without overwriting them', async () => {
+  const note = {path:'Test.md',extension:'md',text:'- [ ] Parent %%ecn-tree%%\n    - [ ] Part\n    - [ ] Stay\n- [ ] Other'};
+  const store = new TaskStore({vault:{
+    getFileByPath:()=>note,cachedRead:async()=>note.text,
+    process:async(file:typeof note,write:(text:string)=>string)=>{file.text=write(file.text);},
+  }},()=>{},()=>({taskPrefix:''}));
+  await store.refresh(note);
+  const [,part] = [...store.vaultEntries()] as Entry[];
+  let saved!: Entry;
+  await store.edit(part,{title:'Part',status:' ',start:null,end:null,continuation:['Detail'],
+    children:[{title:'Verify',status:' ',...timedSchedule('2026-12-24',{start:600,end:640})}]},
+    false,undefined,(entry:Entry)=>{saved=entry;});
+  assert.equal(saved.task.title,'Part');
+  assert.equal(saved.task.parentLine,undefined);
+  assert.equal(saved.task.line,2);
+  await store.edit(saved,{title:'Revised',status:' ',start:saved.task.start,end:saved.task.end,continuation:['New detail']});
+  const [parent,sibling,revised,child,other] = parseTasks(note.text);
+  assert.deepEqual(parent.children,[sibling]);
+  assert.equal(sibling.title,'Stay');
+  assert.equal(revised.title,'Revised');
+  assert.deepEqual(revised.continuation,['New detail']);
+  assert.deepEqual(revised.children,[child]);
+  assert.equal(other.title,'Other');
+});
 
 test('new timed, all-day and pre-labelled tasks accept typing as soon as the host opens the card', () => {
   const start = '2026-12-23';
@@ -2040,38 +2397,146 @@ test('new timed, all-day and pre-labelled tasks accept typing as soon as the hos
     const labelId = attrs?.['aria-labelledby'];
     assert.ok(labelId);
     const label = root.querySelector('.ecn-edit-heading')?.children.find(el => el.options.attr?.id === labelId);
-    assert.equal(label?.options.text, 'Description');
+    assert.equal(label?.options.text, 'Title');
     assert.equal(label?.options.attr?.hidden, '');
     dialog.onClose();
   }
 });
 
-test('a blank click offers the current task name and keeps edits until a choice is made', async () => {
-  const original = parseTask('- [ ] Plan 🛫 2026-12-14 11:00 📅 2026-12-14 11:30', 0)!;
-  const bg = new FormNode('div', { cls: 'modal-bg' });
-  const saves: string[] = [];
+test('label usage counts each task once across the vault, including aliases, children and completed tasks', async () => {
+  const store = new TaskStore({ vault: { cachedRead: async (file: { text: string }) => file.text } },
+    () => {}, () => ({ taskPrefix: '#task' }));
+  const [meeting, marker, study, daily] = defaultLabels(true);
+  const renamed = { name: 'Launch', color: '#505050', aliases: ['Old/Project'] };
+  const load = store.refresh({ path: 'old.md', extension: 'md', text: [
+    '- [ ] #task Plan #meeting #Launch 🛫 2026-12-20 📅 2026-12-24',
+    '    - [x] #task Draft #会议 📅 2026-12-21',
+    '- [ ] #task Nested #meeting/team',
+    '- [ ] #task Plain %% #daily %%',
+    'Notes #daily',
+  ].join('\n') }, 'silent');
+  assert.equal(store.labelUsage([meeting]), undefined);
+  await load;
+  await store.refresh({ path: 'other.md', extension: 'md', text: '- [x] Done #old/PROJECT\n- [ ] No date #study' }, 'silent');
+  assert.equal(store.labelUsage([meeting]), 2);
+  assert.equal(store.labelUsage([renamed]), 2);
+  assert.equal(store.labelUsage([marker, daily]), 0);
+  assert.equal(store.labelUsage([meeting, renamed, study]), 4);
+  store.remove('old.md');
+  assert.equal(store.labelUsage([meeting]), 0);
+});
+
+test('new and existing tasks expose the label choices directly and allow clearing a selection', () => {
+  const existing = parseTask('- [ ] Plan #Study 📅 2026-12-23', 0)!;
+  for (const task of [undefined, existing]) {
+    const root = new FormNode('div');
+    const initial = task ?? { title: '', status: ' ', ...dateSpan('2026-12-23', '2026-12-23') };
+    const dialog = new TaskDialog({}, initial, async () => {}, task, undefined, {
+      settings: { labels: [{ name: 'Study', color: '#42a998' }] }, schedule: () => [],
+    });
+    Object.assign(dialog, { containerEl: new FormNode('div'), contentEl: root, modalEl: { addClasses() {} }, setTitle() {} });
+    dialog.open();
+    const title = root.querySelector('.ecn-edit-title')!;
+    assert.equal(title.selectionStart, title.value.length);
+    assert.equal(root.querySelector('.mod-cta')!.disabled, !task);
+    assert.equal(root.querySelector('.ecn-label-toggle'), null);
+    const tags = root.querySelector('.ecn-task-tags')!;
+    const heading = tags.querySelector('.ecn-field-caption')!;
+    assert.equal(heading.textContent, '');
+    assert.equal(heading.children.length, 1);
+    assert.equal(heading.children[0], tags.querySelector('.ecn-manage-labels'));
+    assert.equal(tags.querySelector('.ecn-tag-options')?.options.attr?.['aria-label'], 'Task label');
+    assert.ok(tags.querySelector('.ecn-tag-custom'));
+    const chip = tags.querySelector('.ecn-tag-chip')!;
+    assert.equal(chip.options.attr?.['aria-pressed'], String(!!task));
+    chip.click();
+    assert.equal(chip.options.attr?.['aria-pressed'], String(!task));
+    dialog.onClose();
+  }
+});
+
+test('the last preset can be removed, confirming only linked labels without changing the edited task', async () => {
+  for (const count of [0, 2]) {
+    const roots: FormNode[] = [];
+    const app = { initModal(modal: { onClose?: () => void }) {
+      const root = new FormNode('div');
+      roots.push(root);
+      Object.assign(modal, {
+        contentEl: root, containerEl: new FormNode('div'), modalEl: { addClass() {}, addClasses() {} },
+        setTitle(text: string) { root.setText(text); }, close() { modal.onClose?.(); },
+      });
+    } };
+    const task = parseTask('- [ ] Plan' + (count ? ' #meeting' : '') + ' 📅 2026-12-23', 0)!;
+    const writes: unknown[] = [], saved: { title: string; replaceTagSuffixes: boolean }[] = [];
+    const dialog = new TaskDialog(app, task, async (draft: typeof saved[number]) => { saved.push(draft); }, task, undefined, {
+      settings: { labels: [defaultLabels(true)[0]] }, schedule: () => [],
+      store: { labelUsage: () => count }, setLabels: async (labels: unknown[]) => { writes.push(labels); },
+    });
+    dialog.open();
+    const root = roots[0];
+    const cross = root.querySelector('.ecn-tag-remove')!;
+    cross.click();
+    if (count) {
+      assert.match(roots[1].children[0].textContent, /2 tasks/);
+      roots[1].querySelector('.modal-button-container')!.children[0].dispatchEvent(new Event('click'));
+      assert.deepEqual(writes, []);
+      assert.equal(root.querySelector('.ecn-tag-chip')!.options.attr?.['aria-pressed'], 'true');
+      cross.click();
+      roots[2].querySelector('.mod-warning')!.dispatchEvent(new Event('click'));
+    } else assert.equal(roots.length, 1);
+    assert.deepEqual(writes, [[]]);
+    assert.equal(root.querySelector('.ecn-tag-chip'), null);
+    assert.ok(root.querySelector('.ecn-tag-custom'));
+    root.querySelector('.ecn-edit-title')!.value = 'Updated';
+    root.querySelector('.ecn-task-form')!.dispatchEvent(new Event('submit'));
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(saved[0].title, task.title);
+    assert.equal(saved[0].replaceTagSuffixes, false);
+  }
+});
+
+function taskEditorPrompts() {
   const prompts: FormNode[] = [];
-  let confirm!: (event: Partial<KeyboardEvent>) => boolean;
+  const shortcuts: Record<string, (event: Partial<KeyboardEvent>) => boolean> = {};
   const app = {
     initModal(modal: { onClose: () => void }) {
       const root = new FormNode('div');
       Object.assign(modal, {
         contentEl: root, containerEl: new FormNode('div'), modalEl: { addClass() {}, addClasses() {} },
-        scope: { register(mods: string[], key: string, fn: typeof confirm) {
-          if (key === 's' && mods[0] === 'Mod') confirm = fn;
+        scope: { register(mods: string[], key: string, fn: typeof shortcuts[string]) {
+          if (mods[0] === 'Mod') shortcuts[key] = fn;
         } }, setTitle(text: string) { root.setText(text); },
         open() { prompts.push(root); }, close() { modal.onClose(); },
       });
     },
   };
-  for (const action of ['ecn-save-discard', 'mod-cta', 'shortcut']) {
+  return { app, prompts, shortcuts };
+}
+
+test('a backdrop click offers the current task name and keeps edits until a choice is made', async () => {
+  const original = parseTask('- [ ] Plan 🛫 2026-12-14 11:00 📅 2026-12-14 11:30', 0)!;
+  const bg = new FormNode('div', { cls: 'modal-bg' });
+  const saves: string[] = [];
+  const { app, prompts, shortcuts } = taskEditorPrompts();
+  for (const action of ['ecn-save-discard', 'mod-cta', 's', 'Enter', 'empty-title']) {
     saves.length = 0;
     const dialog = new TaskDialog(app, original, async (draft: { editorDescription: string }) => {
       saves.push(draft.editorDescription);
     }, original);
     dialog.onOpen();
     const form: FormNode = dialog.contentEl.children[0];
-    const title = form.children[0].children[1].children.find(node => node.tag === 'textarea')!;
+    const title = form.querySelector('.ecn-edit-title')!;
+    if (action === 'empty-title') {
+      title.value = '';
+      title.dispatchEvent(new Event('input'));
+      assert.equal(clickTaskEditor(dialog.containerEl, bg), true);
+      const prompt = prompts.pop()!;
+      assert.equal(prompt.querySelector('.mod-cta')!.disabled, true);
+      prompt.querySelector('.ecn-save-discard')!.click();
+      assert.equal(dialog.contentEl.children.length, 0);
+      assert.equal(saves.length, 0);
+      continue;
+    }
     title.value = 'Updated';
     assert.equal(clickTaskEditor(dialog.containerEl, bg), true);
     clickTaskEditor(dialog.containerEl, bg);
@@ -2085,19 +2550,59 @@ test('a blank click offers the current task name and keeps edits until a choice 
     assert.equal(saves.length, 0);
     clickTaskEditor(dialog.containerEl, bg);
     const next = prompts.pop()!;
-    if (action === 'shortcut') {
+    if (action === 's' || action === 'Enter') {
+      const confirm = shortcuts[action];
       confirm({repeat: true});
       confirm({isComposing: true});
       assert.equal(saves.length, 0);
       assert.equal(confirm({}), false);
     } else next.children[1].children.find(node => node.options.cls === action)!.onclick!();
     await new Promise(resolve => setImmediate(resolve));
-    assert.equal(dialog.contentEl.children.length, 0);
+    assert.equal(dialog.contentEl.children.length, action === 's' ? 1 : 0);
     assert.deepEqual(saves, action === 'ecn-save-discard' ? [] : ['Updated']);
+    if (action === 's') {
+      assert.equal(clickTaskEditor(dialog.containerEl, bg), true);
+      assert.equal(prompts.length, 0);
+      dialog.onClose();
+    }
   }
 });
 
-test('Mod+S keeps editing, saves each revision once and dismisses a clean card without a prompt', async () => {
+test('opening a linked document protects the last unconfirmed subtask until save and exit succeeds', async () => {
+  const { app, prompts, shortcuts } = taskEditorPrompts();
+  const original = parseTask('- [ ] Plan 📅 2026-12-14 %%ecn-doc%% [[Design.md]]', 0)!;
+  const events: string[] = [];
+  const store = {
+    documentFile: () => ({ path: 'Design.md', name: 'Design.md' }),
+    openDocument: async (_: Entry, path: string) => { events.push('open ' + path); },
+  };
+  const dialog = new TaskDialog(app, original, async (draft: {children: {title: string}[]}) => {
+    events.push('save ' + draft.children[0].title);
+    if (events.length === 1) throw new Error('Write failed');
+  }, original, undefined, { settings: {}, entry: { task: original, path: 'test.md' }, store, schedule: () => [] });
+  dialog.onOpen();
+  const form: FormNode = dialog.contentEl.children[0];
+  const input = form.querySelector('.ecn-new-child')!.children.find(n => n.tag === 'input')!;
+  const link = form.querySelector('.ecn-doc-open')!;
+  input.value = 'Review';
+  link.click();
+  prompts.pop()!.querySelector('.ecn-save-keep')!.click();
+  assert.equal(input.value, 'Review');
+  assert.deepEqual(events, []);
+  link.click();
+  prompts.pop()!.querySelector('.mod-cta')!.click();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(events, ['save Review']);
+  assert.equal(dialog.contentEl.children[0], form);
+  link.click();
+  assert.equal(prompts.length, 1);
+  shortcuts.Enter({});
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(events, ['save Review', 'save Review', 'open Design.md']);
+  assert.equal(dialog.contentEl.children.length, 0);
+});
+
+test('Mod+S keeps editing and clicks never dismiss a clean card, even after repeated saves', async () => {
   const root = new FormNode('div'), container = new FormNode('div');
   const original = parseTask('- [ ] Plan 🛫 2026-12-14 11:00 📅 2026-12-14 11:30', 0)!;
   const saves: string[] = [];
@@ -2107,17 +2612,19 @@ test('Mod+S keeps editing, saves each revision once and dismisses a clean card w
   }, original);
   Object.assign(dialog, { containerEl: container, contentEl: root, modalEl: { addClasses() {} },
     setTitle() {}, close() { closed = true; dialog.onClose(); } });
-  let shortcut!: (event: Partial<KeyboardEvent>) => boolean;
+  let shortcut!: (event: Partial<KeyboardEvent>) => boolean, exit!: typeof shortcut;
   dialog.scope.register = (mods: string[], key: string, handler: typeof shortcut) => {
     if (key === 's' && mods?.[0] === 'Mod') shortcut = handler;
+    if (key === 'Enter' && mods?.[0] === 'Mod') exit = handler;
   };
   dialog.onOpen();
   const form = root.children[0];
-  const title = form.children[0].children[1].children.find(node => node.tag === 'textarea')!;
+  const title = form.querySelector('.ecn-edit-title')!;
   const bg = new FormNode('div', { cls: 'modal-bg' });
   title.value = 'Updated';
   title.value = 'Plan';
-  assert.equal(clickTaskEditor(container, bg), false);
+  assert.equal(clickTaskEditor(container, bg), true);
+  assert.equal(closed, false);
   title.value = 'Updated';
   shortcut({ isComposing: true });
   shortcut({ repeat: true });
@@ -2139,13 +2646,17 @@ test('Mod+S keeps editing, saves each revision once and dismisses a clean card w
   shortcut({});
   await new Promise(resolve => setImmediate(resolve));
   assert.deepEqual(saves, ['Updated', 'Updated again']);
-  assert.equal(title.value, 'Updated\nagain');
+  assert.equal(title.value, 'Updated again');
   shortcut({});
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(saves.length, 2);
   assert.equal(closed, false);
-  clickTaskEditor(container, bg);
+  assert.equal(clickTaskEditor(container, bg), true);
+  assert.equal(clickTaskEditor(container, form), false);
+  assert.equal(closed, false);
+  exit({});
   assert.equal(closed, true);
+  assert.equal(saves.length, 2);
 });
 
 test('a failed shortcut save leaves the current draft dirty and retryable', async () => {
@@ -2163,7 +2674,7 @@ test('a failed shortcut save leaves the current draft dirty and retryable', asyn
   };
   dialog.onOpen();
   const form = root.children[0];
-  const title = form.children[0].children[1].children.find(node => node.tag === 'textarea')!;
+  const title = form.querySelector('.ecn-edit-title')!;
   title.value = 'Saved';
   save();
   await new Promise(resolve => setImmediate(resolve));
@@ -2176,8 +2687,9 @@ test('a failed shortcut save leaves the current draft dirty and retryable', asyn
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(attempts, 3);
   assert.equal(form.children.find(n => n.options.cls === 'ecn-error')?.textContent, '');
-  clickTaskEditor(container, new FormNode('div', { cls: 'modal-bg' }));
-  assert.equal(root.children.length, 0);
+  assert.equal(clickTaskEditor(container, new FormNode('div', { cls: 'modal-bg' })), true);
+  assert.equal(root.children[0], form);
+  dialog.onClose();
 });
 
 test('repeated in-place saves edit only the newly inserted duplicate and retain its child rows', async () => {
@@ -2192,7 +2704,8 @@ test('repeated in-place saves edit only the newly inserted duplicate and retain 
   const initial = { title: '', status: ' ', start: {date: day, minute: null}, end: {date: day, minute: null} };
   await store.add({...initial, title: 'Plan'}, '## Agenda');
   const root = new FormNode('div'), container = new FormNode('div');
-  const dialog = new TaskDialog({}, initial, (draft: Draft, onSaved: OnTaskSaved) => store.add(draft, '## Agenda', onSaved),
+  const { app, prompts } = taskEditorPrompts();
+  const dialog = new TaskDialog(app, initial, (draft: Draft, onSaved: OnTaskSaved) => store.add(draft, '## Agenda', onSaved),
     undefined, undefined, { settings: {}, store, schedule: () => [] });
   Object.assign(dialog, { containerEl: container, contentEl: root, modalEl: { addClasses() {} },
     setTitle() {}, close() { dialog.onClose(); } });
@@ -2205,13 +2718,15 @@ test('repeated in-place saves edit only the newly inserted duplicate and retain 
   };
   dialog.onOpen();
   const hero = root.children[0].children[0];
-  const title = hero.children[1].children.find(n => n.tag === 'textarea')!;
+  const title = hero.querySelector('.ecn-edit-title')!;
   const children = hero.children.find(n => n.options.cls === 'ecn-children')!;
   const input = children.children.find(n => n.options.cls === 'ecn-new-child')!.children.find(n => n.tag === 'input')!;
   title.value = 'Plan';
+  title.dispatchEvent(new Event('input'));
   await save();
   assert.deepEqual(parseTasks(note.text).map(t => t.title), ['Plan', 'Plan']);
-  title.value = 'Updated\nplan';
+  title.value = 'Updated plan';
+  hero.querySelector('.ecn-edit-description')!.value = 'First note\nSecond note';
   input.value = 'First';
   await save();
   input.value = 'Second';
@@ -2219,29 +2734,43 @@ test('repeated in-place saves edit only the newly inserted duplicate and retain 
   await save();
   const tasks = parseTasks(note.text);
   assert.deepEqual(tasks.map(t => t.title), ['Plan', 'Updated plan', 'First', 'Second']);
-  assert.equal(title.value, 'Updated\nplan');
+  assert.equal(title.value, 'Updated plan');
+  assert.deepEqual(tasks[1].continuation, ['First note', 'Second note']);
   assert.equal(tasks[1].children?.length, 2);
   assert.ok(note.text.endsWith('\r\n\r\n## Next'));
-  clickTaskEditor(container, new FormNode('div', { cls: 'modal-bg' }));
+  const bg = new FormNode('div', { cls: 'modal-bg' });
+  assert.equal(clickTaskEditor(container, bg), true);
+  assert.equal(root.children.length, 1);
+  assert.equal(prompts.length, 0);
+  input.value = 'Third';
+  assert.equal(clickTaskEditor(container, bg), true);
+  assert.equal(prompts.length, 1);
+  prompts.pop()!.querySelector('.ecn-save-discard')!.click();
   assert.equal(root.children.length, 0);
+  assert.deepEqual(parseTasks(note.text).map(t => t.title), ['Plan', 'Updated plan', 'First', 'Second']);
 });
 
-test('blank clicks save added subtasks once, including text not confirmed with Enter', async () => {
+test('added subtasks stay in the editor and outside clicks ask before writing even without Enter', async () => {
   const root = new FormNode('div');
   const container = new FormNode('div');
   const original = parseTask('- [ ] Plan 🛫 2026-12-14 📅 2026-12-15', 0)!;
   const saves: string[][] = [];
   let closed = false;
-  const dialog = new TaskDialog({}, original, async (draft: {children: {title: string}[]}) => {
+  const { app, prompts } = taskEditorPrompts();
+  const dialog = new TaskDialog(app, original, async (draft: {children: {title: string}[]}) => {
     saves.push(draft.children.map(item => item.title));
     if (saves.length === 1) throw new Error('Write failed');
   }, original, undefined, { settings: {}, entry: { task: original, path: 'test.md' }, schedule: () => [] });
   Object.assign(dialog, { containerEl: container, contentEl: root, modalEl: { addClasses() {} },
     setTitle() {}, close() { closed = true; dialog.onClose(); } });
+  let exit!: (event: Partial<KeyboardEvent>) => boolean;
+  dialog.scope.register = (mods: string[], key: string, handler: typeof exit) => {
+    if (key === 'Enter' && mods?.[0] === 'Mod') exit = handler;
+  };
   dialog.onOpen();
   const form = root.children[0];
-  const hero = form.children.find(n => n.options.cls === 'ecn-edit-card')!;
-  const line = hero.children.find(n => n.options.cls === 'ecn-children')!.children.find(n => n.options.cls === 'ecn-new-child')!;
+  const hero = form.querySelector('.ecn-edit-card')!;
+  const line = hero.querySelector('.ecn-new-child')!;
   const input = line.children.find(n => n.tag === 'input')!;
   const bg = new FormNode('div', {cls: 'modal-bg'});
   const click = (target: FormNode, start = target) => clickTaskEditor(container, target, start);
@@ -2250,23 +2779,42 @@ test('blank clicks save added subtasks once, including text not confirmed with E
   input.value = 'First';
   line.children.find(n => n.tag === 'button')!.onclick!();
   input.value = 'Second';
-  click(input);
+  for (const target of [input, line, hero, form, root, form.querySelector('.ecn-child-list')!,
+    form.querySelector('.ecn-child-row')!, form.querySelector('.ecn-task-tags')!, form.querySelector('.ecn-edit-actions')!]) {
+    assert.equal(click(target), false);
+  }
   click(bg, input);
   form.picking = true;
   click(bg);
   form.picking = false;
-  await Promise.resolve();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(prompts.length, 0);
+  assert.equal(closed, false);
+  assert.equal(input.value, 'Second');
+  assert.equal(click(bg), true);
+  assert.equal(prompts.length, 1);
+  prompts.pop()!.querySelector('.ecn-save-keep')!.click();
+  assert.equal(input.value, 'Second');
+  assert.equal(closed, false);
   assert.deepEqual(saves, []);
-  click(hero);
   click(bg);
+  prompts.pop()!.querySelector('.mod-cta')!.click();
   await new Promise(resolve => setImmediate(resolve));
   assert.deepEqual(saves, [['First', 'Second']]);
   assert.equal(closed, false);
   assert.equal(form.children.find(n => n.options.cls === 'ecn-error')?.textContent, 'Write failed');
   click(bg);
+  assert.equal(prompts.length, 1);
+  prompts.pop()!.querySelector('.ecn-save-keep')!.click();
+  exit({repeat: true});
+  exit({isComposing: true});
+  exit({keyCode: 229});
+  assert.equal(saves.length, 1);
+  input.value = 'Third';
+  exit({});
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(closed, true);
-  assert.deepEqual(saves, [['First', 'Second'], ['First', 'Second']]);
+  assert.deepEqual(saves, [['First', 'Second'], ['First', 'Second', 'Third']]);
 });
 
 test('the task card uses the existing time picker without changing status, creation or scheduled dates', async () => {
@@ -2304,6 +2852,76 @@ test('the task card uses the existing time picker without changing status, creat
   assert.equal(written, raw.replace('10:00', '10:45'));
 });
 
+function previewCard() {
+  const time = { textContent: '' };
+  return Object.assign(new MonthElement(), {
+    time, isConnected: false, appendChild() {}, remove() { this.removed = true; }, removed: false,
+    querySelector: (selector: string) => selector === '.ecn-card-time' ? time : null,
+  });
+}
+
+test('a week move reflows both dates, reuses a snapped preview and restores the old lanes', () => {
+  const { view, grid } = parallelSelectionView();
+  const from = '2026-12-22', to = '2026-12-23';
+  const entries = (date: string) => [0, 1].map(line => ({
+    path: date + '.md', task: parseTask(`- [ ] Meeting 🛫 ${date} 10:00 📅 ${date} 11:00`, line)!,
+  }));
+  const moves = view.moves = new MovePreview(view.hours, grid, (el: HTMLElement, range: Range) => view.positionCard(el, range));
+  function column(date: string) {
+    const header = new MonthElement(), copies: ReturnType<typeof previewCard>[] = [];
+    const lanes = Object.assign(new MonthElement(), { appendChild: (el: ReturnType<typeof previewCard>) => copies.push(el) });
+    const tasks = entries(date);
+    const cards = moves.addDay(date, lanes, tasks, header, 540);
+    const elements = arrange(tasks, date, view.hours).map(block => {
+      const element = Object.assign(new MonthElement(), {
+        cloneNode: previewCard, querySelector: () => ({ cloneNode: () => ({}) }),
+      });
+      cards.set(block.task, { element, block });
+      return element;
+    });
+    return { header, copies, elements, tasks };
+  }
+  const source = column(from), dest = column(to);
+  const card = { entry: source.tasks[0], el: source.elements[0] };
+  const drop = { date: to, range: { start: 600, end: 660 } };
+  view.previewMove(card, drop);
+  view.previewMove(card, drop);
+  assert.equal(dest.copies.length, 1);
+  assert.equal(source.elements[1].attrs['--ecn-width'], '100%');
+  assert.ok(dest.header.classes.has('ep-move-target'));
+  assert.deepEqual(dest.elements.map(el => el.attrs['--ecn-width']), [100 / 3 + '%', 100 / 3 + '%']);
+  assert.equal(dest.copies[0].attrs['--ecn-left'], '0%');
+  assert.equal(dest.copies[0].attrs['--ecn-width'], 100 / 3 + '%');
+  assert.equal(card.entry.task.start!.date, from);
+  view.previewMove(card, { date: to, range: { start: 660, end: 720 } });
+  assert.equal(dest.copies[0].attrs['--ecn-width'], '100%');
+  assert.equal(dest.elements[0].attrs['--ecn-width'], '50%');
+  moves.clear();
+  assert.ok(!dest.header.classes.has('ep-move-target') && dest.copies[0].removed);
+  assert.equal(source.elements[1].attrs['--ecn-width'], '50%');
+  assert.equal(source.elements[1].attrs['--ecn-left'], '50%');
+});
+
+test('a week move across midnight draws each visible day segment and removes the second when leaving it', () => {
+  const { view, grid } = parallelSelectionView();
+  const hours = view.host.settings.range = { start: 0, end: 1440 };
+  const moves = view.moves = new MovePreview(hours, grid, (el: HTMLElement, range: Range) => view.positionCard(el, range));
+  const copies: ReturnType<typeof previewCard>[] = [];
+  for (const date of ['2026-12-22', '2026-12-23']) {
+    const lanes = Object.assign(new MonthElement(), { appendChild: (el: ReturnType<typeof previewCard>) => copies.push(el) });
+    moves.addDay(date, lanes, []);
+  }
+  const entry = { path: 'night.md', task: parseTask('- [ ] Night 🛫 2026-12-20 23:30 📅 2026-12-21 00:30', 0)! };
+  const el = { cloneNode: previewCard, querySelector: () => ({ cloneNode: () => ({}) }) };
+  view.previewMove({ entry, el }, { date: '2026-12-22', range: { start: 1410, end: 1470 } });
+  assert.deepEqual(copies.map(copy => copy.time.textContent), ['23:30–24:00', '00:00–00:30']);
+  assert.ok(copies[0].classes.has('continues-after') && copies[1].classes.has('continues-before'));
+  view.previewMove({ entry, el }, { date: '2026-12-22', range: { start: 1380, end: 1440 } });
+  assert.ok(copies[1].removed && !copies[0].classes.has('continues-after'));
+  moves.clear();
+  assert.ok(copies[0].removed);
+});
+
 function fixture() {
   const day = '2026-12-16';
   const task = parseTask(`- [ ] Target 🛫 ${day} 13:45 📅 ${day} 14:45`, 0);
@@ -2325,14 +2943,17 @@ function fixture() {
   function makeCard(left: number, right: number, top: number, bottom: number) {
     const classes = new Set<string>();
     const properties = new Map<string, string>();
+    const time = { textContent: '' };
     const card = {
-      classes, properties, win,
+      classes, properties, win, time,
+      cloneNode: previewCard,
+      querySelector: (selector: string) => selector === '.ecn-card-time' ? time : { cloneNode: () => ({}) },
       isConnected: true,
       style: { setProperty: (property: string, value: string) => properties.set(property, value) },
       dataset: {} as { edge?: string; boundary?: 'start' | 'end' },
       closest: () => card,
       addClass: (value: string) => classes.add(value),
-      removeClass: (value: string) => classes.delete(value),
+      removeClass: (...values: string[]) => values.forEach(value => classes.delete(value)),
       toggleClass: (value: string, enabled: boolean) => enabled ? classes.add(value) : classes.delete(value),
       setAttribute: () => {}, removeAttribute: () => {},
       setPointerCapture: () => {}, hasPointerCapture: () => false,
@@ -2345,6 +2966,7 @@ function fixture() {
   const third = makeCard(50, 200, 885, 945);
   const grid = { dataset: {}, closest: () => null };
   const gutter = { ...grid, getBoundingClientRect: () => ({ left: 8 }) };
+  const copies: ReturnType<typeof previewCard>[] = [];
   const overlays: Array<{ textContent: string; removed: boolean }> = [];
   let hit: typeof card | typeof grid | null = grid;
   const doc = Object.assign(new EventTarget(), { elementFromPoint: () => hit });
@@ -2353,6 +2975,7 @@ function fixture() {
     setPointerCapture: () => {}, hasPointerCapture: () => false,
     clientLeft: 1,
     getBoundingClientRect: () => ({ left: 49, right: 201, top: 510, bottom: 1320 }),
+    appendChild: (copy: ReturnType<typeof previewCard>) => copies.push(copy),
     createDiv() {
       const overlay = { textContent: '', removed: false, style: { setProperty() {} },
         createSpan() { return this; }, remove() { this.removed = true; } };
@@ -2387,6 +3010,13 @@ function fixture() {
     drawPreview: (range?: Range) => previewed.push(range),
     newTask: (range: Range) => created.push(range),
   });
+  const axis = { createDiv: () => Object.assign(new MonthElement(), { remove() {} }) };
+  const moves = timeline.moves = new MovePreview(timeline.host.settings.range, axis, (node: MonthElement, range: Range) => {
+    if (!node.classes.has('ecn-move-copy')) previewed.push({ start: range.start, end: range.end });
+    timeline.positionCard(node, range);
+  });
+  const cards = moves.addDay(day, plane, [entry, parallel, after]);
+  for (const [element, block] of timeline.cardMap) cards.set(block.task, { element, block });
   const pointer = (clientY: number, overrides: Partial<Omit<PointerEvent, 'target'>> & { target?: typeof card | typeof grid } = {}) => ({
     target: card, pointerId: 1, isPrimary: true, button: 0, buttons: 1, clientX: 70, clientY,
     metaKey: false, ctrlKey: false, altKey: false, pointerType: 'mouse', preventDefault: () => {}, stopPropagation: () => {},
@@ -2398,7 +3028,7 @@ function fixture() {
     doc.dispatchEvent(event);
     return event;
   };
-  return { timeline, entry, pointer, dispatch, writes, created, previewed, grid, gutter, card, second, third, overlays, resizeTips, classes: card.classes, setHit: (node: typeof card | typeof grid | null) => hit = node,
+  return { timeline, entry, pointer, dispatch, writes, created, previewed, grid, gutter, card, second, third, copies, overlays, resizeTips, classes: card.classes, setHit: (node: typeof card | typeof grid | null) => hit = node,
     fireHold: () => [...timers.values()].forEach((body) => body()) };
 }
 
@@ -2441,8 +3071,51 @@ test('Alt after starting an edge drag switches to five-minute steps and updates 
   assert.ok(resizeTips[0].removed);
 });
 
+test('stretching the right-hand task previews the saved column order and restores all lanes on Escape', () => {
+  const { timeline, pointer, card, second, third, writes } = fixture();
+  second.dataset.edge = 'end';
+  second.time.textContent = '13:45–14:30';
+  timeline.startPointer(pointer(869, { target: second }));
+  timeline.movePointer(pointer(916));
+  assert.equal(second.time.textContent, '13:45–15:15');
+  assert.equal(second.properties.get('--ecn-left'), '0%');
+  assert.equal(card.properties.get('--ecn-left'), '50%');
+  assert.equal(third.properties.get('--ecn-left'), '50%');
+  for (const el of [card, second, third]) assert.equal(el.properties.get('--ecn-width'), '50%');
+  assert.equal(timeline.cardMap.get(second).task.end.minute, 870);
+  assert.equal(second.classes.has('ecn-resizing'), true);
+  timeline.movePointer(pointer(885));
+  assert.equal(third.properties.get('--ecn-width'), '100%', 'touching endpoints do not overlap');
+  assert.equal(second.properties.get('--ecn-left'), '50%');
+  timeline.movePointer(pointer(916));
+  timeline.cancelOnEscape({key:'Escape', preventDefault() {}, stopPropagation() {}});
+  assert.equal(third.properties.get('--ecn-width'), '100%');
+  assert.equal(second.properties.get('--ecn-left'), '50%');
+  assert.equal(second.time.textContent, '13:45–14:30');
+  assert.equal(second.classes.has('ecn-resizing'), false);
+  timeline.endPointer(pointer(916));
+  assert.deepEqual(writes, []);
+});
+
+test('resizing upwards into two tasks previews three columns, then shrinks back to two', () => {
+  const { timeline, pointer, card, second, third, writes } = fixture();
+  third.dataset.edge = 'start';
+  timeline.startPointer(pointer(886, { target: third }));
+  timeline.movePointer(pointer(840));
+  for (const el of [card, second, third]) assert.equal(el.properties.get('--ecn-width'), 100 / 3 + '%');
+  assert.equal(third.properties.get('--ecn-left'), 200 / 3 + '%');
+  timeline.movePointer(pointer(870));
+  assert.equal(third.properties.get('--ecn-left'), '50%');
+  assert.equal(third.properties.get('--ecn-width'), '50%');
+  assert.equal(writes.length, 0);
+  timeline.endPointer(pointer(870));
+  assert.equal(writes.length, 1);
+  assert.equal(writes[0].start.minute, 870);
+  assert.equal(writes[0].end.minute, 945);
+});
+
 test('a resize keeps the dragged geometry while saving and restores it if the write fails', async () => {
-  const { timeline, pointer, entry, card, resizeTips } = fixture();
+  const { timeline, pointer, entry, card, third, resizeTips } = fixture();
   card.dataset.edge = 'end';
   timeline.positionCard(card, entry);
   const original = card.properties.get('--ecn-bottom');
@@ -2455,6 +3128,7 @@ test('a resize keeps the dragged geometry while saving and restores it if the wr
   assert.notEqual(preview, original);
   timeline.endPointer(pointer(910));
   assert.equal(card.properties.get('--ecn-bottom'), preview);
+  assert.equal(third.properties.get('--ecn-width'), '50%');
   assert.ok(resizeTips[0].removed);
 
   timeline.startPointer(pointer(910));
@@ -2462,6 +3136,7 @@ test('a resize keeps the dragged geometry while saving and restores it if the wr
   rejectWrite(new Error('Synthetic write failure'));
   await new Promise<void>((resolve) => setImmediate(resolve));
   assert.equal(card.properties.get('--ecn-bottom'), original);
+  assert.equal(third.properties.get('--ecn-width'), '100%');
 });
 
 test('the menu move previews the snapped start, cancels with Escape and writes only on click', () => {
@@ -2586,6 +3261,24 @@ test('Alt release cancels an incomplete hold but keeps an armed move available',
   timeline.endPointer(pointer(870));
   assert.deepEqual(writes.map(({ start, end }) => [start.minute, end.minute]), [[855, 915]]);
   assert.deepEqual(created, []);
+});
+
+test('moving a sidebar task into two parallel tasks previews three lanes through saving and rolls back on failure', async () => {
+  const { timeline, pointer, card, second, third, copies, writes } = fixture();
+  let reject!: () => void;
+  timeline.host.store.update = () => new Promise((_, fail) => { reject = () => fail(new Error('Write failed')); });
+  timeline.startPointer(pointer(900, { target: third, metaKey: true }));
+  timeline.movePointer(pointer(840, { metaKey: true }));
+  for (const el of [card, second]) assert.equal(el.properties.get('--ecn-width'), 100 / 3 + '%');
+  assert.equal(copies[0].attrs['--ecn-width'], 100 / 3 + '%');
+  assert.equal(copies[0].attrs['--ecn-left'], 100 / 3 + '%');
+  assert.equal(writes.length, 0);
+  timeline.endPointer(pointer(840, { metaKey: true }));
+  assert.ok(third.classes.has('ecn-move-pending') && !copies[0].removed);
+  reject();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.ok(!third.classes.has('ecn-move-pending') && copies[0].removed);
+  for (const el of [card, second]) assert.equal(el.properties.get('--ecn-width'), '50%');
 });
 
 test('dragging a task out of the grid clears the preview and discards the move', () => {
@@ -2775,8 +3468,9 @@ test('dragging from empty time still creates a range with tasks selected', () =>
   assert.equal(created.length, 1);
 });
 
-test('only a selected card offers two groups of batch actions, with the same targets for either card', async () => {
-  const { timeline, pointer, card, second, third, grid } = fixture();
+function taskMenuFixture() {
+  const context = fixture();
+  const { timeline, card } = context;
   const win = Object.assign(new EventTarget(), { matchMedia: () => ({ matches: true }) });
   const body = new MonthElement();
   const doc = Object.assign(timeline.plane.doc, { defaultView: win, body });
@@ -2784,25 +3478,47 @@ test('only a selected card offers two groups of batch actions, with the same tar
   body.createDiv = options => Object.assign(body.createEl('div', options), {
     getBoundingClientRect: () => ({ height: 100, width: 120 }), remove() {},
   });
+  timeline.app = { workspace: { getActiveFile: () => null } };
+  const open = (target: typeof card, metaKey = false) => {
+    timeline.taskMenu(timeline.cardMap.get(target), { button: 2, clientX: 80, clientY: 80, metaKey });
+    return body.children.at(-1)!.children;
+  };
+  const labels = (groups: MonthElement[]) => groups.map(group => group.children.map(item =>
+    item.findClass('ecn-task-menu-label')!.textContent));
+  return { ...context, doc, open, labels };
+}
+
+test('the last action in both single-task menus opens the source even without an active document', () => {
+  const { timeline, card, third, open, labels, writes } = taskMenuFixture();
+  const opened: Entry[] = [];
+  timeline.host.store.open = async (entry: Entry) => { opened.push(entry); };
+  for (const target of [card, third]) {
+    const groups = open(target, target === third);
+    const items = labels(groups).flat();
+    assert.equal(items.at(-1), 'Open source document');
+    assert.equal(items.indexOf('Open source document'), items.length - 1);
+    groups.at(-1)!.children.at(-1)!.dispatchEvent(new Event('click'));
+  }
+  assert.deepEqual(opened, [timeline.cardMap.get(card), timeline.cardMap.get(third)]);
+  assert.deepEqual(writes, []);
+});
+
+test('only a selected card offers two groups of batch actions, with the same targets for either card', async () => {
+  const { timeline, pointer, card, second, third, grid, doc, open, labels } = taskMenuFixture();
   const calls: unknown[] = [];
   timeline.host.store.statusTogether = async (entries: { task: { title: string } }[], status: string) => {
     calls.push([status, entries.map(entry => entry.task.title)]);
     return entries.length;
   };
-  const open = (target: typeof card) => {
-    timeline.taskMenu(timeline.cardMap.get(target), { button: 2, clientX: 80, clientY: 80 });
-    return body.children.at(-1)!.children;
-  };
-  const labels = (groups: MonthElement[]) => groups.map(group => group.children.map(item =>
-    item.findClass('ecn-task-menu-label')!.textContent));
   for (const target of [card, second]) {
     timeline.toggleSelection(timeline.cardMap.get(target));
   }
   const single = open(third);
-  assert.deepEqual(labels(single), [['Complete task', 'Delete task', 'Edit task'], ['Link to Pomodoro']]);
+  assert.deepEqual(labels(single), [['Complete task', 'Delete task', 'Edit task'], ['Link current document', 'Link to Pomodoro', 'Open source document']]);
+  assert.equal((single[1].children[0] as MonthElement & {disabled: boolean}).disabled, true);
   let linked: unknown;
   timeline.host.linkFocus = (entry: unknown) => { linked = entry; };
-  single[1].children[0].dispatchEvent(new Event('click'));
+  single[1].children[1].dispatchEvent(new Event('click'));
   assert.equal(linked, timeline.cardMap.get(third));
   const expected = [['Complete task', 'Undo completion'], ['Delete task']];
   assert.deepEqual(labels(open(card)), expected);
@@ -2933,8 +3649,8 @@ test('batch cancellation is available only for time blocks and preserves their p
   assert.deepEqual(result, [entries, 'selected']);
 });
 
-test('Command clicks toggle individual cards and dragging a selected card moves the set', () => {
-  const { timeline, pointer, writes, created, card, second, third, overlays } = fixture();
+test('Command clicks toggle individual cards and dragging a selected card moves the set', async () => {
+  const { timeline, pointer, writes, created, card, second, third, copies } = fixture();
   const select = (target: typeof card, y: number) => {
     timeline.startPointer(pointer(y, { target, metaKey: true }));
     timeline.endPointer(pointer(y, { target, metaKey: true }));
@@ -2954,10 +3670,11 @@ test('Command clicks toggle individual cards and dragging a selected card moves 
   timeline.startPointer(pointer(900, { target: third, metaKey: true }));
   timeline.movePointer(pointer(948, { target: third, metaKey: true }));
   assert.deepEqual([...timeline.clicks.keys()], [second]);
-  assert.deepEqual(overlays.map(({ textContent }) => textContent), ['14:30 – 15:30', '15:30 – 16:30']);
+  assert.deepEqual(copies.map(copy => copy.time.textContent), ['14:30–15:30', '15:30–16:30']);
   timeline.endPointer(pointer(948, { target: third, metaKey: true }));
   assert.deepEqual(writes.map(({ start, end }) => [start.minute, end.minute]), [[870, 930], [930, 990]]);
-  assert.ok(overlays.every(({ removed }) => removed));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.ok(copies.every(({ removed }) => removed));
   assert.deepEqual(created, []);
 });
 
@@ -2978,9 +3695,9 @@ test('the left gutter selects intersecting cards and a plain drag moves all sele
   assert.deepEqual(writes.map(({ start, end }) => [start.minute, end.minute]), [[855, 915], [855, 900], [915, 975]]);
 });
 
-test('selected tasks drag immediately with or without Alt, keeping gaps through modifier release and drop', () => {
+test('selected tasks drag immediately with or without Alt, keeping gaps through modifier release and drop', async () => {
   for (const release of ['before press', 'before drag', 'during drag', 'after drop']) {
-    const { timeline, pointer, writes, created, card, second, third, overlays } = fixture();
+    const { timeline, pointer, writes, created, card, second, third, copies } = fixture();
     for (const target of [second, third]) {
       const click = pointer(target === second ? 850 : 890, { target, altKey: true });
       timeline.startPointer(click);
@@ -2989,31 +3706,33 @@ test('selected tasks drag immediately with or without Alt, keeping gaps through 
     timeline.startPointer(pointer(900, { target: third, altKey: release !== 'before press' }));
     if (release === 'before drag') timeline.releaseModifier({ key: 'Alt' });
     timeline.movePointer(pointer(932, { altKey: release === 'during drag' || release === 'after drop' }));
-    assert.deepEqual(overlays.map(({ textContent }) => textContent), ['14:15 – 15:00', '15:15 – 16:15']);
+    assert.deepEqual(copies.map(copy => copy.time.textContent), ['14:15–15:00', '15:15–16:15']);
     assert.ok(!card.classes.has('is-move-source') && second.classes.has('is-move-source') && third.classes.has('is-move-source'));
     if (release === 'during drag') timeline.releaseModifier({ key: 'Alt' });
     assert.equal(writes.length, 0);
     timeline.endPointer(pointer(945, { altKey: release === 'after drop' }));
     assert.deepEqual(writes.map(({ title, start, end }) => [title, start.minute, end.minute]),
       [['Sibling', 870, 915], ['Next', 930, 990]]);
-    assert.ok(overlays.every(overlay => overlay.removed));
+    await new Promise(resolve => setImmediate(resolve));
+    assert.ok(copies.every(overlay => overlay.removed));
     assert.deepEqual(created, []);
   }
 });
 
-test('direct selection dragging clamps as a group and discards a drop outside or after Escape', () => {
+test('direct selection dragging clamps as a group and discards a drop outside or after Escape', async () => {
   for (const action of ['drop', 'outside', 'escape']) {
-    const { timeline, pointer, writes, created, card, third, overlays, setHit } = fixture();
+    const { timeline, pointer, writes, created, card, third, copies, setHit } = fixture();
     for (const target of [card, third]) timeline.toggleSelection(timeline.cardMap.get(target));
     timeline.startPointer(pointer(840));
     timeline.movePointer(pointer(1300));
-    assert.deepEqual(overlays.map(({ textContent }) => textContent), ['20:00 – 21:00', '21:00 – 22:00']);
+    assert.deepEqual(copies.map(copy => copy.time.textContent), ['20:00–21:00', '21:00–22:00']);
     if (action === 'outside') setHit(null);
     if (action === 'escape') timeline.cancelOnEscape({ key: 'Escape', preventDefault() {}, stopPropagation() {} });
     timeline.endPointer(pointer(1300));
     assert.deepEqual(writes.map(({ start, end }) => [start.minute, end.minute]),
       action === 'drop' ? [[1200, 1260], [1260, 1320]] : []);
-    assert.ok(overlays.every(overlay => overlay.removed));
+    await new Promise(resolve => setImmediate(resolve));
+    assert.ok(copies.every(overlay => overlay.removed));
     assert.ok(card.classes.has('is-selected') && third.classes.has('is-selected'));
     assert.deepEqual(created, []);
   }
@@ -3102,6 +3821,32 @@ test('moving from the open grid onto a card or outside clears the previous previ
   setHit(null);
   timeline.showHoverSlot(pointer(883, { buttons: 0 }));
   assert.deepEqual(previewed, [{ start: 870, end: 885 }, undefined, { start: 870, end: 885 }, undefined]);
+});
+
+test('a fractional pointer drift across either boundary preserves the on-screen slot on a downward drag', () => {
+  for (const at of [794.8, 810.4]) {
+    const { timeline, pointer, created, grid, previewed } = fixture();
+    const range = { start: 795, end: 810 };
+    timeline.hoveredSlot = { range, scrollTop: 0 };
+    timeline.startPointer(pointer(at, { target: grid }));
+    assert.deepEqual(previewed.at(-1), range);
+    timeline.movePointer(pointer(850, { target: grid }));
+    assert.deepEqual(previewed.at(-1), { start: 795, end: 855 });
+    timeline.endPointer(pointer(852, { target: grid }));
+    assert.deepEqual(created, [{ start: 795, end: 855 }]);
+  }
+});
+
+test('dragging down after a card hold extends the shown quarter hour instead of rounding away its start', () => {
+  const { timeline, pointer, fireHold, previewed, created, writes } = fixture();
+  timeline.startPointer(pointer(836));
+  fireHold();
+  assert.deepEqual(previewed.at(-1), { start: 825, end: 840 });
+  timeline.movePointer(pointer(868));
+  assert.deepEqual(previewed.at(-1), { start: 825, end: 870 });
+  timeline.endPointer(pointer(868));
+  assert.deepEqual(created, [{ start: 825, end: 870 }]);
+  assert.deepEqual(writes, []);
 });
 
 test('pressing at a slot boundary keeps the already displayed hover range as the drag anchor', () => {
@@ -3292,6 +4037,7 @@ test('rescheduling resolves all task lines before writing and rolls back if a la
   const original = [first.text, second.text];
   let fail = true;
   let firstWrites = 0;
+  let refreshes = 0;
   const store = new TaskStore({ vault: {
     getFileByPath: (path: string) => [first, second].find((file) => file.path === path),
     read: async (file: typeof first) => file.text,
@@ -3300,9 +4046,10 @@ test('rescheduling resolves all task lines before writing and rolls back if a la
       if (file === second && fail) throw new Error('Cannot save second note');
       if (file === first) firstWrites++;
       file.text = change(file.text);
+      await store.refresh(file);
       return file.text;
     },
-  } }, () => {});
+  } }, () => { refreshes++; });
   const updates = [first, second].flatMap((file) => file.text.split(/\r?\n/).map((raw, line) => {
     const task = parseTask(raw, line)!;
     const draft = { title: task.title, status: task.status,
@@ -3312,6 +4059,7 @@ test('rescheduling resolves all task lines before writing and rolls back if a la
 
   await assert.rejects(store.moveTogether(updates), /Cannot save second note/);
   assert.deepEqual([first.text, second.text], original);
+  assert.equal(store.history.undo, undefined);
   assert.equal(firstWrites, 2);
 
   fail = false;
@@ -3319,6 +4067,156 @@ test('rescheduling resolves all task lines before writing and rolls back if a la
   assert.equal(first.text, `${source('14:00', '15:00')}\r\n${source('15:00', '16:00')}`);
   assert.equal(second.text, source('16:00', '17:00'));
   assert.equal(firstWrites, 3);
+  assert.equal(refreshes, 2);
+  const moved = [first.text, second.text];
+  fail = true;
+  await assert.rejects(store.replaySchedule(false), /Cannot save second note/);
+  assert.deepEqual([first.text, second.text], moved);
+  assert.equal(store.history.redo, undefined);
+  fail = false;
+  await store.replaySchedule(false);
+  assert.deepEqual([first.text, second.text], original);
+  assert.equal(store.history.undo, undefined);
+  await store.replaySchedule(true);
+  assert.deepEqual([first.text, second.text], moved);
+  assert.equal(refreshes, 5);
+  second.text += ' edited';
+  await assert.rejects(store.replaySchedule(false));
+  assert.equal(first.text, moved[0]);
+  assert.equal(second.text, moved[1] + ' edited');
+});
+
+function historyStore(text: string) {
+  const note = { path: 'test.md', extension: 'md', text };
+  const settings = { allDayOrder: {} as Record<string,string[]> };
+  const store = new TaskStore({ vault: {
+    getFileByPath: () => note, cachedRead: async () => note.text, read: async () => note.text,
+    async process(_file: unknown, edit: (s: string) => string) { note.text = edit(note.text); },
+  } }, () => {}, () => settings, async (date: string, keys: string[]) => { settings.allDayOrder[date] = keys; });
+  const entry = (i = 0) => ({ path:note.path, task:parseTasks(note.text)[i] });
+  return {store, note, entry, settings};
+}
+
+test('sidebar moves, resizes, date-only conversion and drawer scheduling share a linear history', async () => {
+  const day = '2026-12-22';
+  const initial = '- [ ] Review 🛫 2026-12-22 09:00 📅 2026-12-22 10:00  \r\n      details\r\n\r\nAfter';
+  const {store, note, entry} = historyStore(initial);
+  const draft = { title:'Review', status:' ', ...timedSchedule(day, {start:600,end:660}) };
+  const drop = store.update(entry(), draft, true);
+  const undo = store.replaySchedule(false);
+  await Promise.all([drop, undo]);
+  assert.equal(note.text, initial);
+  await store.replaySchedule(true);
+  const moved = note.text;
+  await store.resize(entry(),'end',{date:day,minute:720});
+  const resized = note.text;
+  await store.arrangeTask(entry(), scheduleEdit(dateSpan(day,'2026-12-24')));
+  assert.equal(entry().task.start?.minute, null);
+  note.text = 'Intro\n' + note.text.replace('After','After!');
+  for (const step of [resized, moved, initial]) {
+    await store.replaySchedule(false);
+    assert.equal(note.text, 'Intro\n' + step.replace('After','After!'));
+  }
+  assert.equal(store.history.undo, undefined);
+  await store.replaySchedule(true);
+  const previous = store.history.undo;
+  await store.arrangeTask(entry(), scheduleEdit(timedSchedule(day,{start:600,end:660})));
+  assert.equal(store.history.undo, previous);
+  assert.ok(store.history.redo);
+  await store.arrangeTask(entry(), scheduleEdit(dateSpan(day,day)), true);
+  assert.equal(store.history.redo, undefined);
+  assert.ok(store.history.rank(entry()) > 0);
+});
+
+test('all-day drops restore the parent, added children, prior slots, and following Markdown exactly', async () => {
+  const date = '2026-12-23';
+  for (const tail of ['', '\r\n- [ ] Next', '\r\n    - [ ] Separate list', ' %%ecn-tree%%\r\n    - [ ] Child']) {
+    const initial = '- [ ] Project 🛫 2026-12-21 📅 2026-12-26' + tail;
+    const {store, note, entry} = historyStore(initial);
+    await store.placeAllDay(entry(),date,{start:555,end:600},true);
+    const added = note.text;
+    assert.equal(replayTarget(store.history.undo, true).range?.start, 555);
+    assert.equal(replayTarget(store.history.undo, false).range, undefined);
+    assert.equal(replayTarget(store.history.undo, false).date, date);
+    await store.replaySchedule(false);
+    assert.equal(note.text,initial);
+    await store.replaySchedule(true);
+    assert.equal(note.text,added);
+  }
+  const initial = '- [ ] Project 🛫 2026-12-21 📅 2026-12-26 %%ecn-slot 2026-12-22 09:00-10:00%% ^ref';
+  const {store,note,entry} = historyStore(initial);
+  await store.placeAllDay(dayEntry(entry(),'2026-12-22'),date,{start:630,end:690},true);
+  const moved = note.text;
+  await store.placeAllDay(dayEntry(entry(),date),date,null,true);
+  assert.equal(replayTarget(store.history.undo, true).date, date);
+  assert.doesNotMatch(note.text,/ecn-slot/);
+  await store.replaySchedule(false);
+  assert.equal(note.text,moved);
+  await store.replaySchedule(false);
+  assert.equal(note.text,initial);
+  await store.replaySchedule(true);
+  assert.equal(note.text,moved);
+});
+
+test('reorder is undoable, history stops at 50, and a new store starts empty', async () => {
+  const day = '2026-12-22';
+  const {store,note,entry,settings} = historyStore('- [ ] Task 📅 '+day);
+  await store.reorder(entry(),day,['B','A']);
+  await store.replaySchedule(false);
+  assert.equal(settings.allDayOrder[day],undefined);
+  await store.replaySchedule(true);
+  assert.deepEqual(settings.allDayOrder[day],['B','A']);
+  for (let i=0; i<51; i++) await store.resize(entry(),'end',{date:i%2 ? day : '2026-12-23',minute:null});
+  for (let i=0; i<50; i++) await store.replaySchedule(false);
+  assert.equal(store.history.undo,undefined);
+  assert.equal(entry().task.end?.date,'2026-12-23');
+  assert.equal(historyStore(note.text).store.history.redo,undefined);
+});
+
+test('switching windows mid-navigation releases the schedule queue without waiting for a frame', async () => {
+  const doc = Object.assign(new EventTarget(), {hidden:false});
+  let frames = 0;
+  const el = {isConnected:true, doc, animate: () => {}, win: {
+    matchMedia: () => ({matches:false}), performance, setTimeout, clearTimeout,
+    requestAnimationFrame: () => ++frames,
+    cancelAnimationFrame: () => { frames--; },
+  }} as unknown as HTMLElement;
+  const pending = waitForNavigation(el, 800, () => true);
+  assert.equal(frames,1);
+  doc.hidden = true;
+  doc.dispatchEvent(new Event('visibilitychange'));
+  await pending;
+  await waitForNavigation(el, 800, () => true);
+  assert.equal(frames,0);
+});
+
+test('calendar undo shortcuts respect editor focus, IME, other leaves, menus and native undo', async () => {
+  const {store,entry} = historyStore('- [ ] Task 📅 2026-12-22');
+  const commands: boolean[] = [];
+  const body = {}, card = {}, input = {closest: () => true};
+  let modal = false;
+  const root = {doc:{body,querySelector: () => modal}, contains: (node: unknown) => node === card || node === input};
+  function press(key: string, target: unknown, active = true, extra = {}) {
+    const event = Object.assign(new Event('keydown', {cancelable:true}), {key,metaKey:true,shiftKey:false,...extra});
+    Object.defineProperty(event,'target',{value:target});
+    scheduleKey(event as KeyboardEvent,root as unknown as HTMLElement,active,store,redo=>commands.push(redo));
+    return event.defaultPrevented;
+  }
+  assert.equal(press('z',card),false);
+  await store.resize(entry(),'end',{date:'2026-12-23',minute:null});
+  assert.equal(press('z',input),false);
+  assert.equal(press('z',card,true,{isComposing:true}),false);
+  assert.equal(press('z',body,false),false);
+  assert.equal(press('z',{}),false);
+  modal=true;
+  assert.equal(press('z',card),false);
+  modal=false;
+  assert.ok(press('z',card));
+  await store.replaySchedule(false);
+  assert.ok(press('y',body));
+  assert.ok(press('Z',card,true,{shiftKey:true}));
+  assert.ok(press('y',card,true,{metaKey:false,ctrlKey:true}));
+  assert.deepEqual(commands,[false,true,true,true]);
 });
 
 test('the vault list bypasses the timeline prefix and saves, edits and completes tasks in their own files', async (context) => {
@@ -3357,12 +4255,12 @@ test('the vault list bypasses the timeline prefix and saves, edits and completes
   assert.equal(await store.addTodo('Do not create', '2026-12-18', '## Agenda', async () => false), false);
   assert.equal(files.size, 2);
   assert.equal(await store.addTodo('Pick up', '2026-12-18', '## Agenda', confirm), true);
-  assert.equal(files.get('Daily/2026年12月18日.md')!.text, '# 2026年12月18日\n## Agenda\n- [ ] 🎯 Pick up 📅 2026-12-18\n');
+  assert.equal(files.get('Daily/2026年12月18日.md')!.text, '# 2026年12月18日\n## Agenda\n\n- [ ] 🎯 Pick up 📅 2026-12-18\n');
   assert.equal(await store.addTodo('Inbox', null, '## Agenda', confirm), true);
   assert.equal(await store.addTodo('Today', '2026-12-17', '## Agenda', confirm), true);
   assert.deepEqual(requests, ['2026年12月18日', '2026年12月17日']);
   assert.equal(files.get('Daily/2026年12月17日.md')!.text,
-    '# 2026年12月17日\n## Agenda\n- [ ] 🎯 Inbox\n- [ ] 🎯 Today 📅 2026-12-17\n');
+    '# 2026年12月17日\n## Agenda\n\n- [ ] 🎯 Inbox\n- [ ] 🎯 Today 📅 2026-12-17\n');
   assert.equal(store.entries().length, 3);
   assert.equal([...store.vaultEntries()].length, 4);
   const pickUp = store.entries().find(({ task }: {task: { title: string }}) => task.title.endsWith('Pick up'));
@@ -3787,6 +4685,69 @@ test('completion bubble uses the pre-save checkbox, flips near the top and dismi
   show(result);
   assert.equal(bubble.hidden, true);
   assert.equal(undone, 0);
+});
+
+test('linking uses the selected task file, deduplicates by destination and guards undo against later edits', async () => {
+  const source = { path: 'journal.md', extension: 'md', text: '- [ ] Plan\n- [ ] Plan\n' };
+  const doc = { path: 'Project/Notes.md' };
+  const other = { path: 'Archive/Notes.md' };
+  const files = [source, doc, other];
+  let writes = 0;
+  const store = new TaskStore({
+    vault: {
+      getFileByPath: (path: string) => files.find(file => file.path === path),
+      cachedRead: async () => source.text,
+      process: async (file: typeof source, run: (text: string) => string) => {
+        assert.equal(file, source);
+        writes++;
+        return source.text = run(file.text);
+      },
+    },
+    metadataCache: { getFirstLinkpathDest: (name: string) => name === 'Notes' ? doc : null },
+  }, () => {});
+  await store.refresh(source, 'silent');
+  const original = source.text;
+  const undo = await store.linkDocument(store.entries()[1], doc);
+  assert.equal(source.text, '- [ ] Plan\n- [ ] Plan %%ecn-doc%% [[Project/Notes.md]]\n');
+  assert.equal(await store.linkDocument(store.entries()[1], doc), undefined);
+  assert.equal(writes, 1);
+  assert.equal(store.hasDocument(store.entries()[1], other), false);
+  source.text += 'Unrelated note\n';
+  await undo();
+  assert.equal(source.text, original + 'Unrelated note\n');
+  const stale = await store.linkDocument(store.entries()[0], doc);
+  source.text = source.text.replace('Plan', 'Changed');
+  await assert.rejects(stale());
+  assert.ok(source.text.startsWith('- [ ] Changed %%ecn-doc%% [[Project/Notes.md]]'));
+  assert.equal(store.hasDocument({ path: source.path, task: parseTask('- [ ] Plan %%ecn-doc%% [[Notes]]', 0) }, doc), true);
+});
+
+test('document navigation reuses a matching tab, opens a new one when needed and never creates missing notes', async () => {
+  const doc = {path: 'Project/Notes.md'};
+  const entry = {path: 'Daily.md', task: parseTask('- [ ] Plan', 0)};
+  const open: string[] = [], focus: unknown[] = [];
+  const tab = { getViewState: () => ({state: {file: doc.path}}) };
+  const next = { openFile: (file: typeof doc) => open.push(file.path) };
+  const tabs = [tab];
+  const store = new TaskStore({
+    vault: {getFileByPath: (path: string) => path === doc.path ? doc : null},
+    metadataCache: {getFirstLinkpathDest: () => null},
+    workspace: {
+      iterateAllLeaves: (visit: (item: typeof tab) => void) => tabs.forEach(visit),
+      getLeaf: (kind: string) => { assert.equal(kind, 'tab'); return next; },
+      revealLeaf() {},
+      setActiveLeaf: (leaf: unknown) => focus.push(leaf),
+    },
+  }, () => {});
+  await store.openDocument(entry, doc.path);
+  assert.deepEqual(open, []);
+  assert.equal(focus[0], tab);
+  tabs.pop();
+  await store.openDocument(entry, doc.path);
+  assert.deepEqual(open, [doc.path]);
+  assert.equal(focus[1], next);
+  await assert.rejects(store.openDocument(entry, 'Missing.md'));
+  assert.equal(open.length, 1);
 });
 
 test('the quick editor only renames the selected child of a legacy span in its source note', async () => {

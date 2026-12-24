@@ -1,4 +1,6 @@
 import type { TimelineLayout } from './timeline-layout.ts';
+import type { Completion } from './month-layout.ts';
+import type { CompletionFilter } from './todos.ts';
 import { lookupPalette, type PaletteId } from './palettes.ts';
 import { DAY_MINUTES } from './time.ts';
 import type { Range } from './time.ts';
@@ -10,6 +12,8 @@ export interface Settings {
   weekAllDayRows?: number;
   sidebarAllDayRows?: number;
   sidebarAllDayLevel?: 1 | 2 | 3;
+  sidebarTodoFilter?: Completion;
+  sidebarCompletionFilter?: CompletionFilter;
   timelineLayout?: TimelineLayout;
   timelineDayWidth?: number;
   range: Range;
@@ -60,9 +64,8 @@ export function normalizeMonthSettings(value: unknown): MonthSettings | undefine
   return Object.values(settings).some((value) => value !== undefined) ? settings : undefined;
 }
 
-export const journalSections = { day: 'daily', week: 'weekly', month: 'monthly', year: 'yearly' } as const;
-export type JournalPeriod = keyof typeof journalSections;
-export const journalPeriods = Object.keys(journalSections) as JournalPeriod[];
+export const journalPeriods = ['day', 'week', 'month', 'year'] as const;
+export type JournalPeriod = typeof journalPeriods[number];
 export interface JournalFields { folder: string; format: string; template: string }
 export type JournalOverrides = Partial<Record<JournalPeriod, Partial<JournalFields>>>;
 

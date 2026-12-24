@@ -1,5 +1,6 @@
 import { Modal, Scope, setIcon } from 'obsidian';
 import type { App } from 'obsidian';
+import { hasSchedule } from './subtasks.ts';
 import { language, t } from './labels.ts';
 import { clickDate, dragDates, type DateSelection } from './date-selection.ts';
 import { daysBetween } from './recurrence.ts';
@@ -169,7 +170,7 @@ export function renderDateCalendar(body: HTMLElement, selected: DateKey | undefi
   return markDay;
 }
 
-function positionDatePanel(panel: HTMLElement, anchor: HTMLElement, keepSide = false) {
+export function positionPopover(panel: HTMLElement, anchor: HTMLElement, keepSide = false) {
   const { win } = anchor;
   const rect = anchor.getBoundingClientRect();
   const width = panel.offsetWidth;
@@ -208,7 +209,8 @@ export class TaskRangeDialog extends Modal {
 }
 
 export function pickTodoDate(host: HTMLElement, anchor: HTMLButtonElement, current: TodoSchedule,
-  source: ScheduleSource, editing: Entry | undefined, onClose: (choice: TodoSchedule | undefined) => void) {
+  source: ScheduleSource, editing: Entry | undefined, onClose: (choice: TodoSchedule | undefined) => void,
+  startWithTime = false) {
   const panel = host.createDiv({ cls: 'ecn-date-popover ecn-todo-calendar', attr: {
     popover: 'auto', role: 'dialog', 'aria-label': t('Choose date', '选择日期'),
   } });
@@ -223,7 +225,7 @@ export function pickTodoDate(host: HTMLElement, anchor: HTMLButtonElement, curre
   const times = panel.createDiv({ cls: 'ecn-todo-times' });
   times.hidden = true;
   const openTimes = (date: DateKey) => {
-    if (editing?.task.children?.length) return choose(dateSpan(date, date));
+    if (editing?.task.children?.some(hasSchedule)) return choose(dateSpan(date, date));
     calendar.hidden = true;
     times.empty();
     times.hidden = false;
@@ -252,7 +254,7 @@ export function pickTodoDate(host: HTMLElement, anchor: HTMLButtonElement, curre
   if (day) footer.createEl('button', { cls: 'ecn-date-now', text: t('Clear date', '清除日期'), attr: { type: 'button' } })
     .addEventListener('click', () => choose({ start: null, end: null }));
 
-  const position = () => positionDatePanel(panel, anchor, true);
+  const position = () => positionPopover(panel, anchor, true);
   const onScroll = (event: Event) => { if (!panel.contains(event.target as Node)) position(); };
   const resize = new ResizeObserver(position);
   panel.addEventListener('beforetoggle', (event) => {
@@ -269,6 +271,7 @@ export function pickTodoDate(host: HTMLElement, anchor: HTMLButtonElement, curre
   anchor.setAttribute('aria-expanded', 'true');
   anchor.popoverTargetElement = panel;
   panel.showPopover();
+  if (startWithTime && day && !editing?.task.children?.some(hasSchedule)) openTimes(day);
   position();
   resize.observe(host);
   resize.observe(panel);
@@ -338,7 +341,7 @@ export class TaskDayDialog extends Modal {
     const markDay = renderDateCalendar(host, taskDay(draft), day => select(clickDate(selection(), day), day),
       { selection, preview, select });
     host.append(summary);
-    const footer = host.createDiv({ cls: 'ecn-date-footer' });
+    const footer = host.createDiv({ cls: 'ecn-date-footer ecn-dialog-actions' });
     const action = (text: string, run: () => void, cls = 'ecn-date-now') => {
       const button = footer.createEl('button', { cls, text, attr: { type: 'button' } });
       button.onclick = run;

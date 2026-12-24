@@ -1,7 +1,7 @@
 import { afterTask, changeStatus, editTaskFields, editorTaskDescription, fieldValue, findCurrentLine, isCancelled, isDone,
   moveAllDayTask, nextTaskLine, parseTask, parseTasks, replaceTaskLines, resizeTask, taskIndent, taskLines,
   taskTags, validateExistingTaskEdit, withoutTaskPrefix, withoutTaskTags, writeNewTask, type ChildEdit, type LineChange, type Task } from './markdown.ts';
-import { slots, withoutSlots } from './slots.ts';
+import { slots, withoutSlots, type DaySlot } from './slots.ts';
 import { activeSlots } from './layout.ts';
 import { daysBetween } from './recurrence.ts';
 import { plusDays, type DateKey, type Stamp } from './time.ts';
@@ -13,9 +13,27 @@ function activeChildren(task: Task) {
   return task.children?.filter(child => !isCancelled(child)) ?? [];
 }
 
+export function childDone(child: Task | DaySlot) {
+  return 'status' in child ? isDone(child.status) : !!child.done;
+}
+
+function progress(children: (Task | DaySlot)[]) {
+  return { total: children.length, done: children.filter(childDone).length };
+}
+
 export function childProgress(task: Task) {
-  const children = activeChildren(task);
-  return { total: children.length, done: children.filter(child => isDone(child.status)).length };
+  return progress(activeChildren(task));
+}
+
+// Legacy allocations belong to the all-day summary, never to the allocation itself.
+export function calendarChecklist(task: Task) {
+  const items = !task.children && task.tail.includes('%%ecn-slot ')
+    ? activeSlots({ task, path: '' }) : activeChildren(task);
+  return { items, ...progress(items) };
+}
+
+export function hasSchedule(child: Pick<Task, 'start' | 'end'>) {
+  return !!(child.start || child.end);
 }
 
 function childDate(task: Task) {
@@ -74,8 +92,53 @@ function updatedChild(child: ChildEdit, indent: string, today: DateKey, prefix?:
   return indent + writeNewTask(child.inheritedCompletion ? { ...child, extra: {completion: null} } : child, today);
 }
 
+function lastInTree(task: Task): Task {
+  while (task.children?.length) task = task.children.at(-1)!;
+  return task;
+}
+
+function descendants(task: Task): Task[] {
+  return task.children?.flatMap(child => [child, ...descendants(child)]) ?? [];
+}
+
+// Keep the original date span, including the midnight exclusion. A scheduled-only
+// task also needs a date-only due field to be visible in the all-day lane.
+function asAllDay(task: Task, today: DateKey) {
+  const { start, end } = task;
+  const first = start?.date;
+  const last = end?.minute === 0 && first && end.date > first ? plusDays(end.date, -1) : end?.date ?? first;
+  if (!last || (start?.minute == null && end?.minute == null && task.endField === 'due')) return task;
+  const raw = editTaskFields(task, {
+    title: task.title, status: task.status,
+    start: first && fieldValue(task, 'start') ? { date: first, minute: null } : null,
+    end: { date: last, minute: null },
+    extra: task.endField === 'scheduled' ? {scheduled: last} : undefined,
+  }, today);
+  return requireParsed(raw, task.line);
+}
+
+// Move the entire group after the old family, so later siblings keep their
+// original parent. Retain indentation outside the family and all line endings.
+function detach(text: string, line: number, moved?: (offset: number) => void) {
+  const tasks = new Map(parseTasks(text).map(task => [task.line, task]));
+  const task = tasks.get(line);
+  if (!task || task.parentLine === undefined) throw new Error('无法定位要独立的子任务，请重新打开任务。');
+  const parent = tasks.get(task.parentLine)!;
+  let root = parent;
+  while (root.parentLine !== undefined) root = tasks.get(root.parentLine)!;
+  const end = afterTask(lastInTree(task)), target = afterTask(lastInTree(root));
+  const lines = text.split(/\r?\n/);
+  const endings = text.match(/\r?\n/g) ?? [];
+  const indent = taskIndent(task), base = taskIndent(root);
+  if (parent.children?.length === 1) lines[parent.line] = lines[parent.line].replace(' ' + marker, '');
+  const block = lines.splice(line, end - line).map(raw => base + raw.slice(indent.length));
+  lines.splice(target - block.length, 0, ...block);
+  moved?.(target - end);
+  return lines.map((raw, index) => raw + (endings[index] ?? '')).join('');
+}
+
 function checkSnapshot(source: Task, actual: Task) {
-  const prev = source.children ?? [], current = actual.children ?? [];
+  const prev = descendants(source), current = descendants(actual);
   if (prev.length !== current.length || prev.some((c, i) => c.raw !== current[i].raw ||
       c.continuation?.join('\n') !== current[i].continuation?.join('\n'))) {
     throw new Error('The subtask list changed. Reopen the task and try again.');
@@ -83,19 +146,25 @@ function checkSnapshot(source: Task, actual: Task) {
 }
 
 // All changes are computed against the same revision and applied in one vault.process.
-export function writeTreeChanges(text: string, changes: LineChange[], now: Stamp, children?: ChildEdit[], prefix?: string): string {
+export function writeTreeChanges(text: string, changes: LineChange[], now: Stamp, children?: ChildEdit[], prefix?: string,
+  moved?: (offset: number) => void): string {
   if (!children && !changes.some(c => c.task.children || c.task.parentLine !== undefined)) return replaceTaskLines(text, changes);
   const tasks = parseTasks(text);
   const byLine = new Map(tasks.map(t => [t.line, t]));
   const edits = new Map<number, LineChange>();
   const parents = new Set<Task>();
+  let promote: number | undefined;
+  let listOwner: Task | undefined;
   for (const change of changes) {
     const actual = byLine.get(findCurrentLine(tasks, change.task))!;
     if (edits.has(actual.line)) throw new Error('Duplicate task.');
+    if (children) listOwner = actual;
     if (actual.children || children) {
-      if (actual.parentLine !== undefined) throw new Error('Only parent tasks can have subtasks.');
       checkSnapshot(change.task, actual);
       parents.add(actual);
+      // A date can also be set directly on a nested item in All tasks.
+      if (actual.parentLine !== undefined && change.replacement && !hasSchedule(actual) &&
+          hasSchedule(requireParsed(change.replacement, actual.line))) parents.add(byLine.get(actual.parentLine)!);
     } else if (actual.parentLine !== undefined) parents.add(byLine.get(actual.parentLine)!);
     edits.set(actual.line, { ...change, task: actual });
   }
@@ -105,7 +174,9 @@ export function writeTreeChanges(text: string, changes: LineChange[], now: Stamp
     if (update.replacement === null) {
       // Deleting a parent never silently deletes the child notes.
       for (const c of existing) if (!edits.has(c.line)) {
-        edits.set(c.line, { task: c, replacement: taskIndent(parent) + c.raw.slice(taskIndent(c).length) });
+        for (const item of [c, ...descendants(c)]) {
+          edits.set(item.line, { task: item, replacement: taskIndent(parent) + item.raw.slice(taskIndent(c).length) });
+        }
       }
       continue;
     }
@@ -113,7 +184,7 @@ export function writeTreeChanges(text: string, changes: LineChange[], now: Stamp
     let root = requireParsed(update.replacement, parent.line);
     const additions: Task[] = [];
     const order: Task[] = [];
-    if (children) {
+    if (children && parent === listOwner) {
       const indent = existing.length ? taskIndent(existing[0]) : taskIndent(parent) + '    ';
       for (const edit of children) {
         if (edit.source) {
@@ -121,7 +192,9 @@ export function writeTreeChanges(text: string, changes: LineChange[], now: Stamp
           if (c.parentLine !== parent.line) throw new Error('The subtask has moved.');
           if (edits.has(c.line)) throw new Error('Duplicate subtask.');
           edits.set(c.line, { task: c, replacement: edit.removed ? null : updatedChild(edit, indent, now.date, prefix) });
-          if (!edit.removed) order.push(c);
+          if (edit.removed) {
+            for (const child of descendants(c)) edits.set(child.line, {task: child, replacement: null});
+          } else order.push(c);
         } else if (!edit.removed) {
           const added = requireParsed(updatedChild(edit, indent, now.date, prefix), -1);
           additions.push(added);
@@ -136,11 +209,6 @@ export function writeTreeChanges(text: string, changes: LineChange[], now: Stamp
       }
       if (additions.length) {
         root = requireParsed(markTree(root, parent), parent.line);
-        if (root.start?.minute != null) root = requireParsed(resizeTask(root, 'start', {date: root.start.date, minute: null}, now.date), parent.line);
-        if (root.end?.minute != null) {
-          const last = root.end.minute === 0 && root.start && root.end.date > root.start.date ? plusDays(root.end.date, -1) : root.end.date;
-          root = requireParsed(resizeTask(root, 'end', {date: last, minute: null}, now.date), parent.line);
-        }
       }
     }
     const remaining = existing.filter(c => edits.get(c.line)?.replacement !== null);
@@ -173,16 +241,24 @@ export function writeTreeChanges(text: string, changes: LineChange[], now: Stamp
     let live = [...rows, ...additions].filter(c => !isCancelled(c));
     // A partial edit never implies deletion or a new order. Only a complete
     // permutation moves Markdown blocks, including their continuation lines.
+    let reordered = false;
     if (order.length && order.length === live.length) {
       const rendered = new Map(rows.map(c => [c.line, c]));
       const sorted = order.map(c => c.line < 0 ? c : rendered.get(c.line)!);
       if (sorted.some((c, i) => c !== live[i])) {
+        reordered = true;
         for (let i = 0; i < live.length; i++) {
           const at = live[i], next = sorted[i];
           if (at.line < 0) additions[i - (live.length - additions.length)] = next;
-          else edits.set(at.line, {
-            task: byLine.get(at.line)!, replacement: next.raw, continuation: byLine.get(next.line)?.continuation ?? [],
-          });
+          else {
+            const before = byLine.get(at.line)!;
+            const after = byLine.get(next.line);
+            for (const child of descendants(before)) edits.set(child.line, {task: child, replacement: null});
+            edits.set(at.line, {
+              task: before, replacement: next.raw, continuation: after?.continuation ?? [], continuationFrom: after,
+              append: after && descendants(after).flatMap(child => taskLines(child.raw, child.continuation, child)),
+            });
+          }
         }
         live = sorted;
       }
@@ -196,8 +272,14 @@ export function writeTreeChanges(text: string, changes: LineChange[], now: Stamp
       const complete = live.every(c => isDone(c.status));
       if (complete !== wasDone) root = requireParsed(changeStatus(root, complete ? 'x' : ' ', now.date), parent.line);
     }
-    if (live.length && (root.start?.minute != null || root.end?.minute != null)) {
-      throw new Error('父任务保留在全天栏，请给子任务安排时段。');
+    const scheduled = live.some(hasSchedule);
+    if (scheduled) {
+      if (!children && (root.start?.minute != null || root.end?.minute != null) &&
+          existing.some(c => !isCancelled(c) && hasSchedule(c)) && edits.has(parent.line)) {
+        throw new Error('父任务保留在全天栏，请给子任务安排时段。');
+      }
+      root = asAllDay(root, now.date);
+      if (parent.parentLine !== undefined) promote = parent.line;
     }
     // Keep every scheduled child reachable on the parent's bar even after a move.
     for (const child of live) {
@@ -206,16 +288,20 @@ export function writeTreeChanges(text: string, changes: LineChange[], now: Stamp
       const last = child.end && child.end.date > first
         ? child.end.minute === 0 ? plusDays(child.end.date, -1) : child.end.date : first;
       const base = root.start?.date ?? root.end?.date;
-      if (base && first < base) root = requireParsed(resizeTask(root, 'start', { date: first, minute: null }, now.date), parent.line);
+      if ((!base && first < last) || (base && first < base)) root = requireParsed(resizeTask(root, 'start', { date: first, minute: null }, now.date), parent.line);
       if (!root.end || last > root.end.date) {
         if (!root.start && root.end) root = requireParsed(resizeTask(root, 'start', root.end, now.date), parent.line);
         root = requireParsed(resizeTask(root, 'end', {date: last, minute: null}, now.date), parent.line);
       }
     }
-    if (!root.end && live.length) root = requireParsed(resizeTask(root, 'end', { date: root.start?.date ?? now.date, minute: null }, now.date), parent.line);
+    if (!root.end && scheduled) root = requireParsed(resizeTask(root, 'end', { date: root.start?.date ?? now.date, minute: null }, now.date), parent.line);
     update.replacement = root.raw;
     edits.set(parent.line, update);
-    const append = additions.flatMap(c => taskLines(c.raw, byLine.get(c.line)?.continuation));
+    const append = additions.flatMap(c => {
+      const original = byLine.get(c.line);
+      return [...taskLines(c.raw, original?.continuation, original),
+        ...original ? descendants(original).flatMap(item => taskLines(item.raw, item.continuation, item)) : []];
+    });
     if (!existing.length && additions.length) {
       const next = byLine.get(afterTask(parent));
       if (next && taskIndent(next).length > taskIndent(parent).length) append.push('');
@@ -227,25 +313,33 @@ export function writeTreeChanges(text: string, changes: LineChange[], now: Stamp
       update.capture = undefined;
       if (successor) {
         const next = requireParsed(successor, -1);
-        const offset = daysBetween(root.end!.date, next.end!.date);
-        if (!tasks.some(c => c.parentLine === undefined && c.title === next.title && c.end?.date === next.end?.date && c.line !== parent.line)) {
-          append.push(...taskLines(successor, update.continuation ?? parent.continuation));
-          for (const c of live) {
+        const nextDay = (next.end ?? next.start)!.date;
+        const offset = daysBetween((root.end ?? root.start)!.date, nextDay);
+        if (!tasks.some(c => c.parentLine === parent.parentLine && c.title === next.title &&
+            (c.end ?? c.start)?.date === nextDay && c.line !== parent.line)) {
+          append.push(...taskLines(successor, update.continuation ?? parent.continuation, parent));
+          for (const c of live.flatMap(child => {
+            const source = byLine.get(child.line);
+            return source ? [child, ...descendants(source)] : [child];
+          })) {
             const line = moveAllDayTask(c, offset, now.date);
             const copy = requireParsed(line.replace(/\s+\^[\w-]+(?=\s|$)/g, ''), -1);
-            append.push(...taskLines(changeStatus(copy, ' ', now.date), byLine.get(c.line)?.continuation));
+            const source = byLine.get(c.line);
+            append.push(...taskLines(changeStatus(copy, ' ', now.date), source?.continuation, source));
           }
         }
       }
     }
     if (append.length) {
-      const anchor = remaining.at(-1) ?? parent;
+      const last = remaining.at(-1);
+      const anchor = last ? (reordered ? last : lastInTree(last)) : parent;
       const change = edits.get(anchor.line) ?? { task: anchor, replacement: anchor.raw };
-      change.append = append;
+      change.append = [...change.append ?? [], ...append];
       edits.set(anchor.line, change);
     }
   }
-  return replaceTaskLines(text, [...edits.values()]);
+  const result = replaceTaskLines(text, [...edits.values()]);
+  return promote === undefined ? result : detach(result, promote, moved);
 }
 
 // Only propagate a direct checkbox edit in a known note. Opening a vault or

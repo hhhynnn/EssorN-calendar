@@ -1,14 +1,22 @@
 import { setIcon } from 'obsidian';
-import { childProgress } from './subtasks.ts';
+import { documentCount } from './task-document-ui.ts';
+import { calendarChecklist } from './subtasks.ts';
 import type { Task } from './markdown.ts';
 import { t } from './labels.ts';
 import { clock } from './time.ts';
 import type { DaySlot } from './slots.ts';
-import { activeSlots, laneGeometry, type Block } from './layout.ts';
+import { laneGeometry, type Block } from './layout.ts';
 import { applyPalette, palettes } from './palettes.ts';
 import { applyLabelColor, cardPalette, paletteFor, type TimelineLabel } from './settings.ts';
 
 const titleSegments = typeof Intl.Segmenter === 'function' ? new Intl.Segmenter(undefined, { granularity: 'grapheme' }) : undefined;
+
+// Obsidian turns aria-label into a second tooltip on top of the task details.
+export function labelTaskCard(card: HTMLElement, text: string) {
+  const id = 'ecn-task-name-' + crypto.randomUUID();
+  card.createSpan({ text, attr: { id, hidden: '' } });
+  card.setAttribute('aria-labelledby', id);
+}
 
 export function styleTaskCard(card: HTMLElement, done: boolean, label?: TimelineLabel) {
   card.toggleClass('is-done', done);
@@ -21,24 +29,31 @@ export function styleTaskCard(card: HTMLElement, done: boolean, label?: Timeline
   }
 }
 
-export function drawAllDayContent(card: HTMLElement, title: string, repeating: boolean) {
+export function drawAllDayContent(card: HTMLElement, title: string, repeating: boolean, task: Task) {
   card.createSpan({ cls: 'ecn-all-day-title', text: title });
+  documentCount(card, task);
   if (repeating) setIcon(card.createSpan({ cls: 'ecn-all-day-repeat', attr: { 'aria-hidden': 'true' } }), 'repeat');
 }
 
-export function drawChildProgress(card: HTMLElement, task: Task, open: () => void, todayDone = false) {
-  const legacy = !task.children && task.tail.includes('%%ecn-slot ') ? activeSlots({task, path:''}) : [];
-  if (!task.children?.length && !legacy.length) return;
-  const { done, total } = legacy.length ? {done: legacy.filter(slot => slot.done).length, total:legacy.length} : childProgress(task);
+export function drawProgressRing(parent: HTMLElement, done: number, total: number) {
+  const ring = parent.createSpan({ cls: 'ecn-progress-ring', attr: { 'aria-hidden': 'true' } });
+  ring.style.setProperty('--ecn-progress', (100 * done / total) + '%');
+}
+
+export function drawChildProgress(card: HTMLElement, task: Task, open?: () => void, todayDone = false) {
+  if (!task.children?.length && !task.tail.includes('%%ecn-slot ')) return;
+  const { done, total } = calendarChecklist(task);
   if (!total) return;
-  const label = t('Edit subtasks', '编辑子任务') + ' · ' + done + '/' + total;
-  const chip = card.createSpan({cls: 'ecn-child-progress', attr: {role:'button', tabindex:'0', 'aria-label':label}});
-  chip.title = label;
-  setIcon(chip.createSpan(), 'list-tree');
-  chip.createSpan({text: done + '/' + total});
+  const label = (open ? t('Edit subtasks', '编辑子任务') : t('Subtasks', '子任务')) + ' · ' + done + '/' + total;
+  const chip = card.createSpan({ cls: 'ecn-child-progress', attr: {
+    role: open ? 'button' : 'img', 'aria-label': label,
+  } });
+  drawProgressRing(chip, done, total);
+  if (!open) return;
+  chip.setAttribute('tabindex', '0');
   if (todayDone) {
     const tick = chip.createSpan({cls: 'ecn-child-today'});
-    tick.title = t('All subtasks for this day are done', '当天子任务已全部完成');
+    chip.setAttribute('aria-label', label + ' · ' + t('All subtasks for this day are done', '当天子任务已全部完成'));
     setIcon(tick, 'check');
   }
   for (const event of ['pointerdown', 'dblclick']) chip.addEventListener(event, e => e.stopPropagation());
@@ -72,21 +87,27 @@ export function createSlotPreview(parent: HTMLElement) {
   return { preview, label, icon };
 }
 
-export function drawCardContent(card: HTMLElement, block: Block, label: string, tooltipTitle: string,
-  times: string, observer?: ResizeObserver) {
+export function setCardLane(card: HTMLElement, block: Block) {
   const lane = laneGeometry(block);
   card.style.setProperty('--ecn-left', `${lane.left}%`);
   card.style.setProperty('--ecn-width', `${lane.width}%`);
   card.style.setProperty('--ecn-lane-shift', `${lane.shift}px`);
   card.style.setProperty('--ecn-lane-gap', `${lane.gap}px`);
+}
+
+export function drawCardContent(card: HTMLElement, block: Block, label: string, tooltipTitle: string,
+  times: string, observer?: ResizeObserver, openChildren?: () => void) {
+  setCardLane(card, block);
   const copy = card.createSpan({ cls: 'ecn-card-copy' });
   const content = copy.createSpan({ cls: 'ecn-card-content' });
   const heading = content.createSpan({ cls: 'ecn-card-heading' });
   heading.createSpan({ cls: 'ecn-card-title', text: label });
+  documentCount(heading, block.task);
   const description = tooltipTitle.replace(/^🎯\s+/u, '');
   const initial = titleSegments?.segment(description)[Symbol.iterator]().next().value?.segment ?? [...description][0] ?? '';
   heading.createSpan({ cls: 'ecn-card-title-initial', text: initial, attr: { 'aria-hidden': 'true' } });
   const time = content.createSpan({ cls: 'ecn-card-time', text: times });
+  if (!block.slot) drawChildProgress(content, block.task, openChildren);
   observer?.observe(card);
   observer?.observe(heading);
   observer?.observe(time);

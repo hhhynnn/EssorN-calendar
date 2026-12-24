@@ -1,3 +1,4 @@
+import { documentLink } from './task-documents.ts';
 import { visibleAnnotationFields, withoutTaskComments, withoutTaskPrefix, withoutTaskTags } from './markdown.ts';
 import type { Task } from './markdown.ts';
 
@@ -13,7 +14,7 @@ export function displayTaskTitle(task: Pick<Task, 'title' | 'tokens' | 'tail'>, 
   const description = [
     withoutTaskPrefix(task.title, hiddenPrefix),
     ...task.tokens.map(({ field, raw, suffix }) => visibleAnnotationFields.has(field) ? raw : suffix),
-    task.tail,
+    task.tail.replace(documentLink, ''),
   ].join(' ').replace(/\[priority::[^\]]+\]/gi, ' ');
   return displayTitle(description).replace(/\s{2,}/gu, ' ');
 }

@@ -9,7 +9,7 @@ const monthTitle = new Intl.DateTimeFormat(language, { year: 'numeric', month: '
 const dayTitle = new Intl.DateTimeFormat(language, { month: 'short', day: 'numeric' });
 export type Mode = 'week' | 'month' | 'timeline';
 export const viewName = (mode: Mode) => mode === 'week' ? t('Week view', '周视图') :
-  mode === 'month' ? t('Month view', '月视图') : t('All-day timeline', '全天时间线');
+  mode === 'month' ? t('Month view', '月视图') : t('All-day timeline', '时间线');
 
 export class PlannerTools {
   private title: HTMLElement;

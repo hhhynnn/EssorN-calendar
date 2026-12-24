@@ -27,15 +27,21 @@ const status = (text: string, n: number, value: string) => {
 const states = (text: string) => parseTasks(text).map(t => t.status).join('');
 const asEntry = (task: Task) => ({path: '2026-12-20.md', task});
 
-test('only marked Markdown lists have linked children and only two levels are writable', () => {
+test('only marked Markdown lists have linked children and undated nested checklists keep their parent', () => {
   const ordinary = parseTasks(note.replace(' %%ecn-tree%%', ''));
   assert.ok(ordinary.every(t => t.parentLine === undefined && !t.children));
   const [root, child] = parseTasks(note);
   assert.equal(root.children?.length, 3);
   assert.equal(child.parentLine, 1);
-  assert.throws(() => writeTreeChanges(note, [{task: child, replacement: child.raw}], now, [
+  const nested = writeTreeChanges(note, [{task: child, replacement: child.raw}], now, [
     {title: 'Grandchild', status: ' ', start:null, end:null},
-  ]), /parent tasks/);
+  ]);
+  const [updated, plan, sub, test] = parseTasks(nested);
+  assert.equal(plan.start?.minute, child.start?.minute);
+  assert.equal(plan.parentLine, updated.line);
+  assert.equal(sub.parentLine, plan.line);
+  assert.equal(test.parentLine, updated.line);
+  assert.equal(updated.children?.length, 3);
   assert.throws(() => statusWithStaleParent(), /subtask list/);
   function statusWithStaleParent() {
     return writeTreeChanges(note.replace('Deliver','Ship'), [{task: root, replacement: changeStatus(root, 'x', day)}], now);
@@ -213,4 +219,92 @@ test('reordering new and existing rows moves their notes, preserving cancelled a
   assert.equal(sorted[2].raw, hidden.raw);
   assert.deepEqual(sorted[4].continuation, ['Attached text']);
   assert.ok(result.endsWith('11:35 ^sub  \r\n      Attached text\r\n- [ ] Other'));
+});
+
+test('an unscheduled checklist leaves timed and undated parents in place, then assigning a date converts the parent', () => {
+  for (const stamp of ['', ' 🛫 2026-12-22 16:00 📅 2026-12-22 16:45']) {
+    const original = '- [ ] Plan' + stamp + ' ^plan';
+    const [first] = parseTasks(original);
+    const draft = {title:'Prepare', status:' ', start:null, end:null};
+    const saved = writeTreeChanges(original, [{task:first, replacement:first.raw, continuation:['Notes', '', 'Details']}], now, [draft]);
+    const [parent, child] = parseTasks(saved);
+    assert.deepEqual(parent.start, first.start);
+    assert.deepEqual(parent.end, first.end);
+    assert.deepEqual(parent.continuation, ['Notes', '', 'Details']);
+    assert.equal(child.parentLine, parent.line);
+    const timed = editTaskFields(child, {...child, ...timedSchedule(day, {start: 810, end: 840})}, day);
+    const assigned = writeTreeChanges(saved, [{task:child, replacement:timed}], now);
+    const [updated, moved] = parseTasks(assigned);
+    assert.equal(updated.end?.minute, null);
+    assert.equal(updated.end?.date, day);
+    assert.equal(updated.start?.minute ?? null, null);
+    assert.equal(moved.start?.minute, 810);
+    assert.deepEqual(updated.continuation, parent.continuation);
+    const single = writeTreeChanges(assigned, [{task:moved, replacement:null}], now);
+    assert.deepEqual(parseTasks(single)[0].continuation, parent.continuation);
+    assert.ok(!single.includes('ecn-tree'));
+  }
+});
+
+test('scheduling a nested checklist detaches the entire block after the old siblings, preserving CRLF and the saved position', () => {
+  const text = [
+    '- [ ] Old 📅 2026-12-22 %%ecn-tree%% ^old',
+    '    - [ ] Before',
+    '    - [ ] Article #Docs 🛫 2026-12-22 23:00 📅 2026-12-23 00:00 %%ecn-tree%% ^art  ',
+    '      Notes',
+    '        - [ ] Check ^check  ',
+    '          Details',
+    '        - [ ] Pending',
+    '    - [ ] After  ',
+    '      Keep here',
+    '- [ ] Unrelated',
+  ].join('\r\n');
+  const [, , parent, source] = parseTasks(text);
+  for (const fromParent of [true,false]) {
+    const update = {title:source.title, status:source.status, source, ...timedSchedule(day, {start:620, end:650})};
+    const changes = fromParent ? [{task:parent, replacement:parent.raw}] :
+      [{task:source, replacement:editTaskFields(source, update, day)}];
+    let offset = 0;
+    const promoted = writeTreeChanges(text, changes, now, fromParent ? [update] : undefined, '', value => {offset = value;});
+    const [old, before, after, independent, check, pending, other] = parseTasks(promoted);
+    assert.deepEqual(old.children, [before, after]);
+    assert.deepEqual(after.continuation, ['Keep here']);
+    assert.equal(independent.parentLine, undefined);
+    assert.equal(independent.end?.date, day);
+    assert.equal(independent.start?.minute, null);
+    assert.match(independent.raw, /^- \[ \] Article #Docs .*\^art$/);
+    assert.deepEqual(independent.continuation, ['Notes']);
+    assert.deepEqual(independent.children, [check,pending]);
+    assert.deepEqual(check.continuation, ['Details']);
+    assert.equal(check.start?.minute,620);
+    assert.equal(changes[0].task.line+offset,fromParent?independent.line:check.line);
+    assert.equal(other.raw, '- [ ] Unrelated');
+    assert.equal(promoted.replaceAll('\r\n','').includes('\n'),false);
+  }
+});
+
+test('directly scheduling the only new child promotes its parent and restores the old single task', () => {
+  const text = '- [ ] Topic %%ecn-tree%% ^id\n    - [ ] Draft\n- [ ] Next';
+  const [,draft] = parseTasks(text);
+  const saved = writeTreeChanges(text, [{task:draft, replacement:draft.raw, continuation:['Notes']}], now,
+    [{title:'Read',status:' ', ...timedSchedule(day,{start:540,end:600})}]);
+  const [old, independent, scheduled, next] = parseTasks(saved);
+  assert.equal(old.raw, '- [ ] Topic ^id');
+  assert.equal(independent.parentLine,undefined);
+  assert.deepEqual(independent.continuation,['Notes']);
+  assert.equal(scheduled.parentLine,independent.line);
+  assert.equal(next.title,'Next');
+});
+
+test('reordering a subtask keeps its nested checklist and description together', () => {
+  const text = '- [ ] Topic %%ecn-tree%%\n    - [ ] A %%ecn-tree%%\n        - [ ] A1  \n          Notes\n    - [ ] B\n- [ ] Next';
+  const [parent,a,,b] = parseTasks(text);
+  const updated = writeTreeChanges(text, [{task:parent,replacement:parent.raw}], now,
+    [{...b,source:b},{...a,source:a}]);
+  const [root,one,two,child,next] = parseTasks(updated);
+  assert.deepEqual(root.children,[one,two]);
+  assert.equal(one.title,'B');
+  assert.equal(child.parentLine,two.line);
+  assert.deepEqual(child.continuation,['Notes']);
+  assert.equal(next.parentLine,undefined);
 });

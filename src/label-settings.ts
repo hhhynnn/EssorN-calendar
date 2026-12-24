@@ -1,5 +1,5 @@
 import { palettes, type PaletteId } from './palettes.ts';
-import { defaultLabels, findLabel, labelAliases, paletteFor, tagName, type TimelineLabel } from './settings.ts';
+import { findLabel, labelAliases, paletteFor, tagName, type TimelineLabel } from './settings.ts';
 
 export interface LabelDraft {
   original?: TimelineLabel;
@@ -42,8 +42,4 @@ export function quickLabel(raw: string, labels: readonly TimelineLabel[]) {
   const name = cleanLabel(raw);
   if (!tagName.test(name)) return;
   return findLabel([name], labels) ?? editedLabel({ ...newLabel(labels.map(draftLabel)), name });
-}
-
-export function isPresetLabel(label: TimelineLabel) {
-  return !!findLabel([label.name, ...labelAliases(label)], defaultLabels(true));
 }

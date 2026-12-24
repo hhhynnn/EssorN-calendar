@@ -64,6 +64,9 @@ function parseDuration(value: string) {
 
 function timestamp(value: string, day: string, original?: number) {
   const [h, m, s = 0] = value.split(':').map(Number);
+  // A Markdown preview has no reliable diary date. Use wall-clock offsets
+  // there so local time zones and daylight saving cannot shift the range.
+  if (!day) return ((h * 60 + m) * 60 + s) * 1000;
   const time = calendarDate(day).setHours(h, m, s, 0);
   return original !== undefined && Math.floor(original / 1000) * 1000 === time ? original : time;
 }
@@ -74,6 +77,17 @@ const states = new Map([['已完成', 'completed'], ['提前结束', 'early'], [
   ['completed', 'completed'], ['endedearly', 'early'], ['continued', 'continued'], ['overtime', 'overtime']]);
 const compact = (s: string) => s.normalize('NFKC').replace(/[\s\u200b]+/gu, '').toLowerCase();
 
+function firstField(body: string) {
+  // Ignore field-like text inside escaped titles, even after whitespace
+  // edits. A doubled trailing backslash belongs to the title itself.
+  for (const match of body.matchAll(/[[［]([^[\]［］:：]+)[:：][\s\u200b]*[:：]/gu)) {
+    if (!fields.has(compact(match[1]))) continue;
+    const before = body.slice(0, match.index).replace(/[\s\u200b]+/gu, '');
+    const slashes = /\\+$/.exec(before)?.[0].length ?? 0;
+    if (slashes % 2 === 0) return match.index;
+  }
+}
+
 function parseFields(line: string, day: string, number: number, ref?: FocusRefs[number]): FocusRecord | undefined {
   const dot = line.search(/[·•]/);
   if (dot < 0) return;
@@ -83,9 +97,10 @@ function parseFields(line: string, day: string, number: number, ref?: FocusRefs[
   if (!Number.isFinite(start) || start > end) return;
   // Keep the task's original spelling and spaces. Only normalize the syntax around it.
   const body = line.slice(dot + 1);
-  const boundary = body.search(/(?<!\\)[[［][^[\]［］:：]+[:：][\s\u200b]*[:：]/u);
-  if (boundary < 0) return;
-  const name = body.slice(0, boundary).trim().replace(/\\([\\[\]*_`~#<>%|])/g, '$1');
+  const boundary = firstField(body);
+  if (boundary === undefined) return;
+  const name = body.slice(0, boundary).replace(/^[\s\u200b]+|[\s\u200b]+$/gu, '')
+    .replace(/\\([\s\u200b]*)([\\[\]*_`~#<>%|])/gu, '$1$2');
   if (!name) return;
   const values = new Map<string, string>();
   const syntax = compact(body.slice(boundary));
@@ -112,7 +127,7 @@ function parseFields(line: string, day: string, number: number, ref?: FocusRefs[
 }
 
 function parseLegacy(line: string) {
-  const data = /^- .+ %%ec-focus:([a-zA-Z0-9+/=]+)%%\s*$/.exec(line)?.[1];
+  const data = /^-.+%%ec-focus:([a-zA-Z0-9+/=]+)%%$/.exec(line.replace(/[\s\u200b]+/gu, ''))?.[1];
   if (!data) return;
   try {
     const value: unknown = JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(data), c => c.charCodeAt(0))));
@@ -141,15 +156,15 @@ function scan(lines: string[], day: string, refs: FocusRefs) {
     if (!comment) {
       fence = /^ {0,3}(`{3,}|~{3,})/.exec(line)?.[1] ?? '';
       if (fence) return;
-      if (line.includes('ec-focus:')) {
-        const row = parseLegacy(line);
-        if (row) {
-          if (row.day === day) rows.set(row.id, { index, row });
-          return;
-        }
-      }
-      if (/^\s*[-*+－＊＋]/.test(line) && /[%％[［]/.test(line)) {
+      if (/^[\s\u200b]*[-*+－＊＋]/.test(line) && /[%％[［]/.test(line)) {
         const normalized = compact(line);
+        if (normalized.includes('%%ec-focus:')) {
+          const row = parseLegacy(line);
+          if (row) {
+            if (!day || row.day === day) rows.set(row.id, { index, row });
+            return;
+          }
+        }
         if (/%%(?:专注|focus)#/.test(normalized) || (/\[(?:时长|duration)::/.test(normalized) && /\[(?:状态|status|超时|overtime)::/.test(normalized))) {
           const tag = /%%(?:专注|focus)#(\d{1,6})%%$/.exec(normalized);
           const number = Number(tag?.[1] ?? 0);
@@ -180,6 +195,38 @@ export function readFocus(text: string, day: string, refs: FocusRefs = {}) {
   return focusData(text, day, refs).rows;
 }
 
+export interface FocusLine { range: string; detail: string; task?: string }
+
+function briefDuration(ms: number, zh: boolean) {
+  if (ms < 5000) {
+    const value = ms && ms < 100 ? '<0.1' : String(Math.round(ms / 100) / 10);
+    return value + (zh ? ' 秒' : 's');
+  }
+  const total = Math.round(ms / 1000);
+  const h = Math.floor(total / 3600), m = Math.floor(total / 60) % 60, s = total % 60;
+  return [h && h + (zh ? ' 时' : 'h'), m && m + (zh ? ' 分' : 'm'),
+    s && String(s).padStart(h || m ? 2 : 1, '0') + (zh ? ' 秒' : 's')].filter(Boolean).join(' ');
+}
+
+// Keyed by physical line, including any blank lines. Invalid rows and
+// duplicate numbers stay visible as source for correction.
+export function focusNoteLines(text: string, zh: boolean) {
+  const display = new Map<number, FocusLine>();
+  const { rows } = scan(text.split(/\r?\n/), '', {});
+  for (const { index, row } of rows.values()) {
+    const time = (ms: number) => row.day ? clock(ms, row.day) :
+      ms === 86400000 ? '24:00:00' : new Date(ms).toISOString().slice(11, 19);
+    const start = time(row.start), end = time(row.end);
+    const length = row.ms < 60000 || start.slice(0, 5) === end.slice(0, 5) ? 8 : 5;
+    const range = start.slice(0, length) + '–' + end.slice(0, length);
+    let detail = briefDuration(row.ms, zh);
+    if (!row.completed) detail += ' · ' + result(row, zh);
+    else if (row.overtime) detail += ' · ' + (zh ? '超时 ' : 'Overtime ') + briefDuration(row.overtime, zh);
+    display.set(index, { range, detail, task: row.task?.title });
+  }
+  return display;
+}
+
 function numberedLine(row: FocusRecord, zh: boolean, number: number, refs: FocusRefs) {
   if (number > 999999) throw new Error(zh ? '专注编号超出范围。' : 'Focus number out of range.');
   refs[number] = { id: row.id, start: row.start, end: row.end, path: row.task?.path, line: row.task?.line };
@@ -202,6 +249,10 @@ export function writeFocus(text: string, row: FocusRecord, zh: boolean, refs: Fo
     add.push(numberedLine(row, zh, last + 1, refs));
     if (pos === lines.length || lines[pos].trim()) add.push('');
     lines.splice(pos, 0, ...add);
+    const first = section + 1;
+    if (section >= 0 && (pos === first || [...rows.values()].some(item => item.index === first))) {
+      lines.splice(first, 0, '');
+    }
   }
   return lines.join(newline);
 }

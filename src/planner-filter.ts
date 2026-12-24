@@ -50,6 +50,8 @@ export class PlannerFilter {
     this.selected = this.keys.length === 1 ? undefined : new Set([key]);
   }
 
+  accepts(entry: Entry) { return this.includes(this.category(entry)); }
+
   private category(entry: Entry) {
     let key = this.categories.get(entry);
     if (!key) {

@@ -3,6 +3,7 @@ import { language, t } from './labels.ts';
 import type { Entry } from './layout.ts';
 import { editorTaskDescription } from './markdown.ts';
 import type { TaskStore } from './store.ts';
+import { documentChips } from './task-document-ui.ts';
 import { bindTaskSave } from './task-editor-save.ts';
 import { spansDates, taskDay, TaskDayDialog, TaskRangeDialog } from './task-date-picker.ts';
 import { calendarDate, clamp, clock, DAY_MINUTES } from './time.ts';
@@ -23,10 +24,10 @@ function anchorRect(anchor?: EditAnchor) {
 export class SubtaskDialog extends Modal {
   private rect?: DOMRect;
   private observer?: ResizeObserver;
-  private blankClick?: AbortController;
+  private blankClick?: ReturnType<typeof bindTaskSave>;
 
   constructor(app: App, private entry: Entry, private source: ScheduleSource, private store: TaskStore, anchor?: EditAnchor,
-    private expand?: (name: string, schedule: TodoSchedule | undefined, entry: Entry) => void) {
+    private expand?: (name: string, schedule: TodoSchedule | undefined, entry: Entry, removedDocuments: string[]) => void) {
     super(app);
     this.scope = new Scope(this.scope);
     this.rect = anchorRect(anchor);
@@ -89,13 +90,14 @@ export class SubtaskDialog extends Modal {
       const end = to != null && to > start ? to : Math.min(DAY_MINUTES, start + 30);
       new TaskRangeDialog(this.app, day, {start, end}, source, entry, value => display(timedSchedule(day, value))).open();
     };
+    const documents = documentChips(form, store, entry, open => this.blankClick?.navigate(open));
     if (this.expand) {
       const label = t('More options for this subtask', '编辑子任务标签和重复规则');
       const expand = ref.createEl('button', {cls:'ecn-quick-expand', attr:{type:'button', 'aria-label':label, title:label}});
       setIcon(expand, 'maximize-2');
       expand.onclick = () => {
         this.close();
-        this.expand?.(title.value, sameSchedule(schedule, initial) ? undefined : schedule, entry);
+        this.expand?.(title.value, sameSchedule(schedule, initial) ? undefined : schedule, entry, documents.removed);
       };
     }
     const error = form.createDiv({ cls: 'ecn-error', attr: {role:'alert'} });
@@ -120,7 +122,7 @@ export class SubtaskDialog extends Modal {
     };
     footer.createEl('button', {cls:'ecn-edit-cancel', text:t('Cancel', '取消'), attr:{type:'button'}}).onclick = () => this.close();
     const save = footer.createEl('button', {cls:'mod-cta', text:t('Save', '保存'), attr:{type:'submit'}});
-    const changed = () => deleted || title.value.trim() !== original || !sameSchedule(schedule, initial);
+    const changed = () => deleted || !!documents.removed.length || title.value.trim() !== original || !sameSchedule(schedule, initial);
     const persist = async (keepOpen = false) => {
       if (save.disabled) return;
       save.disabled = remove.disabled = true;
@@ -132,7 +134,7 @@ export class SubtaskDialog extends Modal {
         } else if (changed()) {
           const name = title.value.trim(), submitted = schedule;
           await store.editSubtask(entry, name, sameSchedule(submitted, initial) ? undefined : submitted,
-            keepOpen ? saved => { entry = this.entry = saved; } : undefined);
+            keepOpen ? saved => { entry = this.entry = saved; documents.saved(saved); } : undefined, [...documents.removed]);
           original = name;
           initial = submitted;
         }
@@ -143,9 +145,9 @@ export class SubtaskDialog extends Modal {
       } finally { save.disabled = remove.disabled = false; }
     };
     form.onsubmit = event => { event.preventDefault(); void persist(); };
-    this.blankClick = bindTaskSave(this, form, save, { title, save: persist, changed, removing: () => deleted });
+    this.blankClick = bindTaskSave(this, form, save, { title, save: persist, changed, saving: () => save.disabled, removing: () => deleted });
     title.onkeydown = event => {
-      if (event.key !== 'Enter' || event.isComposing) return;
+      if (event.defaultPrevented || event.key !== 'Enter' || event.isComposing || event.keyCode === 229 || event.repeat) return;
       event.preventDefault();
       form.requestSubmit();
     };
