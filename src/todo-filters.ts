@@ -234,7 +234,6 @@ export function customFilter(menu: HTMLElement, range: CompletionFilter, back: (
 
 export function completionFilter(section: HTMLElement, change: (range: CompletionFilter) => void) {
   const button = section.createEl('button', {attr:{type:'button'}, cls:'ecn-completion-filter'});
-  const icon = button.createSpan();
   const title = button.createSpan();
   setIcon(button.createSpan({cls:'ecn-todo-caret'}), 'chevron-down');
   const label = t('Completion time', '完成时间');
@@ -294,8 +293,6 @@ export function completionFilter(section: HTMLElement, change: (range: Completio
     if (title.textContent !== text) {
       title.setText(text);
       button.setAttribute('aria-label', t('Filter completed tasks', '筛选已完成任务') + ' · ' + text);
-      button.toggleClass('is-active', range.mode !== 'all');
-      setIcon(icon, range.mode === 'limit' ? 'list' : 'calendar-days');
     }
     if (menu.matches(':popover-open')) {
       if (preview) preview(today, count);

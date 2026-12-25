@@ -4,10 +4,12 @@ import { hasSchedule } from './subtasks.ts';
 import { language, t } from './labels.ts';
 import { clickDate, dragDates, type DateSelection } from './date-selection.ts';
 import { daysBetween } from './recurrence.ts';
+import { initialPickerTime, opensOnTimeline, pickerEnd, pickerEndsNextDay } from './time-selection.ts';
 import { DAY_MINUTES, calendarDate, calendarWeeks, clamp, clock, dateKey, parseStamp, plusDays, shiftMonth } from './time.ts';
 import type { Entry } from './layout.ts';
+import type { DaySlot } from './slots.ts';
 import { timeFields, type ScheduleSource } from './time-range-picker.ts';
-import { dateSpan, endsAtMidnight, timedSchedule, type TodoSchedule } from './todos.ts';
+import { dateSpan, timedSchedule, withoutTaskTime, type TodoSchedule } from './todos.ts';
 import type { DateKey, Range, Stamp } from './time.ts';
 
 function relativeDays() {
@@ -184,9 +186,101 @@ export function positionPopover(panel: HTMLElement, anchor: HTMLElement, keepSid
   panel.style.top = clamp(y, 8, Math.max(8, win.innerHeight - height - 8)) + 'px';
 }
 
+export function taskTimeCaption(schedule: TodoSchedule, separator = ' – ') {
+  const a = schedule.start?.minute, b = pickerEnd(schedule);
+  if (a == null) return b == null ? t('All day', '全天') : t('Due ', '截止 ') + clock(b);
+  if (b == null) return t('Start ', '开始 ') + clock(a);
+  const finish = b > DAY_MINUTES ? t('next day ', '次日') + clock(b - DAY_MINUTES) : clock(b);
+  return clock(a) + separator + finish;
+}
+
+export function taskTimeControl(parent: HTMLElement, read: () => TodoSchedule, apply: (next: TodoSchedule) => void) {
+  const group = parent.createDiv({ cls: 'ecn-time-chip' });
+  const el = group.createEl('button', { cls: 'ecn-adjust-time', attr: { type: 'button' } });
+  setIcon(el.createSpan(), 'clock');
+  const caption = el.createSpan();
+  const label = 'ecn-clear-time-' + crypto.randomUUID();
+  group.createSpan({ text: t('Clear time and keep the dates', '清除时间，保留日期并设为全天'), attr: { id: label, hidden: '' } });
+  const clear = group.createEl('button', { cls: 'ecn-clear-time', attr: { type: 'button', 'aria-labelledby': label } });
+  setIcon(clear, 'x');
+  clear.onclick = () => {
+    apply(withoutTaskTime(read()));
+    if (!el.disabled) el.focus({ preventScroll: true });
+  };
+  return { el, caption, clear };
+}
+
+type PickerPages = {
+  mode: 'popover';
+  startWithTime: boolean;
+  choose: (value: TodoSchedule) => void;
+  position: () => void;
+} | {
+  mode: 'dialog';
+  confirm: (range: Range, day: DateKey) => void;
+  cancel: () => void;
+};
+
+function dateTimePages(panel: HTMLElement, current: TodoSchedule, source: ScheduleSource,
+  editing: Entry | undefined, options: PickerPages) {
+  const popover = options.mode === 'popover';
+  const day = pickerEndsNextDay(current) ? current.start!.date : current.end?.date ?? current.start?.date;
+  const calendar = panel.createDiv(popover ? undefined : { cls: 'ecn-date-popover ecn-embedded-calendar' });
+  const times = panel.createDiv(popover ? { cls: 'ecn-todo-times' } : undefined);
+  let picker: ReturnType<typeof timeFields> | undefined;
+  let draft: Range | undefined;
+  times.hidden = true;
+  const closeTimes = () => {
+    picker?.destroy();
+    picker = undefined;
+    times.empty();
+    times.hidden = true;
+  };
+  const openTimes = (selected: DateKey) => {
+    if (popover && editing?.task.children?.some(hasSchedule)) return options.choose(dateSpan(selected, selected));
+    calendar.hidden = true;
+    times.hidden = false;
+    const { day: date, range } = draft ? { day: selected, range: draft } : initialPickerTime(selected, current);
+    picker = timeFields(times, date, range, {
+      source, editing,
+      confirm: value => popover ? options.choose(timedSchedule(date, value)) : options.confirm(value, date),
+      allDay: popover,
+      secondary: popover ? t('All day', '全天') : t('Cancel', '取消'),
+      other: popover ? () => options.choose(dateSpan(date, date)) : options.cancel,
+      back: value => {
+        draft = value;
+        closeTimes();
+        calendar.hidden = false;
+        markDay(date, true);
+        if (popover) options.position();
+        calendar.querySelector<HTMLButtonElement>('button[aria-pressed=true]')?.focus({ preventScroll: true });
+      },
+    });
+    if (popover) options.position();
+  };
+  const markDay = renderDateCalendar(calendar, day, openTimes, popover ? {
+    select: ({ first, last }) => options.choose(dateSpan(first, last)),
+  } : undefined);
+  const footer = calendar.createDiv({ cls: 'ecn-date-footer' });
+  const action = (text: string, run: () => void) => {
+    footer.createEl('button', { cls: 'ecn-date-now', text, attr: { type: 'button' } }).onclick = run;
+  };
+  action(t('Today', '今天'), () => openTimes(dateKey(new Date())));
+  if (!popover) action(t('Cancel', '取消'), options.cancel);
+  else if (day) action(t('Clear date', '清除日期'), () => options.choose({ start: null, end: null }));
+
+  // Set the popup height before the lane measures its viewport and scrolls to the selection.
+  if (popover) options.position();
+  const direct = popover ? options.startWithTime && !editing?.task.children?.some(hasSchedule) : opensOnTimeline(current);
+  if (direct && day) openTimes(day);
+  return { escape: () => picker?.escape() ?? false, destroy: closeTimes };
+}
+
 export class TaskRangeDialog extends Modal {
-  constructor(app: App, private day: DateKey, private range: Range, private source: ScheduleSource,
-    private entry: Entry | undefined, private apply: (range: Range) => void, private remove?: () => void) {
+  private picker?: ReturnType<typeof timeFields>;
+
+  constructor(app: App, private current: TodoSchedule | DaySlot, private source: ScheduleSource,
+    private entry: Entry | undefined, private apply: (range: Range, day: DateKey) => void) {
     super(app);
     // Give the active wheel or drag first refusal before the modal handles Escape.
     this.scope = new Scope(this.scope);
@@ -194,17 +288,27 @@ export class TaskRangeDialog extends Modal {
 
   onOpen() {
     this.modalEl.addClass('ecn-slot-modal');
-    this.setTitle(t('Time on ', '安排时段 · ') + this.day);
-    const picker = timeFields(this.contentEl, this.day, this.range, {
-      source: this.source, editing: this.entry,
-      confirm: value => { this.close(); this.apply(value); },
-      secondary: this.remove ? t('Remove time', '移除此时段') : t('Cancel', '取消'),
-      other: () => { this.close(); this.remove?.(); },
-    });
+    this.setTitle(t('Choose date and time', '选择日期和时间'));
+    const current = this.current;
+    const confirm = (range: Range, day: DateKey) => { this.close(); this.apply(range, day); };
+    // A legacy note allocation is tied to a particular day on its parent.
+    if ('date' in current) {
+      this.picker = timeFields(this.contentEl, current.date, current, {
+        source: this.source, editing: this.entry, confirm: range => confirm(range, current.date),
+        secondary: t('Cancel', '取消'), other: () => this.close(),
+      });
+    } else {
+      this.picker = dateTimePages(this.contentEl, current, this.source, this.entry,
+        { mode: 'dialog', confirm, cancel: () => this.close() });
+    }
     this.scope.register(null, 'Escape', event => {
-      if (!event.isComposing && !event.repeat && !picker.escape()) this.close();
+      if (!event.isComposing && !event.repeat && !this.picker?.escape()) this.close();
       return false;
     });
+  }
+
+  onClose() {
+    this.picker?.destroy();
   }
 }
 
@@ -219,47 +323,30 @@ export function pickTodoDate(host: HTMLElement, anchor: HTMLButtonElement, curre
     choice = value;
     panel.hidePopover();
   };
-  const midnight = endsAtMidnight(current);
-  const day = midnight ? current.start!.date : current.end?.date ?? current.start?.date;
-  const calendar = panel.createDiv();
-  const times = panel.createDiv({ cls: 'ecn-todo-times' });
-  times.hidden = true;
-  const openTimes = (date: DateKey) => {
-    if (editing?.task.children?.some(hasSchedule)) return choose(dateSpan(date, date));
-    calendar.hidden = true;
-    times.empty();
-    times.hidden = false;
-    const from = current.start?.minute;
-    const to = midnight ? DAY_MINUTES : current.end?.minute;
-    const start = clamp(from ?? (to ? to - 30 : 540), 0, DAY_MINUTES - 1);
-    const end = to != null && to > start ? to : Math.min(DAY_MINUTES, start + 30);
-    timeFields(times, date, { start, end }, {
-      source, editing, confirm: range => choose(timedSchedule(date, range)),
-      secondary: t('All day', '全天'), other: () => choose(dateSpan(date, date)),
-      back: () => {
-        times.hidden = true;
-        calendar.hidden = false;
-        markDay(date);
-        position();
-      },
-    });
-    position();
+  const editor = anchor.closest<HTMLElement>('.ecn-task-modal');
+  const position = () => {
+    if (!editor) return positionPopover(panel, anchor, true);
+    const { innerWidth, innerHeight } = anchor.win;
+    const rect = anchor.getBoundingClientRect();
+    const width = panel.offsetWidth;
+    const edge = editor.getBoundingClientRect().right;
+    const beside = innerWidth - rect.right >= width + 22;
+    const below = innerHeight - rect.bottom - 14, above = rect.top - 14;
+    const limit = beside ? innerHeight - 16 : Math.min(innerHeight - 16, Math.max(252, above, below));
+    panel.style.setProperty('--ecn-child-picker-height', limit + 'px');
+    const height = panel.offsetHeight;
+    const x = beside ? edge + 14 : rect.right - width;
+    const y = beside ? rect.top + (rect.height - height) / 2
+      : below >= height || below >= above ? rect.bottom + 6 : rect.top - height - 6;
+    panel.style.left = clamp(x, 8, Math.max(8, innerWidth - width - 8)) + 'px';
+    panel.style.top = clamp(y, 8, Math.max(8, innerHeight - height - 8)) + 'px';
   };
-  const markDay = renderDateCalendar(calendar, day, openTimes, {
-    select: ({ first, last }) => choose(dateSpan(first, last)),
-  });
-  const footer = calendar.createDiv({ cls: 'ecn-date-footer' });
-  footer.createEl('button', { cls: 'ecn-date-now', text: t('Today', '今天'), attr: { type: 'button' } })
-    .addEventListener('click', () => openTimes(dateKey(new Date())));
-  if (day) footer.createEl('button', { cls: 'ecn-date-now', text: t('Clear date', '清除日期'), attr: { type: 'button' } })
-    .addEventListener('click', () => choose({ start: null, end: null }));
-
-  const position = () => positionPopover(panel, anchor, true);
   const onScroll = (event: Event) => { if (!panel.contains(event.target as Node)) position(); };
   const resize = new ResizeObserver(position);
   panel.addEventListener('beforetoggle', (event) => {
     if (event.newState !== 'closed') return;
     resize.disconnect();
+    pages.destroy();
     host.removeEventListener('scroll', onScroll, true);
     anchor.popoverTargetElement = null;
     anchor.setAttribute('aria-expanded', 'false');
@@ -271,11 +358,14 @@ export function pickTodoDate(host: HTMLElement, anchor: HTMLButtonElement, curre
   anchor.setAttribute('aria-expanded', 'true');
   anchor.popoverTargetElement = panel;
   panel.showPopover();
-  if (startWithTime && day && !editing?.task.children?.some(hasSchedule)) openTimes(day);
-  position();
+  const pages = dateTimePages(panel, current, source, editing, { mode: 'popover', choose, startWithTime, position });
   resize.observe(host);
   resize.observe(panel);
   host.addEventListener('scroll', onScroll, true);
+  if (editor) resize.observe(editor.doc.documentElement);
+  return () => {
+    if (!pages.escape()) panel.hidePopover();
+  };
 }
 
 export function taskDay(schedule: TodoSchedule) {
@@ -284,7 +374,7 @@ export function taskDay(schedule: TodoSchedule) {
 
 export function spansDates(schedule: TodoSchedule) {
   const { start, end } = schedule;
-  return !!start && !!end && start.date !== end.date && !endsAtMidnight(schedule);
+  return !!start && !!end && start.date !== end.date && !pickerEndsNextDay(schedule);
 }
 
 export function moveTaskDate(schedule: TodoSchedule, from: DateKey, to = from): TodoSchedule {
@@ -295,7 +385,7 @@ export function moveTaskDate(schedule: TodoSchedule, from: DateKey, to = from): 
   }
   return {
     start: start && { ...start, date: from },
-    end: end && { ...end, date: endsAtMidnight(schedule) ? plusDays(from, 1) : from },
+    end: end && { ...end, date: pickerEndsNextDay(schedule) ? plusDays(from, 1) : from },
   };
 }
 

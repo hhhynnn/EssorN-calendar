@@ -1,9 +1,9 @@
 import { type Entry, entryDone } from './layout.ts';
-import { afterTask, revertTaskChange, type TaskChange, editTaskFields, findCurrentLine, isCancelled, parseTasks, replaceTaskLines, type Task, type ChildEdit } from './markdown.ts';
+import { afterTask, revertTaskChange, type TaskChange, editTaskFields, findCurrentLine, isCancelled, parseTasks, replaceTaskLines, resizeTask, type Task, type ChildEdit } from './markdown.ts';
 import type { DaySlot } from './slots.ts';
 import { writeTreeChanges } from './subtasks.ts';
 import { plusDays, type DateKey, type Stamp } from './time.ts';
-import { editTodo, type TodoSchedule } from './todos.ts';
+import { dateSpan, editTodo, type TodoSchedule } from './todos.ts';
 
 export type ScheduleEdit = (task: Task, today: DateKey) => string;
 export interface ScheduleChange {
@@ -73,6 +73,19 @@ export function arrangementPool(source: Iterable<Entry>, include: (entry: Entry)
 
 export function scheduleEdit(dates: TodoSchedule): ScheduleEdit {
   return (task, today) => editTaskFields(task, editTodo(task, undefined, dates), today);
+}
+
+// Change only the exceeded edge. Long timed bars keep their clock times and
+// an end at 00:00 still belongs to the preceding calendar day.
+export function extendAllDay(date: DateKey): ScheduleEdit {
+  return (task, today) => {
+    const old = taskDates(task);
+    if (!old || (date >= old.first && date <= old.last)) return task.raw;
+    if (date < old.first) return resizeTask(task, 'start', { date, minute: task.start?.minute ?? null }, today);
+    if (!task.start) return scheduleEdit(dateSpan(old.first, date))(task, today);
+    const minute = task.end?.minute ?? null;
+    return resizeTask(task, 'end', { date: minute === 0 ? plusDays(date, 1) : date, minute }, today);
+  };
 }
 
 // The calendar can promote a nested checklist when its first child gets a

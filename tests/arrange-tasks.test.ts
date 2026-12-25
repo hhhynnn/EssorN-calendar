@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { arrangementPool, ArrangementHistory, excludesChild, parentDates, restoreSchedule, scheduleEdit, taskDates, writeSchedule } from '../src/arrange-tasks.ts';
+import { arrangementPool, ArrangementHistory, excludesChild, extendAllDay, parentDates, restoreSchedule, scheduleEdit, taskDates, writeSchedule } from '../src/arrange-tasks.ts';
 import { moveAllDayTask, parseTasks } from '../src/markdown.ts';
 import { dropRange } from '../src/layout.ts';
 import { layoutWeek } from '../src/month-layout.ts';
@@ -62,12 +62,29 @@ test('week drop adds a missing prefix, extends parent, and replays only the affe
   assert.throws(() => restoreSchedule(updated.replace('Finish docs','New title'),change,false));
 });
 
+test('week band drops extend just one edge, leaving all existing child blocks in place', () => {
+  const drop = (source: string, date: string) =>
+    writeSchedule(source, entries(source)[0], extendAllDay(date), now, false);
+  const earlier = drop(note, '2026-12-18');
+  assert.equal(earlier.updated, note.replace(first,'2026-12-18'));
+  assert.equal(restoreSchedule(earlier.updated,earlier.change,false),note);
+  const later = drop(earlier.updated, '2027-01-02');
+  assert.equal(later.updated, earlier.updated.replace(last,'2027-01-02'));
+  assert.equal(drop(later.updated,first).updated, later.updated);
+  assert.equal(restoreSchedule(later.updated,later.change,false),earlier.updated);
+  const single = '- [ ] Project 📅 2026-12-24 ^ref';
+  assert.equal(drop(single,first).updated,'- [ ] Project 🛫 2026-12-21 📅 2026-12-24 ^ref');
+  assert.equal(drop(single,'2026-12-28').updated,'- [ ] Project 🛫 2026-12-24 📅 2026-12-28 ^ref');
+  const midnight = '- [ ] Trip 🛫 2026-12-21 15:00 📅 2026-12-24 00:00';
+  assert.equal(drop(midnight,last).updated, midnight.replace(last,'2026-12-25'));
+});
+
 test('first allocation supplies the missing parent dates and subsequent moves only widen them', () => {
   const a = schedule(note,5,first,last);
   const planned = entries(a.updated);
   assert.deepEqual(taskDates(planned[4].task),{first,last});
   const hours = {start:480,end:1320};
-  assert.equal(dropRange(planned[4], '2026-12-19', 540, hours), null);
+  assert.deepEqual(dropRange(planned[4], '2026-12-19', 540, hours), {start:540,end:570});
   assert.deepEqual(dropRange(planned[5], '2026-12-19', 540, hours), {start:540,end:570});
   const b = schedule(a.updated,5,'2026-12-19');
   assert.deepEqual(taskDates(entries(b.updated)[4].task),{first:'2026-12-19',last});

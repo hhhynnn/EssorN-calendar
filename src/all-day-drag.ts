@@ -1,10 +1,11 @@
 import { DRAG_PIXELS, HOLD_MS } from './gestures.ts';
-import { dropRange, placementRange, type Entry } from './layout.ts';
-import { t } from './labels.ts';
+import type { Entry } from './layout.ts';
 import { clock, type DateKey, type Range } from './time.ts';
 
 interface Target {
-  show: () => () => void;
+  // Consecutive hits in one week view can update the same preview in place.
+  preview?: object;
+  show: () => (dropped?: boolean) => void;
   commit: () => void;
 }
 // A child being edited has no durable line until the user saves the dialog.
@@ -26,25 +27,15 @@ export function registerTimeDrop(area: HTMLElement, hit: HitTest) {
   targets.set(area, hit);
 }
 
-export function timeTarget(plane: HTMLElement, entry: Entry | DraftDrop, date: DateKey, minute: number, hours: Range,
-  y: (time: number) => string, save: (source: Entry, range: Range) => void,
-  parent?: { highlight: () => string | undefined; clear: () => void }): Target {
-  const range = 'task' in entry ? dropRange(entry, date, minute, hours) : placementRange(minute, hours, entry.duration());
+export function timeTarget(plane: HTMLElement, range: Range, y: (time: number) => string, commit: () => void): Target {
   return {
     show() {
-      const hint = parent?.highlight();
-      const ghost = plane.createDiv({ cls: 'ecn-time-drop', text: range ? clock(range.start) + '–' + clock(range.end) + (hint ? ' · ' + hint : '')
-        : t('Outside task dates', '超出任务日期') });
-      ghost.toggleClass('is-invalid', !range);
-      ghost.style.top = y(range?.start ?? minute);
-      if (range) ghost.style.bottom = 'calc(100% - ' + y(range.end) + ')';
-      return () => { ghost.remove(); parent?.clear(); };
+      const ghost = plane.createDiv({ cls: 'ecn-time-drop', text: clock(range.start) + '–' + clock(range.end) });
+      ghost.style.top = y(range.start);
+      ghost.style.bottom = 'calc(100% - ' + y(range.end) + ')';
+      return () => ghost.remove();
     },
-    commit() {
-      if (!range) return;
-      if ('task' in entry) save(entry, range);
-      else entry.schedule(date, range);
-    },
+    commit,
   };
 }
 
@@ -95,9 +86,9 @@ export class AllDayGesture {
       const id = down.pointerId;
       source.setPointerCapture(id);
       let moved = false, armed = false;
-      let clear: (() => void) | undefined;
+      let clear: ((dropped?: boolean) => void) | undefined;
+      let preview: object | undefined;
       const point = (event: PointerEvent) => {
-        clear?.();
         const { clientX: x, clientY: y } = event;
         let target = 'listTarget' in entry ? entry.listTarget?.(x, y) : undefined;
         if (!target) {
@@ -105,6 +96,8 @@ export class AllDayGesture {
           const area = doc.elementFromPoint(x, y)?.closest('[data-ecn-drop]');
           target = area ? targets.get(area)?.(entry, x, y) : undefined;
         }
+        if (!preview || preview !== target?.preview) clear?.();
+        preview = target?.preview;
         clear = target?.show();
         return target;
       };
@@ -124,6 +117,8 @@ export class AllDayGesture {
       };
       const drop = (event: PointerEvent) => {
         const target = point(event);
+        clear?.(true);
+        clear = undefined;
         this.cancel();
         target?.commit();
       };

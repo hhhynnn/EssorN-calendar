@@ -53,7 +53,7 @@ export function resizeMonthSpan(span: DaySpan, edge: 'start' | 'end', target: Da
   return { first: edge === 'start' ? date : first, last: edge === 'end' ? date : last, stamp };
 }
 
-export function weekSegment(span: DaySpan, dates: DateKey[]) {
+export function weekSegment(span: Pick<DaySpan, 'first' | 'last'>, dates: DateKey[]) {
   return { left: dates.findIndex(date => date >= span.first), right: dates.findLastIndex(date => date <= span.last) };
 }
 

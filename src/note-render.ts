@@ -65,7 +65,7 @@ export function openNotePart(host: NoteHost, anchor: HTMLButtonElement, part: No
   const source = { settings, schedule: () => store.entries() };
   if (part.kind === 'slot') {
     const slot = slotOn(task, part.detail);
-    if (slot) new TaskRangeDialog(host.app, slot.date, slot, source, {...entry, slot}, range => {
+    if (slot) new TaskRangeDialog(host.app, slot, source, {...entry, slot}, range => {
       if (!anchor.isConnected) return;
       if (!save) void store.placeAllDay({...entry, slot}, slot.date, range).catch(errorNotice);
       else try { save({slot: slot.date, range}); } catch (error) { errorNotice(error); }
@@ -189,6 +189,7 @@ export function renderNoteAgenda(el: HTMLElement, ctx: MarkdownPostProcessorCont
     const completed = completedHint(parts);
     if (completed) check.title = completed;
     for (const part of parts) {
+      if (part.kind === 'parentTitle') continue; // Markdown already hides the comment.
       if (part.kind === 'document') readingLink(row, part);
       else if (part.kind === 'children') readingChildren(row, part, child);
       else {

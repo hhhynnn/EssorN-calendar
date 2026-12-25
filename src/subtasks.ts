@@ -1,6 +1,6 @@
 import { afterTask, changeStatus, editTaskFields, editorTaskDescription, fieldValue, findCurrentLine, isCancelled, isDone,
   moveAllDayTask, nextTaskLine, parseTask, parseTasks, replaceTaskLines, resizeTask, taskIndent, taskLines,
-  taskTags, validateExistingTaskEdit, withoutTaskPrefix, withoutTaskTags, writeNewTask, type ChildEdit, type LineChange, type Task } from './markdown.ts';
+  taskTags, validateExistingTaskEdit, withoutTaskPrefix, withoutTaskTags, withoutParentTitleMarker, writeNewTask, type ChildEdit, type LineChange, type Task } from './markdown.ts';
 import { slots, withoutSlots, type DaySlot } from './slots.ts';
 import { activeSlots } from './layout.ts';
 import { daysBetween } from './recurrence.ts';
@@ -131,6 +131,7 @@ function detach(text: string, line: number, moved?: (offset: number) => void) {
   const endings = text.match(/\r?\n/g) ?? [];
   const indent = taskIndent(task), base = taskIndent(root);
   if (parent.children?.length === 1) lines[parent.line] = lines[parent.line].replace(' ' + marker, '');
+  lines[line] = withoutParentTitleMarker(task) + lines[line].slice(task.raw.length);
   const block = lines.splice(line, end - line).map(raw => base + raw.slice(indent.length));
   lines.splice(target - block.length, 0, ...block);
   moved?.(target - end);
@@ -175,7 +176,8 @@ export function writeTreeChanges(text: string, changes: LineChange[], now: Stamp
       // Deleting a parent never silently deletes the child notes.
       for (const c of existing) if (!edits.has(c.line)) {
         for (const item of [c, ...descendants(c)]) {
-          edits.set(item.line, { task: item, replacement: taskIndent(parent) + item.raw.slice(taskIndent(c).length) });
+          const raw = item === c ? withoutParentTitleMarker(item) : item.raw;
+          edits.set(item.line, { task: item, replacement: taskIndent(parent) + raw.slice(taskIndent(c).length) });
         }
       }
       continue;

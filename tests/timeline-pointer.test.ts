@@ -3,11 +3,11 @@ import test, { type TestContext } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { readFile } from 'node:fs/promises';
 import { build } from 'esbuild';
-import { arrange, dayEntry, entryDone } from '../src/layout.ts';
+import { allDayOn, arrange, dayEntry, entryDone } from '../src/layout.ts';
 import { scheduleKey, replayTarget, waitForNavigation } from '../src/schedule-replay.ts';
 import { scheduleEdit } from '../src/arrange-tasks.ts';
 import { dateSpan, groupTodos, timedSchedule } from '../src/todos.ts';
-import { linkTaskNote, parseTask, parseTasks, updateTask } from '../src/markdown.ts';
+import { editTaskFields, linkTaskNote, parseTask, parseTasks, updateTask, writeNewTask } from '../src/markdown.ts';
 import type { OnTaskSaved, TodoCompletion } from '../src/store.ts';
 import type { Entry } from '../src/layout.ts';
 import type { Draft } from '../src/markdown.ts';
@@ -2071,6 +2071,9 @@ test('task card dates support reverse drag, midnight and returning to a single d
   const slot = timedSchedule(a, { start: 1380, end: 1440 });
   assert.equal(spansDates(slot), false);
   assert.deepEqual(moveTaskDate(slot, b), timedSchedule(b, { start: 1380, end: 1440 }));
+  const late = timedSchedule(a, { start: 1425, end: 1455 });
+  assert.equal(spansDates(late), false);
+  assert.deepEqual(moveTaskDate(late, b), timedSchedule(b, { start: 1425, end: 1455 }));
   const span = moveTaskDate(slot, b, a);
   assert.equal(spansDates(span), true);
   assert.deepEqual(span, dateSpan(a, b));
@@ -2091,6 +2094,7 @@ class FormNode extends EventTarget {
   style = { setProperty() {} };
   dataset: Record<string, string> = {};
   disabled = false;
+  hidden = false;
   picking = false;
   querySelector(selector: string): FormNode | null {
     if (selector === ':popover-open') return this.picking ? this : null;
@@ -2772,12 +2776,19 @@ test('added subtasks stay in the editor and outside clicks ask before writing ev
   const hero = form.querySelector('.ecn-edit-card')!;
   const line = hero.querySelector('.ecn-new-child')!;
   const input = line.children.find(n => n.tag === 'input')!;
+  const plus = line.querySelector('.ecn-child-plus')!;
+  const time = line.querySelector('.ecn-child-time')!;
+  assert.deepEqual(line.children.map(n => n.options.cls ?? n.tag), ['ecn-child-plus', 'input', 'ecn-child-time']);
+  assert.equal(time.options.attr?.['aria-haspopup'], 'dialog');
+  assert.equal(time.children.at(-1)?.textContent, 'Select time');
+  assert.equal(plus.options.attr?.type, 'button');
   const bg = new FormNode('div', {cls: 'modal-bg'});
   const click = (target: FormNode, start = target) => clickTaskEditor(container, target, start);
   input.value = '   ';
   click(bg);
   input.value = 'First';
-  line.children.find(n => n.tag === 'button')!.onclick!();
+  plus.click();
+  assert.equal(input.value, '');
   input.value = 'Second';
   for (const target of [input, line, hero, form, root, form.querySelector('.ecn-child-list')!,
     form.querySelector('.ecn-child-row')!, form.querySelector('.ecn-task-tags')!, form.querySelector('.ecn-edit-actions')!]) {
@@ -2817,6 +2828,49 @@ test('added subtasks stay in the editor and outside clicks ask before writing ev
   assert.deepEqual(saves, [['First', 'Second'], ['First', 'Second', 'Third']]);
 });
 
+test('clear time changes only the draft until save, and the time picker can restore a time', async () => {
+  const day = '2026-12-25';
+  const timed = `🛫 ${day} 10:00 📅 ${day} 10:45`;
+  const dates = `🛫 ${day} 📅 ${day}`;
+  for (const [raw, expected, existing, implicitStart] of [
+    [`- [ ] Plan #work ${timed} 🔁 every day ^plan`, `- [ ] Plan #work ${dates} 🔁 every day ^plan`, true, false],
+    [`- [ ] Plan ${timed}`, `- [ ] Plan ${dates}`, false, false],
+    [`- [ ] Plan ⏳ ${day} 10:00 📅 ${day} 10:45`, `- [ ] Plan 🛫 ${day} ⏳ ${day} 10:00 📅 ${day}`, true, true],
+  ] as const) {
+    const task = parseTask(raw, 0)!;
+    const root = new FormNode('div');
+    const writes: string[] = [];
+    const initial = implicitStart ? { ...task, start: null } : task;
+    const dialog = new TaskDialog({}, initial, async (draft: Draft) => {
+      writes.push(existing ? editTaskFields(task, draft, day) : writeNewTask(draft, day));
+    }, existing ? task : undefined, undefined, { settings: {}, setLabels: async () => {}, schedule: () => [] });
+    Object.assign(dialog, { containerEl: new FormNode('div'), contentEl: root, modalEl: { addClasses() {} }, setTitle() {}, close() {} });
+    dialog.onOpen();
+    const form = root.children[0], clear = form.querySelector('.ecn-clear-time')!;
+    const time = form.querySelector('.ecn-adjust-time')!, date = form.querySelector('.ecn-date-trigger')!.children[1];
+    const originalDate = date.textContent;
+    assert.equal(clear.hidden, false);
+    clear.click();
+    assert.equal(clear.hidden, true);
+    assert.equal(time.children[1].textContent, 'All day');
+    assert.equal(date.textContent, originalDate);
+    assert.equal(task.start?.minute, 600);
+    if (!existing) {
+      const open = TaskRangeDialog.prototype.open;
+      TaskRangeDialog.prototype.open = function() { this.apply({ start: 630, end: 690 }, day); };
+      try { time.click(); } finally { TaskRangeDialog.prototype.open = open; }
+      assert.equal(time.children[1].textContent, '10:30 – 11:30');
+      assert.equal(clear.hidden, false);
+      clear.click();
+    }
+    assert.deepEqual(writes, []);
+    form.dispatchEvent(new Event('submit', { cancelable: true }));
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(writes, [expected]);
+    assert.ok(allDayOn({ path: 'Test.md', task: parseTask(writes[0], 0)! }, day));
+  }
+});
+
 test('the task card uses the existing time picker without changing status, creation or scheduled dates', async () => {
   const day = '2026-12-16';
   const raw = `- [/] 🎯 Plan #work ➕ ${day} 🛫 ${day} 09:00 ⏳ ${day} 09:30 📅 ${day} 10:00 🔁 every day`;
@@ -2843,7 +2897,7 @@ test('the task card uses the existing time picker without changing status, creat
   assert.equal(get('ecn-adjust-time').children[1].textContent, '09:00 – 10:00');
   assert.equal(get('ecn-manage-labels').children[1].textContent, 'Edit labels');
   const open = TaskRangeDialog.prototype.open;
-  TaskRangeDialog.prototype.open = function() { this.apply({ start: 540, end: 645 }); };
+  TaskRangeDialog.prototype.open = function() { this.apply({ start: 540, end: 645 }, day); };
   try { get('ecn-adjust-time').onclick!(); }
   finally { TaskRangeDialog.prototype.open = open; }
   form.dispatchEvent(new Event('submit', { cancelable: true }));
@@ -3488,6 +3542,27 @@ function taskMenuFixture() {
   return { ...context, doc, open, labels };
 }
 
+test('week, month and timeline task menus keep Pomodoro and source actions without consulting the active note', () => {
+  const { timeline, card, doc, labels } = taskMenuFixture();
+  const entry = timeline.cardMap.get(card);
+  const linked: Entry[] = [];
+  const view = new ParallelView({}, { ...timeline.host, linkFocus: (item: Entry) => linked.push(item) });
+  view.root = { doc };
+  view.hover = { preview: {} };
+  view.app = { workspace: { getActiveFile: () => assert.fail('the main calendar has no document link action') } };
+  for (const mode of ['week', 'month', 'timeline']) {
+    view.mode = mode;
+    view.taskMenu(entry, { button: 2, clientX: 80, clientY: 80 });
+    const groups = doc.body.children.at(-1)!.children;
+    assert.deepEqual(labels(groups), [
+      ['Complete task', 'Delete task', 'Edit task'],
+      ['Link to Pomodoro', 'Open source document'],
+    ], mode);
+    groups[1].children[0].dispatchEvent(new Event('click'));
+  }
+  assert.deepEqual(linked, [entry, entry, entry]);
+});
+
 test('the last action in both single-task menus opens the source even without an active document', () => {
   const { timeline, card, third, open, labels, writes } = taskMenuFixture();
   const opened: Entry[] = [];
@@ -4126,6 +4201,88 @@ test('sidebar moves, resizes, date-only conversion and drawer scheduling share a
   await store.arrangeTask(entry(), scheduleEdit(dateSpan(day,day)), true);
   assert.equal(store.history.redo, undefined);
   assert.ok(store.history.rank(entry()) > 0);
+});
+
+test('moving between week time and all-day targets keeps previews temporary and commits only the final hit', async () => {
+  const {view} = parallelSelectionView();
+  const initial = '- [ ] Project 🛫 2026-12-22 📅 2026-12-23';
+  const {store,note,entry} = historyStore(initial);
+  const source = entry(), day = '2026-12-24', range = {start:615,end:645};
+  const events: string[] = [];
+  const writes: Promise<void>[] = [];
+  view.host.store = store;
+  Object.assign(view, {
+    scroll: {moving:false}, hideHover() {},
+    allocationCard: () => ({ entry:source, element:{} }),
+    moves: {
+      show: () => events.push('grid'), clear: () => events.push('clear'),
+      settle: () => events.push('settle'),
+    },
+    panel: {
+      previewAllDay: (_: Entry, date: string, time: Range | null) => events.push(date + (time ? ' timed' : ' dates')),
+      clearParent: (drop: boolean) => events.push(drop ? 'release' : 'cancel'),
+    },
+    change: (_: Entry, write: () => Promise<void>) => writes.push(write()),
+  });
+  const timed = view.allDayTarget(source,day,range);
+  const band = view.allDayTarget(source,day,null);
+  assert.equal(band.preview,timed.preview);
+  timed.show();
+  band.show()();
+  assert.deepEqual(events,[day+' timed','grid',day+' dates','clear','cancel','clear']);
+  assert.equal(note.text,initial);
+  view.allDayTarget(source,'2026-12-22',null).commit();
+  assert.equal(writes.length,0);
+  timed.show();
+  band.show()(true);
+  band.commit();
+  await writes[0];
+  assert.equal(note.text,initial.replace('2026-12-23',day));
+  await store.replaySchedule(false);
+  timed.show()(true);
+  timed.commit();
+  await writes[1];
+  assert.equal(events.at(-1),'settle');
+  assert.equal(entry().task.children?.length,1);
+  assert.equal(entry().task.end?.date,day);
+  assert.equal(entry().task.children?.[0].start?.minute,range.start);
+});
+
+test('dropping outside either edge extends the parent and adds one child as a single undo step', async () => {
+  const single = '- [ ] Reading #Book 📅 2026-12-24';
+  const existing = '    - [ ] Outline 🛫 2026-12-23 14:00 📅 2026-12-23 15:00';
+  const span = '- [ ] Reading #Book 🛫 2026-12-22 📅 2026-12-24 %%ecn-tree%%\r\n' + existing;
+  for (const parent of [single,span]) for (const date of ['2026-12-19','2026-12-27']) {
+    const initial = parent + '\r\n- [ ] Next\r\n';
+    const {store,note,entry} = historyStore(initial);
+    await store.placeAllDay(entry(),date,{start:1410,end:1440},true);
+    const added = note.text, task = entry().task;
+    assert.equal(task.start?.date, date < '2026-12-22' ? date : parent === single ? '2026-12-24' : '2026-12-22');
+    assert.equal(task.end?.date, date > '2026-12-24' ? date : '2026-12-24');
+    assert.equal(task.children?.length, parent === single ? 1 : 2);
+    if (parent === span) assert.equal(task.children![0].raw,existing);
+    assert.deepEqual(task.children?.at(-1)?.start,{date,minute:1410});
+    assert.equal(task.children?.at(-1)?.end?.minute,0);
+    assert.ok(added.endsWith('\r\n- [ ] Next\r\n'));
+    await store.replaySchedule(false);
+    assert.equal(note.text,initial);
+    assert.equal(store.history.undo,undefined);
+    await store.replaySchedule(true);
+    assert.equal(note.text,added);
+  }
+});
+
+test('moving a legacy slot to an earlier day expands its task without replacing sibling slots', async () => {
+  const initial = '- [ ] Trip 🛫 2026-12-22 📅 2026-12-24 %%ecn-slot 2026-12-22 09:00-10:00 done%% %%ecn-slot 2026-12-24 10:00-11:00%% ^ref';
+  const {store,note,entry} = historyStore(initial);
+  const source = dayEntry(entry(), '2026-12-22');
+  const range = {start:540,end:600};
+  assert.throws(() => store.placeAllDay(source,'2026-12-24',range,true), /already|已有/);
+  assert.equal(note.text,initial);
+  await store.placeAllDay(source,'2026-12-19',range,true);
+  assert.equal(note.text,initial.replaceAll('2026-12-22','2026-12-19'));
+  await store.replaySchedule(false);
+  assert.equal(note.text,initial);
 });
 
 test('all-day drops restore the parent, added children, prior slots, and following Markdown exactly', async () => {
@@ -4784,4 +4941,153 @@ test('the quick editor only renames the selected child of a legacy span in its s
   assert.equal(store.entries().length, 2);
   assert.equal(store.entries()[1].task.raw, done.task.raw);
   assert.ok(file.text.endsWith('11:30\nEnd'));
+});
+
+test('matching existing and dragged titles both accept blank input, including after scheduling and replay', async () => {
+  const day = '2026-12-25';
+  const initial = '- [ ] 🎯 Launch #Work 📅 ' + day + ' %%ecn-tree%%\n    - [ ] 🎯 Launch #Work 🛫 2026-12-25 11:30 📅 2026-12-25 12:00';
+  const {store,note,entry} = historyStore(initial);
+  await store.placeAllDay(entry(),day,{start:690,end:720},true);
+  const raw = note.text;
+  assert.equal(entry(2).task.title,entry(1).task.title);
+  assert.doesNotMatch(raw,/%%ecn-parent-title%%/);
+  await store.replaySchedule(false);
+  assert.equal(note.text,initial);
+  await store.replaySchedule(true);
+  assert.equal(note.text,raw);
+  await store.editSubtask(entry(1),'');
+  assert.equal(note.text,raw);
+  await store.editSubtask(entry(2),'   ',timedSchedule(day,{start:720,end:760}));
+  assert.equal(entry(2).task.start?.minute,720);
+  assert.match(entry(2).task.raw,/🎯 Launch #Work .*12:40$/);
+  await store.editSubtask(entry(2),'Launch');
+  assert.doesNotMatch(note.text,/%%ecn-parent-title%%/);
+  assert.equal(entry(2).task.title,entry(1).task.title);
+  await store.editSubtask(entry(2),'');
+  for (const name of ['launch','Launch checklist']) {
+    await store.editSubtask(entry(2),name);
+    await assert.rejects(store.editSubtask(entry(2),''));
+  }
+  await store.editSubtask(entry(2),'Launch');
+  await store.editSubtask(entry(2),'');
+  assert.ok(note.text.startsWith(initial+'\n'));
+});
+
+test('the full editor keeps an inherited title empty across description saves and restores normal naming after a rename', async () => {
+  const {store,note,entry}=historyStore('- [ ] Launch 📅 2026-12-25');
+  await store.placeAllDay(entry(),'2026-12-25',{start:690,end:720},true);
+  const owner=entry().task.raw;
+  const {app,shortcuts,prompts}=taskEditorPrompts();
+  const child=entry(1);
+  const dialog = new TaskDialog(app, {...child.task, titleOnly:true, editorDescription:''},
+    (draft:Draft, saved:OnTaskSaved)=>store.edit(child,draft,false,undefined,saved),
+    child.task,undefined,{settings:{},store,entry:child,schedule:()=>[]});
+  dialog.onOpen();
+  const field=dialog.contentEl.querySelector('.ecn-edit-title');
+  const submit=dialog.contentEl.querySelector('.mod-cta');
+  assert.equal(field.placeholder,'Launch');
+  assert.equal(field.value,'');
+  assert.equal(field.required,false);
+  assert.equal(submit.disabled,false);
+  const bg=new FormNode('div',{cls:'modal-bg'});
+  clickTaskEditor(dialog.containerEl,bg);
+  assert.equal(prompts.length,0);
+  dialog.contentEl.querySelector('.ecn-edit-description').value='First\nSecond';
+  clickTaskEditor(dialog.containerEl,bg);
+  assert.equal(prompts[0].children[0].textContent,'Launch');
+  prompts.pop()!.querySelector('.ecn-save-keep')!.click();
+  shortcuts.s({});
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.doesNotMatch(note.text,/%%ecn-parent-title%%/);
+  assert.deepEqual(entry(1).task.continuation,['First','Second']);
+  assert.equal(field.value,'');
+  field.value='Review';
+  field.dispatchEvent(new Event('input'));
+  shortcuts.s({});
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(entry(1).task.title,'Review');
+  assert.equal(entry().task.raw,owner);
+  assert.doesNotMatch(note.text,/%%ecn-parent-title%%/);
+  assert.equal(field.required,true);
+  field.value='';
+  field.dispatchEvent(new Event('input'));
+  assert.equal(submit.disabled,true);
+  dialog.onClose();
+});
+
+test('direct Markdown renames are real titles and a detached child no longer carries an inheritance marker', async () => {
+  const {store,note,entry}=historyStore('- [ ] Launch 📅 2026-12-25');
+  await store.placeAllDay(entry(),'2026-12-25',{start:690,end:720},true);
+  note.text=note.text.replace('Launch 🛫','Review 🛫') + ' %%ecn-parent-title%%';
+  await store.refresh(note,'silent');
+  await assert.rejects(store.editSubtask(entry(1),''));
+  await store.delete(entry());
+  assert.equal(entry().task.title,'Review');
+  assert.doesNotMatch(note.text,/%%ecn-parent-title%%/);
+});
+
+test('Tab accepts a matching title from an older note, keeps the caret at the end, and lets subsequent Tab navigate', async () => {
+  const {store,note,entry}=historyStore('- [ ] 🎯 Launch #Work 🛫 2026-12-24 📅 2026-12-25 %%ecn-tree%%\n    - [ ] Launch #Other 📅 2026-12-24');
+  await store.refresh(note,'silent');
+  const original=note.text;
+  const {app,shortcuts,prompts}=taskEditorPrompts();
+  const child=entry(1);
+  const dialog = new TaskDialog(app, {...child.task, titleOnly:true},
+    (draft:Draft, saved:OnTaskSaved)=>store.edit(child,draft,false,undefined,saved),
+    child.task,undefined,{settings:{},store,entry:child,schedule:()=>[]});
+  dialog.scope.register=(mods:string[], key:string, fn:typeof shortcuts[string])=>{
+    if (mods?.[0]==='Mod') shortcuts[key]=fn;
+  };
+  dialog.onOpen();
+  const field=dialog.contentEl.querySelector('.ecn-edit-title');
+  const tab=(mods={})=>{
+    const event=Object.assign(new Event('keydown',{cancelable:true}),{key:'Tab'},mods);
+    field.dispatchEvent(event);
+    return event.defaultPrevented;
+  };
+  assert.equal(field.placeholder,'Launch');
+  assert.equal(field.value,'');
+  for (const mods of [{shiftKey:true},{ctrlKey:true},{altKey:true},{metaKey:true},{isComposing:true},{keyCode:229}]) {
+    assert.equal(tab(mods),false);
+    assert.equal(field.value,'');
+  }
+  assert.equal(tab(),true);
+  assert.equal(field.value,'Launch');
+  assert.equal(field.selectionStart,6);
+  assert.equal(field.selectionEnd,6);
+  assert.equal(tab(),false);
+  clickTaskEditor(dialog.containerEl,new FormNode('div',{cls:'modal-bg'}));
+  assert.equal(prompts.length,0);
+  assert.equal(note.text,original);
+  field.value+=' checks';
+  field.dispatchEvent(new Event('input'));
+  shortcuts.s({});
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(note.text,original.replace('Launch #Other','Launch checks #Other'));
+  field.value='';
+  field.dispatchEvent(new Event('input'));
+  assert.equal(tab(),false);
+  assert.equal(field.value,'');
+  field.value='Launch';
+  field.dispatchEvent(new Event('input'));
+  shortcuts.s({});
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(note.text,original);
+  assert.equal(field.value,'');
+  assert.equal(tab(),true);
+  assert.equal(field.value,'Launch');
+  dialog.onClose();
+});
+
+test('an old slot can keep its shared name when rescheduled without title input', async () => {
+  const day='2026-12-25';
+  const {store,note,entry}=historyStore('- [ ] Launch #Work 🛫 2026-12-24 📅 '+day+' %%ecn-slot 2026-12-25 11:00-11:30%%');
+  const original=note.text;
+  await store.refresh(note,'silent');
+  const slot=dayEntry(entry(),day);
+  await store.editSubtask(slot,'');
+  assert.equal(note.text,original);
+  await store.editSubtask(slot,'',timedSchedule(day,{start:690,end:750}));
+  assert.equal(entry(1).task.title,'Launch #Work');
+  assert.equal(entry(1).task.start?.minute,690);
 });

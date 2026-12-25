@@ -2,9 +2,9 @@ import { setIcon } from 'obsidian';
 import { language, t } from './labels.ts';
 import type { Settings } from './settings.ts';
 import type { Entry } from './layout.ts';
-import { calendarDate, clock, DAY_MINUTES, type DateKey, type Range } from './time.ts';
+import { calendarDate, clock, DAY_MINUTES, plusDays, type DateKey, type Range } from './time.ts';
 import { timeLane } from './time-lane.ts';
-import { changeTime, presets, readTime, scheduledBlocks, type TimeEdge } from './time-selection.ts';
+import { changeTime, endLimit, overnightLimit, presets, readTime, scheduledBlocks, type TimeEdge } from './time-selection.ts';
 
 export interface ScheduleSource {
   schedule: () => Entry[];
@@ -14,7 +14,8 @@ export interface ScheduleSource {
 interface PickerOptions {
   source: ScheduleSource;
   editing?: Entry;
-  back?: () => void;
+  back?: (draft: Range) => void;
+  allDay?: boolean;
   confirm: (value: Range) => void;
   secondary: string;
   other: () => void;
@@ -34,6 +35,10 @@ export function wheelSteps(el: HTMLElement, apply: (count: number, event: WheelE
       accumulated = 0;
     }
   }, { passive: false });
+}
+
+function fieldMinute(value: number) {
+  return value > DAY_MINUTES ? value - DAY_MINUTES : value;
 }
 
 function wheelColumn(parent: HTMLElement, label: string, unit: number, adjust: (delta: number) => void) {
@@ -78,13 +83,13 @@ function wheelColumn(parent: HTMLElement, label: string, unit: number, adjust: (
     list.onpointercancel = list.onlostpointercapture = clear;
   });
   return (time: number, min: number, max: number) => {
-    const part = (n: number) => unit === 60 ? Math.floor(n / 60) : n % 60;
+    const part = (n: number) => unit === 60 ? Math.floor(fieldMinute(n) / 60) : n % 60;
     for (const { offset, row } of rows) {
       const n = time + offset * unit;
       row.setText(n >= min && n <= max ? String(part(n)).padStart(2, '0') : '');
     }
     list.setAttribute('aria-valuenow', String(part(time)));
-    list.setAttribute('aria-valuetext', clock(time));
+    list.setAttribute('aria-valuetext', clock(fieldMinute(time)));
   };
 }
 
@@ -92,24 +97,27 @@ export function timeFields(parent: HTMLElement, date: DateKey, initial: Range, o
   const { source, editing, back, confirm, secondary, other } = options;
   const root = parent.createDiv({ cls: 'ecn-time-picker' });
   const header = root.createDiv({ cls: 'ecn-time-day' });
-  if (back) {
-    const button = header.createEl('button', { cls: 'ecn-date-icon',
-      attr: { type: 'button', 'aria-label': t('Back to calendar', '返回日期选择') } });
-    setIcon(button, 'chevron-left');
-    button.onclick = back;
-  } else setIcon(header.createSpan(), 'calendar');
   const day = calendarDate(date);
-  header.createSpan({ text: new Intl.DateTimeFormat(language, { month: 'short', day: 'numeric' }).format(day) });
-  header.createEl('small', { text: new Intl.DateTimeFormat(language, { weekday: 'short' }).format(day) });
+  const caption = new Intl.DateTimeFormat(language, { month: 'short', day: 'numeric' }).format(day);
+  const weekday = new Intl.DateTimeFormat(language, { weekday: 'short' }).format(day);
+  const heading = back ? header.createEl('button', { cls: 'ecn-time-date', attr: {
+    type: 'button', 'aria-label': t(`Change date, ${caption} ${weekday}`, `返回日期选择，${caption} ${weekday}`),
+  } }) : header.createSpan({ cls: 'ecn-time-date' });
+  if (back) heading.onclick = () => back(range);
+  setIcon(heading.createSpan({ cls: 'ecn-time-date-icon' }), 'calendar');
+  heading.createSpan({ text: caption });
+  heading.createEl('small', { text: weekday });
   const reset = header.createEl('button', { cls: 'ecn-date-icon',
     attr: { type: 'button', 'aria-label': t('Reset time', '恢复初始时间') } });
   setIcon(reset, 'rotate-ccw');
 
+  const limit = initial.end > DAY_MINUTES ? overnightLimit : DAY_MINUTES;
   let range = initial;
   let active: TimeEdge | undefined;
   const fields = root.createDiv({ cls: 'ecn-time-fields' });
   function field(edge: TimeEdge, caption: string) {
     const label = fields.createEl('label', { text: caption });
+    if (edge === 'end') label.appendChild(nextDay);
     const input = label.createEl('input', { type: 'text', attr: {
       'aria-label': caption, inputmode: 'numeric', placeholder: 'HH:mm', maxlength: '5', autocomplete: 'off',
       'aria-expanded': 'false', title: t('Click for wheels or scroll over hours and minutes', '点击打开滚轮，悬停小时或分钟滚动微调'),
@@ -140,7 +148,7 @@ export function timeFields(parent: HTMLElement, date: DateKey, initial: Range, o
       closeWheel();
       const n = readTime(input.value);
       if (edge === 'start' && n !== null && n < DAY_MINUTES) {
-        end.value = clock(changeTime(range, 'start', n).end);
+        end.value = clock(fieldMinute(changeTime(range, 'start', n, limit).end));
       }
       validate();
     });
@@ -150,11 +158,14 @@ export function timeFields(parent: HTMLElement, date: DateKey, initial: Range, o
     });
     return input;
   }
+  const nextDay = createSpan({ text: t(' (next day)', '（次日）') });
   const start = field('start', t('Start', '开始'));
   setIcon(fields.createSpan(), 'arrow-right');
   const end = field('end', t('End', '结束'));
-  const blocks = scheduledBlocks(source.schedule(), date, editing);
-  const lane = timeLane(root, blocks, date, source.settings, initial, value => set(value, false));
+  const entries = source.schedule();
+  const blocks = scheduledBlocks(entries, date, editing);
+  const following = limit > DAY_MINUTES ? scheduledBlocks(entries, plusDays(date, 1), editing) : [];
+  const lane = timeLane(root, blocks, date, source.settings, initial, value => set(value, false), limit, following);
 
   const wheel = root.createDiv({ cls: 'ecn-picker-wheel ecn-dialog-actions' });
   wheel.hidden = true;
@@ -168,7 +179,7 @@ export function timeFields(parent: HTMLElement, date: DateKey, initial: Range, o
     end.setAttribute('aria-expanded', String(active === 'end'));
     if (!active) return;
     const min = active === 'start' ? 0 : range.start + 1;
-    const max = active === 'start' ? DAY_MINUTES - 1 : DAY_MINUTES;
+    const max = active === 'start' ? DAY_MINUTES - 1 : endLimit(range.start, limit);
     hours(range[active], min, max);
     minutes(range[active], min, max);
   }
@@ -205,27 +216,30 @@ export function timeFields(parent: HTMLElement, date: DateKey, initial: Range, o
       attr: { type: 'button', 'aria-label': t(minutes + ' minutes', minutes + ' 分钟') } });
     button.onclick = () => {
       const n = readTime(start.value);
-      if (n !== null && n + minutes <= DAY_MINUTES) set({ start: n, end: n + minutes });
+      if (n !== null && n + minutes <= endLimit(n, limit)) set({ start: n, end: n + minutes });
     };
     return button;
   });
   const error = root.createDiv({ cls: 'ecn-time-error', attr: { role: 'alert' } });
   const footer = root.createDiv({ cls: 'ecn-date-footer ecn-dialog-actions' });
   const alt = footer.createEl('button', { attr: { type: 'button' }, cls: 'ecn-date-now' });
-  setIcon(alt.createSpan(), back ? 'sun' : 'x');
+  setIcon(alt.createSpan(), options.allDay ? 'sun' : 'x');
   alt.createSpan({ text: secondary });
   alt.onclick = other;
   const ok = footer.createEl('button', { attr: { type: 'button' }, cls: 'ecn-date-ok', text: t('Apply', '确定') });
   function adjust(edge: TimeEdge, delta: number) {
-    set(changeTime(range, edge, range[edge] + delta));
+    set(changeTime(range, edge, range[edge] + delta, limit));
   }
   function set(next: Range, reveal = true) {
     start.value = clock(next.start);
-    end.value = clock(next.end);
+    end.value = clock(fieldMinute(next.end));
     validate(reveal);
   }
   function validate(reveal = true) {
-    const a = readTime(start.value), b = readTime(end.value);
+    const a = readTime(start.value), finish = readTime(end.value);
+    const overnight = a !== null && endLimit(a, limit) > DAY_MINUTES && finish !== null && finish <= limit - DAY_MINUTES;
+    const b = overnight ? DAY_MINUTES + finish : finish;
+    nextDay.hidden = !overnight;
     const message = a === null || b === null || a >= DAY_MINUTES ? t('Enter HH:mm', '请按 HH:mm 输入时间')
       : a >= b ? t('End must be later than start', '结束时间要晚于开始时间') : '';
     error.setText(message);
@@ -233,7 +247,7 @@ export function timeFields(parent: HTMLElement, date: DateKey, initial: Range, o
     const total = a !== null && b !== null && !message ? b - a : 0;
     length.setText(total ? t(total + ' min', total + ' 分钟') : '');
     buttons.forEach((button, index) => {
-      button.disabled = a === null || a + presets[index] > DAY_MINUTES;
+      button.disabled = a === null || a >= DAY_MINUTES || a + presets[index] > endLimit(a, limit);
       button.setAttribute('aria-pressed', String(total === presets[index]));
     });
     if (!message && a !== null && b !== null) {
@@ -250,5 +264,5 @@ export function timeFields(parent: HTMLElement, date: DateKey, initial: Range, o
   ok.onclick = save;
   set(initial);
   start.focus({ preventScroll: true });
-  return { escape };
+  return { escape, destroy: lane.destroy };
 }

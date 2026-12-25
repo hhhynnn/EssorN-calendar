@@ -159,6 +159,21 @@ export function editorTaskDescription(task: Task, hiddenPrefix?: string, titleOn
   return projectDescription(task, descriptionPrefix(task, hiddenPrefix), titleOnly).text;
 }
 
+// Older versions added this comment on drop. Keep it out of rendered notes,
+// but decide whether to show a hint using the two editable titles alone.
+export const parentTitleMarker = '%%ecn-parent-title%%';
+
+export function inheritedTitle(task: Task, parent?: Task, prefix?: string): string {
+  if (!parent || task.parentLine !== parent.line) return '';
+  const name = editorTaskDescription(task, prefix, true);
+  return name === editorTaskDescription(parent, prefix, true) ? name : '';
+}
+
+export function withoutParentTitleMarker(task: Task): string {
+  if (!task.tail.includes(parentTitleMarker)) return task.raw;
+  return task.raw.slice(0, -task.tail.length) + task.tail.replace(' ' + parentTitleMarker, '');
+}
+
 function replaceEditorDescription(task: Task, text: string, hiddenPrefix?: string, titleOnly = false): Task {
   const original = projectDescription(task, descriptionPrefix(task, hiddenPrefix), titleOnly);
   const previous = original.text;
@@ -414,6 +429,8 @@ export function editTaskFields(task: Task, edit: TaskEdit, today: DateKey, hidde
     task = parseTask(removeDocuments(task, edit.removedDocuments), task.line)!;
   }
   if (edit.editorDescription === undefined) return updateTaskFields(task, edit, today, 'due');
+  // Retire the old comment on title edits without migrating unrelated lines.
+  if (task.tail.includes(parentTitleMarker)) task = parseTask(withoutParentTitleMarker(task), task.line)!;
   const source = replaceEditorDescription(task, edit.editorDescription, hiddenPrefix, edit.titleOnly);
   let title = source.title;
   if (edit.replaceTagSuffixes) {

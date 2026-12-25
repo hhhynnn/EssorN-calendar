@@ -2,11 +2,78 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { Entry } from '../src/layout.ts';
 import { parseTask } from '../src/markdown.ts';
-import { changeTime, dragTime, presets, previewRange, readTime, scheduledBlocks } from '../src/time-selection.ts';
+import { changeTime, dragTime, initialPickerTime, opensOnTimeline, pickerEndsNextDay, pickerMinute, presets, previewRange, readTime, scheduledBlocks } from '../src/time-selection.ts';
 import { DAY_MINUTES } from '../src/time.ts';
 import { timedSchedule } from '../src/todos.ts';
 
 const initial = { start: 547, end: 592 };
+const day = '2026-12-31';
+const nextDay = '2027-01-01';
+const at = (hour: number, minute: number) => new Date(2026, 11, 31, hour, minute);
+const unscheduled = { start: null, end: null };
+
+test('only timed tasks on the local day skip the calendar in task editors', () => {
+  const now = at(12, 10);
+  const today = { date: day, minute: null };
+  assert.equal(opensOnTimeline(unscheduled, now), false);
+  assert.equal(opensOnTimeline({ start: null, end: today }, now), false);
+  assert.equal(opensOnTimeline({ start: today, end: today }, now), false);
+  assert.equal(opensOnTimeline(timedSchedule(day, initial), now), true);
+  assert.equal(opensOnTimeline(timedSchedule(nextDay, initial), now), false);
+  assert.equal(opensOnTimeline(timedSchedule(day, initial), at(24, 0)), false);
+  assert.equal(opensOnTimeline({ start: null, end: { date: day, minute: 0 } }, now), true);
+  assert.equal(opensOnTimeline({ start: { date: day, minute: 0 }, end: null }, now), true);
+  assert.equal(opensOnTimeline({ start: today, end: { date: nextDay, minute: 500 } }, now), false);
+  for (const end of [1440, 1455]) {
+    const night = timedSchedule(day, { start: 1425, end });
+    assert.equal(opensOnTimeline(night, now), true);
+    assert.equal(opensOnTimeline(night, at(24, 0)), false);
+  }
+});
+
+test('unscheduled pickers start on the next quarter and default to thirty minutes', () => {
+  for (const [hour, minute, start] of [[0, 0, 15], [9, 7, 555], [9, 15, 570], [9, 29, 570],
+    [9, 30, 585], [9, 44, 585], [9, 45, 600], [9, 59, 600], [23, 29, 1410]]) {
+    assert.deepEqual(initialPickerTime(day, unscheduled, at(hour, minute)),
+      { day, range: { start, end: start + 30 } });
+  }
+  const allDay = { start: null, end: { date: nextDay, minute: null } };
+  assert.deepEqual(initialPickerTime(nextDay, allDay, at(12, 35)), { day: nextDay, range: { start: 765, end: 795 } });
+});
+
+test('previously assigned times retain their minutes and duration, including a midnight finish', () => {
+  for (const range of [initial, { start: 0, end: 20 }, { start: 1380, end: DAY_MINUTES }]) {
+    assert.deepEqual(initialPickerTime(day, timedSchedule(day, range), at(23, 58)), { day, range });
+  }
+  assert.deepEqual(initialPickerTime(day, { start: null, end: { date: day, minute: 630 } }, at(18, 5)).range,
+    { start: 600, end: 630 });
+});
+
+test('late defaults keep the full half hour and roll the date only when today has ended', () => {
+  const range = { start: 1425, end: 1455 };
+  assert.deepEqual(initialPickerTime(day, unscheduled, at(23, 38)), { day, range });
+  const saved = timedSchedule(day, range);
+  assert.deepEqual(saved, { start: { date: day, minute: 1425 }, end: { date: nextDay, minute: 15 } });
+  assert.ok(pickerEndsNextDay(saved));
+  assert.deepEqual(initialPickerTime(day, saved, at(8, 0)), { day, range });
+  assert.deepEqual(previewRange(1426, 30, 5, 1500), range);
+  assert.deepEqual(changeTime(range, 'start', 1426, 1500), { start: 1426, end: 1456 });
+  assert.deepEqual(dragTime(range, 'end', 1455, 1465, 5, undefined, 1500), { start: 1425, end: 1465 });
+  assert.deepEqual(previewRange(1438, 180, 5, 1500), { start: 1260, end: 1440 });
+  assert.deepEqual(changeTime({ start: 1340, end: 1410 }, 'end', 1470, 1500), { start: 1340, end: 1440 });
+  for (const date of [day, nextDay]) {
+    assert.deepEqual(initialPickerTime(date, unscheduled, at(23, 45)), { day: nextDay, range: { start: 0, end: 30 } });
+  }
+});
+
+test('the picker clock follows the local minute on the selected date only', () => {
+  assert.equal(pickerMinute(day, at(0, 0)), 0);
+  assert.equal(pickerMinute(day, at(9, 7)), 547);
+  assert.equal(pickerMinute(day, at(23, 59)), 1439);
+  assert.equal(pickerMinute(nextDay, at(23, 59)), null);
+  assert.equal(pickerMinute(day, at(24, 0)), null);
+  assert.equal(pickerMinute(nextDay, at(24, 0)), 0);
+});
 
 test('all shortcut previews preserve their exact length without modifying the selected time', () => {
   for (const length of presets) {

@@ -6,20 +6,21 @@ import { drawCardContent, fitCardTimes, styleTaskCard } from './task-card.ts';
 import { taskTags } from './markdown.ts';
 import { maxHour, minHour, zoomHour, zoomScroll } from './parallel-layout.ts';
 import { displayTaskTitle } from './task-title.ts';
-import { clamp, clock, DAY_MINUTES, type DateKey, type Range } from './time.ts';
-import { dragTime, previewRange, type TimeDrag } from './time-selection.ts';
+import { clamp, clock, DAY_MINUTES, plusDays, type DateKey, type Range } from './time.ts';
+import { dragTime, overnightLimit, pickerMinute, previewRange, type TimeDrag } from './time-selection.ts';
 
 const padding = 12;
 const defaultHour = 64;
 const percent = (minute: number) => (minute / DAY_MINUTES * 100) + '%';
-const times = (value: Range) => clock(value.start) + '–' + clock(value.end);
+const times = (value: Range) => clock(value.start) + '–' + (value.end > DAY_MINUTES
+  ? t('next day ', '次日') + clock(value.end - DAY_MINUTES) : clock(value.end));
 
 function position(el: HTMLElement, value: Range) {
   el.style.top = percent(value.start);
   el.style.height = percent(value.end - value.start);
 }
 
-function drawSchedule(day: HTMLElement, blocks: Block[], date: DateKey, settings: Settings) {
+function drawSchedule(day: HTMLElement, blocks: Block[], date: DateKey, settings: Settings, offset = 0) {
   const labels = settings.labels ?? defaultLabels(chinese);
   const prefix = settings.taskPrefix;
   // Only the selection layer handles input. Reuse the timeline geometry without buttons or drag handles.
@@ -27,8 +28,8 @@ function drawSchedule(day: HTMLElement, blocks: Block[], date: DateKey, settings
   busy.inert = true;
   return blocks.map(block => {
     const card = busy.createDiv({ cls: 'ecn-picker-task ecn-card' });
-    card.style.setProperty('--ecn-top', percent(block.start));
-    card.style.setProperty('--ecn-bottom', percent(block.end));
+    card.style.setProperty('--ecn-top', percent(offset + block.start));
+    card.style.setProperty('--ecn-bottom', percent(Math.min(offset + block.end, overnightLimit)));
     const timing = onDay(block, date)!;
     card.toggleClass('continues-before', timing.continuesBefore);
     card.toggleClass('continues-after', timing.continuesAfter);
@@ -38,6 +39,36 @@ function drawSchedule(day: HTMLElement, blocks: Block[], date: DateKey, settings
     drawCardContent(card, block, title, displayTaskTitle(task, prefix), timing.point == null ? times(block) : clock(timing.point));
     return card;
   });
+}
+
+function pickerClock(day: HTMLElement, date: DateKey, ticks: HTMLElement[]) {
+  const marker = day.createDiv({ cls: 'ecn-now', attr: { 'aria-hidden': 'true' } });
+  const label = day.createEl('time', { cls: 'ecn-now-label' });
+  let timer: number;
+  let minute: number | null = null;
+  let height = defaultHour;
+  const fit = (hour: number) => {
+    height = hour;
+    ticks.forEach((tick, i) => {
+      tick.hidden = minute !== null && Math.abs(i * 60 - minute) * hour / 60 < 18;
+    });
+  };
+  const update = () => {
+    const now = new Date();
+    minute = pickerMinute(date, now);
+    marker.hidden = label.hidden = minute === null;
+    if (minute !== null) {
+      const time = clock(minute);
+      marker.style.top = label.style.top = percent(minute);
+      marker.dataset.time = label.dateTime = time;
+      label.setText(time);
+      label.setAttribute('aria-label', t(`Current time ${time}`, `当前时间 ${time}`));
+    }
+    fit(height);
+    if (day.isConnected) timer = day.win.setTimeout(update, 60_000 - now.getTime() % 60_000);
+  };
+  update();
+  return { fit, destroy: () => day.win.clearTimeout(timer) };
 }
 
 interface Drag {
@@ -52,18 +83,23 @@ interface Drag {
 }
 
 export function timeLane(parent: HTMLElement, blocks: Block[], date: DateKey, settings: Settings, initial: Range,
-  change: (range: Range) => void) {
+  change: (range: Range) => void, limit: number, following: Block[]) {
   const scroll = parent.createDiv({ cls: 'ecn-picker-scroll', attr: {
     tabindex: '0', 'aria-label': t('Drag to select a time, pinch to zoom', '拖动选择时段，双指捏合缩放'),
   } });
   const day = scroll.createDiv({ cls: 'ecn-picker-day' });
-  for (let hour = 0; hour <= 24; hour++) {
+  const ticks: HTMLElement[] = [];
+  for (let hour = 0; hour <= limit / 60; hour++) {
     const tick = day.createDiv({ cls: 'ecn-picker-tick' });
     tick.style.top = percent(hour * 60);
-    tick.createSpan({ text: clock(hour * 60) });
-    if (hour < 24) tick.createDiv();
+    ticks.push(tick.createSpan({ text: clock((hour > 24 ? hour - 24 : hour) * 60) }));
+    if (hour < limit / 60) tick.createDiv();
   }
   const cards = drawSchedule(day, blocks, date, settings);
+  if (limit > DAY_MINUTES) {
+    cards.push(...drawSchedule(day, following.filter(block => block.start < limit - DAY_MINUTES), plusDays(date, 1), settings, DAY_MINUTES));
+  }
+  const current = pickerClock(day, date, ticks);
   let fitFrame: number | undefined;
   const fit = () => {
     if (!cards.length || fitFrame !== undefined) return;
@@ -86,7 +122,7 @@ export function timeLane(parent: HTMLElement, blocks: Block[], date: DateKey, se
   let hover: { x: number; y: number; step: number; range?: Range; scrollTop?: number } | undefined;
   const touches = new Map<number, { x: number; y: number }>();
   let pinch: { distance: number; hour: number; top: number; y: number } | undefined;
-  const minuteAt = (y: number) => clamp((y - day.getBoundingClientRect().top) * 60 / hour, 0, DAY_MINUTES);
+  const minuteAt = (y: number) => clamp((y - day.getBoundingClientRect().top) * 60 / hour, 0, limit);
   const step = (event: PointerEvent) => event.altKey ? 1 : 5;
   const hide = () => {
     hover = undefined;
@@ -101,7 +137,7 @@ export function timeLane(parent: HTMLElement, blocks: Block[], date: DateKey, se
       selected.removeClass('is-dimmed');
       return;
     }
-    const range = previewRange(minuteAt(y), value.end - value.start, step);
+    const range = previewRange(minuteAt(y), value.end - value.start, step, limit);
     hover.range = range;
     hover.scrollTop = scroll.scrollTop;
     position(preview, range);
@@ -125,16 +161,19 @@ export function timeLane(parent: HTMLElement, blocks: Block[], date: DateKey, se
     }
   };
   const scale = (next: number, top: number, y: number, previous: number, pan = 0) => {
-    hour = next;
-    day.style.height = (hour * 24) + 'px';
-    fit();
+    resize(next);
     scroll.scrollTop = zoomScroll(top - padding, y, previous, hour) + padding - pan;
     showHover();
   };
-  const reset = () => {
-    day.style.height = (defaultHour * 24) + 'px';
+  function resize(next: number) {
+    hour = next;
+    day.style.height = (hour * 24) + 'px';
+    day.style.marginBottom = ((limit - DAY_MINUTES) * hour / 60) + 'px';
+    current.fit(hour);
     fit();
-    hour = defaultHour;
+  }
+  const reset = () => {
+    resize(defaultHour);
     scroll.scrollTop = padding + initial.start * hour / 60 - scroll.clientHeight / 3;
     render(initial, true);
   };
@@ -150,7 +189,7 @@ export function timeLane(parent: HTMLElement, blocks: Block[], date: DateKey, se
   scroll.addEventListener('pointerleave', hide);
 
   const update = () => {
-    if (drag) change(dragTime(drag.original, drag.action, drag.anchor, minuteAt(drag.y), drag.step, drag.previewStart));
+    if (drag) change(dragTime(drag.original, drag.action, drag.anchor, minuteAt(drag.y), drag.step, drag.previewStart, limit));
   };
   function autoScroll() {
     frame = undefined;
@@ -203,7 +242,7 @@ export function timeLane(parent: HTMLElement, blocks: Block[], date: DateKey, se
       y: event.clientY, step: step(event), moved: false };
     scroll.addClass('is-selecting');
     if (action === 'draw' && event.pointerType !== 'touch') {
-      const shown = visible ?? previewRange(drag.anchor, value.end - value.start, drag.step);
+      const shown = visible ?? previewRange(drag.anchor, value.end - value.start, drag.step, limit);
       drag.previewStart = shown.start;
       change(shown);
     }
@@ -237,11 +276,16 @@ export function timeLane(parent: HTMLElement, blocks: Block[], date: DateKey, se
       if (touches.size < 2) pinch = undefined;
       if (drag?.id !== event.pointerId) return;
       if (type === 'pointerup' && !drag.moved && drag.action === 'draw' && event.pointerType === 'touch') {
-        change(previewRange(drag.anchor, value.end - value.start, drag.step));
+        change(previewRange(drag.anchor, value.end - value.start, drag.step, limit));
       }
       finish(type !== 'pointerup');
     });
   }
   reset();
-  return { render, reset, cancel: () => finish(true) };
+  const destroy = () => {
+    current.destroy();
+    finish(false);
+    if (fitFrame !== undefined) scroll.win.cancelAnimationFrame(fitFrame);
+  };
+  return { render, reset, cancel: () => finish(true), destroy };
 }

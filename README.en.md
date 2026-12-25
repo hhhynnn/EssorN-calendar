@@ -1,6 +1,6 @@
 # EssorN Calendar
 
-[简体中文](README.md) · [Download](https://github.com/hhhynnn/EssorN-calendar/releases/latest) · [Community directory](https://community.obsidian.md/plugins/essorn-calendar) · [Release notes](docs/releases/1.6.0.md) · [Installation](#get-started) · [Week](#week-view) · [Month](#month-view) · [All-day timeline](#all-day-timeline) · [Sidebar](#timeline-gestures) · [Editor](#task-editor)
+[简体中文](README.md) · [Download](https://github.com/hhhynnn/EssorN-calendar/releases/latest) · [Community directory](https://community.obsidian.md/plugins/essorn-calendar) · [Release notes](docs/releases/1.7.0.md) · [Installation](#get-started) · [Week](#week-view) · [Month](#month-view) · [All-day timeline](#all-day-timeline) · [Sidebar](#timeline-gestures) · [Editor](#task-editor)
 
 EssorN Calendar shows **Week view**, **Month view** and **All-day timeline** in one workspace tab. A Pomodoro timer, a daily task timeline and a smaller month calendar live in Obsidian’s right sidebar. The plugin reads Markdown checkboxes from your vault. New tasks go into your daily notes, where you can also edit them by hand.
 
@@ -11,14 +11,14 @@ EssorN Calendar shows **Week view**, **Month view** and **All-day timeline** in 
 
 *These screenshots show a fictional community book festival in the Chinese interface. The five-day preparation task has a Tuesday subtask scheduled for 14:00–15:00.*
 
-## What's new in 1.6.0
+## What's new in 1.7.0
 
-- **[Press Space after a task title](#the-space-menu)** to set a time or label while writing a Markdown checklist.
-- **[Schedule tasks](#schedule-tasks-and-undo)** by dragging them onto the calendar. Preview where they will land and undo or redo a move, including a group move.
-- **[Review completed tasks](#all-tasks-in-month)** by completion date or limit the list to the latest entries. Link the active note from a task’s context menu.
-- **[Read focus sessions](#pomodoro-and-focus-history)** with the time range and duration on one line and the linked task underneath. Click a record in Live Preview to edit its Markdown.
+- **[Adjust a time](#task-editor)** directly on today's timeline. New slots start at the next quarter hour and last 30 minutes. Click the date above the timeline to change days while keeping the time.
+- **[Rename a subtask](#subtasks-in-the-original-note)** by typing over the gray hint when its title matches the parent's. Press `Tab` to insert the original title and continue typing.
+- **[Resize all-day tasks](#week-view)** in Week and Month views. Red stripes warn you when a shorter date range would exclude a scheduled subtask.
+- **[Extend a schedule](#subtasks-in-the-original-note)** by moving a subtask beyond its parent's dates. Undo the move and the extension together with `Cmd/Ctrl + Z`.
 
-**Migrating from Periodic Notes?** Check the folders, filename formats and template paths in [Journal templates](#journal-templates). EssorN Calendar no longer reads the Periodic Notes configuration file. [Full release notes](docs/releases/1.6.0.md).
+**Migrating from Periodic Notes?** Check the folders, filename formats and template paths in [Journal templates](#journal-templates). EssorN Calendar no longer reads the Periodic Notes configuration file. [Full release notes](docs/releases/1.7.0.md).
 
 ## Get started
 
@@ -37,7 +37,7 @@ Type `- [ ] Discuss the book club` in a note or press `Enter` at the end of a ch
 
 <img src="docs/screenshots/note-space-menu.png" width="484" alt="The Space menu in a Markdown checklist with the colored label submenu open. The preceding task has a label and a 10:00–10:30 time range.">
 
-- **Click Time** to open the calendar’s time picker. It uses the task’s existing date, the daily note’s date, or today in other notes. Check the other tasks, drag the block, enter start and end times, pick a duration or choose **All day**. Use the back arrow to change the date.
+- **Click Time** to open the calendar’s time picker. It uses the task’s existing date, the daily note’s date, or today in other notes. Check the other tasks, drag the block, enter start and end times, pick a duration or choose **All day**. Click the date at the top to change it.
 - **Hover over Label** to open the color list. Click a label to apply it or click the current one to remove it. Choose **Custom label**, type a name and press `Enter` to save it. Other ordinary tags stay in the note.
 - **Keep typing** to dismiss the menu and keep the space. Use `↑` and `↓` to select, `→` to open labels, `←` to return, `Enter` to confirm and `Esc` to back out. With no option highlighted, Enter continues the checklist.
 
@@ -93,7 +93,9 @@ Click a title in the list to edit it. Enter inserts a line break. Press Command+
 
 Choose **New all-day task** in the list to create a task for that day. Drag across dates in either direction to create a task spanning the whole selection.
 
-Hover over an all-day bar and drag its left or right edge to adjust the start or end date. For tasks spanning multiple weeks, use the first or last segment. The preview shows the inclusive date range and day count. Release to save, or press Escape to cancel. Date-only tasks can shrink to one day. Bars with explicit times keep their times and at least 24 hours of duration.
+Hover over an all-day bar and drag its left or right edge to adjust the start or end date. For tasks spanning multiple weeks, use the first or last segment. Date-only tasks can shrink to one day. Bars with explicit times keep their times and at least 24 hours of duration.
+
+If shortening a bar would exclude scheduled subtasks, a red striped area shows how many would fall outside the new range. Drag back into range and release to save. Releasing with a conflict or pressing Escape restores the original dates.
 
 ## Week view
 
@@ -131,11 +133,17 @@ Hover over an empty time slot to preview the next 15-minute block. Click or drag
 
 You can also click or drag in the shaded all-day section to create a single-day or multi-day task. The task is saved in the first day's note with dates only. Double-click a bar to edit it. Collapsing the section keeps the first row available.
 
+Drag either end of an all-day bar to change its start or end date. The progress ring stays visible on tasks with subtasks. Red stripes mark dates where scheduled subtasks would fall outside the new range. Drag back into range and release to save. Releasing with a conflict or pressing `Esc` restores the original dates.
+
 Drag the top or bottom grip of a timed task to snap that edge to the nearest hour or half-hour line. As you resize, overlapping tasks move into columns to preview the layout you’ll get on release. Press Alt after you start resizing to switch to five-minute steps. Hold Alt and drag the body of the card to move it. Drag horizontally to keep the exact times on another day, or diagonally to change the time as well. Drop on the all-day row to turn the task into an all-day task for that date.
 
 Drag a left or right grip across columns to preview an all-day span. Without releasing the mouse, turn upward to extend the original task's start or downward to extend its end. You can do this even in a neighboring column while the original day is visible. Drag horizontally again to bring back the date ruler. Only the final preview is saved when you release.
 
-A legacy time block can move to a free day within the same span. Drag it back to the all-day row to remove just that allocation. Other days and the original dates stay unchanged.
+Drag an all-day bar past either end of its date range. A dashed segment marks the extra days, and the toolbar shows the original and proposed dates. Drop in the **all-day row** to extend that end only. Drop on the **hour grid** to add a timed subtask as well. Overlapping blocks preview side by side. Moving an existing subtask past either end also extends its parent. Other subtasks keep their dates and times.
+
+Drag back inside the original range to discard the extension, or press `Esc` to cancel the drag. Press `Cmd/Ctrl + Z` once to undo the date and time changes together, or `Cmd/Ctrl + Y` to redo them.
+
+A legacy time block can move to any day without another allocation for that task. Drag it back to the all-day row to remove just that allocation. Other days and the original dates stay unchanged.
 
 Press and hold **Return to today** to drag it vertically, including onto the date header. The calendar remembers its position in this vault.
 
@@ -172,6 +180,8 @@ Use the gear to choose which all-day tasks appear. The first level shows pending
 Drag the divider below the list for continuous resizing. Release to snap to whole rows, press `Esc` to cancel, or double-click to restore the two-row default. The list can use up to 30% of the sidebar height. Week view remembers its height separately.
 
 ### Subtasks in the original note
+
+When a subtask’s title exactly matches its parent’s, the editor shows it as a gray placeholder, including in older notes. Type a new name directly or press `Tab` to insert the parent’s title and continue typing at the end. Press `Tab` again to move focus. Leaving the field blank keeps the original name.
 
 Drag an all-day task onto the week or day grid to schedule a subtask. Each drop creates a separate checkbox below the all-day parent, including multiple drops on the same day. A task in the December 20 journal keeps its children there even when scheduled for December 22. A subtask can also contain an unscheduled checklist. Scheduling an item in that checklist promotes the subtask to an independent all-day parent in the same note. Its former siblings stay under their original parent.
 
@@ -251,7 +261,9 @@ Select the date on the card. Click a single day or drag across days in either di
 <img src="docs/screenshots/dates.png" width="320" alt="Selecting a five-day range">
 <img src="docs/screenshots/time.png" width="340" alt="Choosing a 45-minute reading slot among existing appointments">
 
-Time editing is disabled for multi-day tasks. Return to one day and click the time or **All day** to open the time picker. The existing tasks in its lane stay fixed. Save writes the task to the note. Task status, completion, cancellation, creation and scheduled fields are preserved. Use the calendar controls to complete a task or undo completion. Multiple existing tags remain untouched until you change the task label.
+Click the **×** beside a time range to keep the dates and make the task all-day. Save the task to apply the change.
+
+Time editing is disabled for multi-day tasks. Return to one day and click the time or **All day** to open the picker. The time button beside each subtask follows the same rules. Timed tasks for today open directly on the timeline. For other dates or tasks without a time, pick a date first. Click the calendar icon, date or weekday above the timeline to choose another date while keeping the time range you just adjusted. Other tasks in the lane stay fixed. Save writes the task to the note. Task status, completion, cancellation, creation and scheduled fields are preserved. Use the calendar controls to complete a task or undo completion. Multiple existing tags remain untouched until you change the task label.
 
 ### Checking tasks in notes
 
@@ -289,7 +301,7 @@ Click a checkbox to complete a task in its source note. Click the date, time, or
 
 Right-click a single task and choose **Open source document** at the bottom of the menu to jump to the task’s line in its note. If the note is already open, its tab is reused. You can also hold Command on macOS or Ctrl elsewhere and click the task title.
 
-To link an open document, right-click a task in the sidebar list, all-day area or timeline. Check the file name and select **Link current document**. The link is saved immediately. Reopen the menu to see **Current document linked**. You can link several documents to one task.
+To link an open document, use the sidebar. Right-click a task in its task list, all-day area or daily timeline. Check the file name and select **Link current document**. The link is saved immediately. Reopen the menu to see **Current document linked**. You can link several documents to one task.
 
 Open the task editor and click a document name in **Linked documents** below the task labels to switch to its tab or open it in a new tab. Click **×** and save to unlink a document while keeping its file. The task line stores each link with an `%%ecn-doc%%` marker. Allow Obsidian to update links when you move or rename files.
 
@@ -297,9 +309,11 @@ Repeating tasks show their frequency next to the title. Hover over the checkbox 
 
 Choose **Undo** in the bubble to restore the occurrence and remove the task created by that action. You can undo successive completions in reverse order. If the affected tasks have changed, the plugin leaves your edits intact and reports that it could not undo the action. Click outside the bubble or press Escape to dismiss it. It closes automatically after 10 seconds. Hover or focus the bubble to pause the timer.
 
-Click a single date to open the time picker or choose **All day**. The picker displays the day's other tasks as a read-only background, including time allocated to multi-day tasks. Each card uses the full lane unless it overlaps another task. Drawing over a card changes only the selection. Choose a duration and hover to preview a matching block. Click to place it or drag vertically to draw a new range in five-minute steps. Hold Alt for one-minute steps. Drag the block to move it or its upper and lower edges to resize it. Pinch or use Ctrl + scroll to zoom around the pointer.
+Click a single date to open the time picker or choose **All day**. Tasks without a time default to 30 minutes starting at the next quarter hour. For example, opening the picker at 10:07 selects 10:15–10:45. Opening it at 10:15 selects 10:30–11:00. Existing times are preserved. On today's timeline, a red line marks the current time and updates every minute.
 
-Click either clock to open hour and minute wheels. Scroll over a number to adjust it directly, or type `09:07` or `0907` and use the arrow keys for one-minute adjustments. Changing the start shifts the end by the same amount, up to midnight. Choose **Apply** to save.
+The picker displays the day's other tasks as a read-only background, including time allocated to multi-day tasks. Each card uses the full lane unless it overlaps another task. Drawing over a card changes only the selection. Choose a duration and hover to preview a matching block. Click to place it or drag vertically to draw a new range in five-minute steps. Hold Alt for one-minute steps. Drag the block to move it or its upper and lower edges to resize it. Pinch or use Ctrl + scroll to zoom around the pointer.
+
+Click either clock to open hour and minute wheels. Scroll over a number to adjust it directly, or type `09:07` or `0907` and use the arrow keys for one-minute adjustments. Changing the start shifts the end by the same amount. When the default selection crosses midnight, the end field indicates the next day. Choose **Apply** to save.
 
 Click **+** beside the task list heading or right-click the heading and choose **Add task**. The date defaults to today. A multi-day task goes in the first day’s note. Clear the date to put an undated task in today’s note. If the daily note is missing, confirm creation to use your configured template.
 

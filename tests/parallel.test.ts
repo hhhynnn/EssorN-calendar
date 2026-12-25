@@ -215,12 +215,12 @@ test('side handles span inclusive dates, while a drop in the band takes just the
     { kind: 'all-day', first: to.date, last: to.date });
 });
 
-test('a daily allocation can only move to a free day of the same all-day task', () => {
+test('a daily allocation can move beyond the parent dates but cannot overwrite another slot', () => {
   const item = entry('- [ ] Trip 🛫 2026-12-22 📅 2026-12-24 %%ecn-slot 2026-12-22 09:00-10:00%% %%ecn-slot 2026-12-24 09:00-10:00%%');
   const from = { date: '2026-12-22', minute: 565 };
   const [block] = arrange([item], from.date, allDay);
   const move = (date: string) => cardDrop('move', block, from, { date, minute: 565 }, allDay, false, false);
-  assert.deepEqual(move('2026-12-21'), { kind: 'blocked', reason: 'outside' });
+  assert.deepEqual(move('2026-12-21'), { kind: 'time', date: '2026-12-21', range: { start: 540, end: 600 } });
   assert.deepEqual(move('2026-12-24'), { kind: 'blocked', reason: 'occupied' });
   assert.deepEqual(move('2026-12-23'), { kind: 'time', date: '2026-12-23', range: { start: 540, end: 600 } });
   assert.deepEqual(cardDrop('move', block, from, from, allDay, true, false),

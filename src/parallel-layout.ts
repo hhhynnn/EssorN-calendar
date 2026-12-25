@@ -1,5 +1,5 @@
 import { cardCreationRange, dragPlacement, extendSlot, resizeRange, slotAt } from './gestures.ts';
-import { allDayOn, allDaySizing, onDay, taskInterval, type Entry } from './layout.ts';
+import { allDaySizing, onDay, taskInterval, type Entry } from './layout.ts';
 import { isCancelled, type Draft } from './markdown.ts';
 import { daysBetween } from './recurrence.ts';
 import { slotOn } from './slots.ts';
@@ -84,7 +84,7 @@ export type CardAction = 'start' | 'end' | 'move' | 'span';
 export type CardDrop =
   | { kind: 'time'; date: DateKey; range: Range }
   | { kind: 'all-day'; first: DateKey; last: DateKey }
-  | { kind: 'blocked'; reason: 'outside' | 'occupied' };
+  | { kind: 'blocked'; reason: 'occupied' };
 
 // Week columns show hour lines and half-hour guides, including the two ends
 // of a custom display range. Keep the opposite edge at its exact minute.
@@ -113,9 +113,6 @@ export function cardDrop(action: CardAction, entry: Entry, from: GridPoint, to: 
       : resizeToGuide(action, to.minute, hours, original);
     if (range[action] === original[action]) return;
     return { kind: 'time', date: from.date, range };
-  }
-  if (entry.slot && !allDayOn({ path: entry.path, task: entry.task }, to.date)) {
-    return { kind: 'blocked', reason: 'outside' };
   }
   if (inBand) {
     const date = entry.slot?.date ?? to.date;

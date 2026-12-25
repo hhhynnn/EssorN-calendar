@@ -210,7 +210,7 @@ test('placing a multi-day task adds an independent time on the landing day and p
     const hours = { start: 0, end: 1440 };
     const first = dropRange(source, date, 630, hours);
     assert.deepEqual(first, { start: 630, end: 660 });
-    assert.equal(dropRange(source, plusDays(next, 1), 630, hours), null);
+    assert.deepEqual(dropRange(source, plusDays(next, 1), 630, hours), first);
     const added = task(setSlot(source.task, date, first));
     assert.deepEqual(added.start, source.task.start);
     assert.deepEqual(added.end, source.task.end);

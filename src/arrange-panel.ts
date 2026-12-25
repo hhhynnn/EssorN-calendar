@@ -8,10 +8,8 @@ import type { PlannerFilter } from './planner-filter.ts';
 import type { Mode } from './planner-tools.ts';
 import { beforeReflow, captureMotion, markMotion } from './schedule-motion.ts';
 import type { TaskStore } from './store.ts';
-import { resizeTask } from './markdown.ts';
-import type { DaySpan } from './parallel-layout.ts';
 import { dateSpan } from './todos.ts';
-import type { DateKey } from './time.ts';
+import type { DateKey, Range } from './time.ts';
 
 interface Host {
   store: TaskStore;
@@ -198,11 +196,17 @@ export class ArrangePanel {
   }
 
   highlight(entry: Entry, first: DateKey, last: DateKey) {
-    const owner = this.parent(entry);
+    const owner = entry.slot ? entry : this.parent(entry);
     if (owner) return this.link.show(this.root, this.host.mode(), owner, dateSpan(first,last));
   }
 
-  clearParent() { this.link.clear(); }
+  previewAllDay(entry: Entry, date: DateKey, range: Range | null) {
+    const owner = range && entry.task.parentLine !== undefined ? this.parent(entry) : entry;
+    if (owner) this.link.show(this.root, 'week', owner, dateSpan(date,date), range);
+    else this.link.clear();
+  }
+
+  clearParent(dropped = false) { this.link.clear(dropped); }
 
   private row(parent: HTMLElement, entry: Entry, owner?: Entry, dated = false) {
     const el = parent.createDiv({cls:'ea-item',attr:{role:'button',tabindex:'0'}});
@@ -272,16 +276,7 @@ export class ArrangePanel {
     return this.save(() => this.host.store.arrangeTask(entry,edit,placed));
   }
 
-  weekEdge(card: HTMLElement, span: DaySpan) {
-    if (!this.open || span.entry.task.start?.minute != null || span.entry.task.end?.minute != null) return;
-    const handle = card.createSpan({cls:'ea-edge',attr:{'aria-label':t('Drag to change end date','拖动调整结束日期')}});
-    handle.addEventListener('pointerdown', event => {
-      event.stopPropagation();
-      this.begin(event,card,span.entry,this.parent(span.entry),span);
-    });
-  }
-
-  private begin(start: PointerEvent | undefined, row: HTMLElement, entry: Entry, parent?: Entry, resize?: DaySpan) {
+  private begin(start: PointerEvent | undefined, row: HTMLElement, entry: Entry, parent?: Entry) {
     if (this.busy || start && (start.button || !start.isPrimary)) return;
     start?.preventDefault();
     this.root.querySelector<HTMLElement>('.ecn-parallel:not([hidden])')?.focus({preventScroll:true});
@@ -289,7 +284,7 @@ export class ArrangePanel {
     const opts = {capture:true,signal:controller.signal};
     let preview: ArrangementPreview | undefined;
     let picking = !start;
-    const create = () => preview ??= new ArrangementPreview(this.root,this.host.mode(),this.host.week(),row,entry,this.host.title(entry),parent,resize);
+    const create = () => preview ??= new ArrangementPreview(this.root,this.host.mode(),this.host.week(),row,entry,this.host.title(entry),parent);
     if (picking) create();
     const move = (event: PointerEvent) => {
       if (!picking && start) {
@@ -303,11 +298,7 @@ export class ArrangePanel {
       controller.abort();
       this.cancelDrag = undefined;
       const dates = preview?.finish(event);
-      if (resize && dates?.end) {
-        const end = dates.end;
-        if (end.date !== resize.last) void this.adjust(entry,!entry.task.start ? scheduleEdit(dates) :
-          (task,today) => resizeTask(task,'end',end,today));
-      } else if (dates) {
+      if (dates) {
         if (this.host.filters.status === 'done') this.host.filters.status = 'all';
         void this.adjust(entry,scheduleEdit(dates),true);
       } else if (this.root.isConnected) this.host.refresh();
@@ -316,7 +307,7 @@ export class ArrangePanel {
     win.addEventListener('pointermove',move,opts);
     win.addEventListener('pointerup',event => {
       if (picking || event.pointerId !== start?.pointerId) return;
-      if (preview || resize) end(event);
+      if (preview) end(event);
       else {
         picking = true;
         create().move(event);

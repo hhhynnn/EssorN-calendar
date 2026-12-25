@@ -97,8 +97,9 @@ export function allDayOn(entry: Entry, day: DateKey): DayNoteTask | null {
   return first <= day && day <= end.date ? entry : null;
 }
 
-export function spansDays({ task }: Entry) {
-  return Boolean(task.start && task.end && task.start.date < task.end.date);
+function hasSlotRange({ task }: Entry) {
+  // Shrinking a legacy span to the slot's own day must keep that slot visible.
+  return task.start && task.end && task.start.date <= task.end.date && task.tail.includes('%%ecn-slot ');
 }
 
 export function entryDone(entry: Entry) {
@@ -108,7 +109,7 @@ export function entryDone(entry: Entry) {
 // Count the day's allocation in place of its parent. A shortened span may
 // still have hidden dates in the note that should not contribute to progress.
 export function dayEntry(entry: Entry, day: DateKey): Entry {
-  if (entry.slot || !spansDays(entry)) return entry;
+  if (entry.slot || !hasSlotRange(entry)) return entry;
   const slot = slotOn(entry.task, day);
   return slot && allDayOn(entry, day) ? { ...entry, slot } : entry;
 }
@@ -139,12 +140,11 @@ export function countedEntries(entries: Entry[], day: DateKey) {
 }
 
 export function activeSlots(entry: Entry): DaySlot[] {
-  if (entry.slot || !spansDays(entry)) return [];
+  if (entry.slot || !hasSlotRange(entry)) return [];
   return [...slots(entry.task)].filter(slot => allDayOn(entry, slot.date));
 }
 
-export function dropRange(entry: Entry, day: DateKey, minute: number, hours: Range): Range | null {
-  if (entry.task.parentLine === undefined && spansDays(entry) && !allDayOn(entry, day)) return null;
+export function dropRange(entry: Entry, day: DateKey, minute: number, hours: Range): Range {
   const previous = slotOn(entry.task, day);
   return placementRange(minute, hours, previous ? previous.end - previous.start : 30);
 }

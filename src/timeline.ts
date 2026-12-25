@@ -10,7 +10,7 @@ import { AllDayGesture, registerDrop, registerTimeDrop, timeTarget } from './all
 import { drawChildProgress, labelTaskCard } from './task-card.ts';
 import { AllDayDivider } from './all-day-resize.ts';
 import type { EditAnchor } from './subtask-dialog.ts';
-import { allDayLevel, countedEntries, allDayKeys, arrange, allDayOn, dayEntry, entryDone, onDay, orderedAllDay, sidebarBand, taskInterval, taskKey, timelineTicks } from './layout.ts';
+import { allDayLevel, countedEntries, allDayKeys, arrange, allDayOn, dayEntry, dropRange, entryDone, onDay, orderedAllDay, placementRange, sidebarBand, taskInterval, taskKey, timelineTicks } from './layout.ts';
 import { MovePreview } from './move-preview.ts';
 import { replayInView, scheduleKey, scrollToRange, slideCalendar } from './schedule-replay.ts';
 import type { Block, DayNoteTask, Entry, TaskInterval } from './layout.ts';
@@ -20,7 +20,7 @@ import { renderMonthTodos } from './month-todos.ts';
 import type { Completion } from './month-layout.ts';
 import { editTodo } from './todos.ts';
 import type { CompletionFilter, TodoGroup } from './todos.ts';
-import { linkActions, openSourceAction, openTaskMenu, selectionActions, taskActions, taskMenuBlocksPointer } from './task-menu.ts';
+import { linkDocumentAction, linkPomodoroAction, openSourceAction, openTaskMenu, selectionActions, taskActions, taskMenuBlocksPointer } from './task-menu.ts';
 import type { TaskMenuAction } from './task-menu.ts';
 import { displayTaskTitle } from './task-title.ts';
 import { createSlotPreview, drawAllDayContent, drawCardContent, drawSlotMark, drawTimeHandles, fitCardTimes, styleTaskCard } from './task-card.ts';
@@ -720,8 +720,12 @@ export class CalendarView extends ItemView {
     registerTimeDrop(this.plane, (entry, x, y) => {
       if (x < this.plane.getBoundingClientRect().left) return;
       const date = this.day;
-      return timeTarget(this.plane, entry, date, this.minuteAt(y), hours, time => this.percent(time),
-        (source, range) => void this.perform(source, () => this.host.store.placeAllDay(source, date, range, true)));
+      const minute = this.minuteAt(y);
+      const range = 'task' in entry ? dropRange(entry, date, minute, hours) : placementRange(minute, hours, entry.duration());
+      return timeTarget(this.plane, range, time => this.percent(time), () => {
+        if ('task' in entry) void this.perform(entry, () => this.host.store.placeAllDay(entry, date, range, true));
+        else entry.schedule(date, range);
+      });
     });
     const clearSlot = () => { if (!this.pointer || this.pointer.cancelled === 'hover') this.drawPreview(); };
     this.plane.addEventListener('pointerleave', clearSlot);
@@ -1163,7 +1167,10 @@ export class CalendarView extends ItemView {
       unassign: block.slot ? () => void this.perform(block, () =>
         this.host.store.placeAllDay(block, block.slot!.date, null)) : undefined,
     });
-    const main = linkActions(this.app, this.host, block, run => void this.perform(block, run));
+    const main = [
+      linkDocumentAction(this.app, this.host.store, block, run => void this.perform(block, run)),
+      linkPomodoroAction(() => this.host.linkFocus(block)),
+    ];
     const source = openSourceAction(() => void this.run(() => this.host.store.open(block)));
     if (!extended) {
       this.closeTaskMenu = openTaskMenu(this.root.doc, anchor, [actions, [...main, source]]);

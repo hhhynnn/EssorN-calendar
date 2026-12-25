@@ -1,15 +1,15 @@
 import { MarkdownView, TFile, TFolder, getFrontMatterInfo, moment, normalizePath, parseFrontMatterTags, parseYaml } from 'obsidian';
 import type { App, Vault, WorkspaceLeaf } from 'obsidian';
-import { ArrangementHistory, groupChanges, writeSchedule, restoreSchedules, type Allocation, type ScheduleChange, type ScheduleEdit } from './arrange-tasks.ts';
+import { ArrangementHistory, extendAllDay, groupChanges, writeSchedule, restoreSchedules, type Allocation, type ScheduleChange, type ScheduleEdit } from './arrange-tasks.ts';
 import { chinese, language, t } from './labels.ts';
 import { convertLegacyFocus, focusData, writeFocus, type FocusRefs } from './pomodoro/journal.ts';
 import type { FocusRecord } from './pomodoro/records.ts';
-import { changeStatus, currentLine, editTaskFields, editorTaskDescription, fieldValue, insertTask, isDone, linkTaskNote, nextTaskLine, parseTask, parseTasks, replaceLine, replaceTaskLines, replaceTaskTimes, resizeTask, revertTaskChange, shiftDeadline, setTaskLabel, taskTags, updateAllDayTask, updateTask, validateAllDayEdit, validateDraft, validateExistingTaskEdit, validateNewTask, withoutTaskComments, withoutTaskPrefix, writeNewTask } from './markdown.ts';
+import { changeStatus, currentLine, editTaskFields, editorTaskDescription, fieldValue, inheritedTitle, insertTask, isDone, linkTaskNote, nextTaskLine, parseTask, parseTasks, replaceLine, replaceTaskLines, replaceTaskTimes, resizeTask, revertTaskChange, shiftDeadline, setTaskLabel, taskTags, updateAllDayTask, updateTask, validateAllDayEdit, validateDraft, validateExistingTaskEdit, validateNewTask, withoutTaskComments, withoutTaskPrefix, writeNewTask } from './markdown.ts';
 import type { ChildEdit, Draft, Task, TaskChange, TaskEdit } from './markdown.ts';
 import { childTitle, legacyChildren, renameChild, writeTreeChanges, syncTreeCheckboxes } from './subtasks.ts';
 import { DAY_MINUTES, ISO_WEEK, calendarDate, dateKey, plusDays, weekDate, weekInfo, weekStart } from './time.ts';
 import type { DateKey, Range, Stamp, WeekRule } from './time.ts';
-import { allDayOn, entryDone, spansDays, taskKey } from './layout.ts';
+import { entryDone, taskKey } from './layout.ts';
 import { markSlot, setSlot, slotOn } from './slots.ts';
 import { editTodo, splitTodoText, timedSchedule, todoSchedule, todoStamp, type TodoDate, type TodoSchedule } from './todos.ts';
 import type { Entry } from './layout.ts';
@@ -410,24 +410,31 @@ export class TaskStore {
 
   async editSubtask(entry: Entry, name: string, schedule?: TodoSchedule, onSaved?: OnTaskSaved, removedDocuments: string[] = []) {
     const { task, slot } = entry;
-    if (!name.trim() || /[\r\n]/.test(name)) throw new Error(t('Enter a subtask title.', '请输入子任务标题。'));
+    const prefix = this.settings().taskPrefix;
+    const slotName = slot ? editorTaskDescription(task, prefix, true) : '';
+    if (/[\r\n]/.test(name) || (!name.trim() && !slotName && !inheritedTitle(task, this.parentOf(entry), prefix))) {
+      throw new Error(t('Enter a subtask title.', '请输入子任务标题。'));
+    }
     if (!slot) {
       if (task.parentLine === undefined) throw new Error(t('Not a subtask.', '该任务不是子任务。'));
       const draft = editTodo(task, undefined, schedule ?? todoStamp(task)?.date ?? null);
-      return this.edit(entry, { ...draft, editorDescription: name, removedDocuments }, false, undefined, onSaved);
+      return this.edit(entry, { ...draft, editorDescription: name.trim() || undefined, removedDocuments }, false, undefined, onSaved);
     }
-    if (removedDocuments.length && !schedule && name === editorTaskDescription(task, this.settings().taskPrefix, true)) {
+    if (!schedule && (!name.trim() || name === slotName)) {
+      if (!removedDocuments.length) {
+        onSaved?.(entry);
+        return;
+      }
       // A legacy slot shares the parent line. Unlinking alone must not convert it into a checklist.
       return this.mutate(entry, parent => removeDocuments(parent, removedDocuments), false, undefined, undefined, undefined,
         onSaved && (saved => onSaved({ ...saved, slot })));
     }
     // Old time blocks have no independent name. Convert the active blocks in
     // the original note, retaining their checks, tags and the parent's title.
-    const prefix = this.settings().taskPrefix;
     const children = legacyChildren(task, prefix);
     const target = children.find(child => child.legacyDate === slot.date);
     if (!target) throw new Error(t('Time block not found.', '未找到对应时段。'));
-    renameChild(target, name, prefix);
+    if (name.trim()) renameChild(target, name, prefix);
     if (schedule) Object.assign(target, schedule);
     return this.mutate(entry, parent => removeDocuments(parent, removedDocuments), false, undefined, undefined, children.map(c => this.withTaskPrefix(c)),
       onSaved && (parent => {
@@ -443,16 +450,18 @@ export class TaskStore {
         range.start >= range.end || range.end > DAY_MINUTES)) throw new RangeError(t('Invalid time range.', '请输入有效的时段。'));
     const source = { path: entry.path, task: entry.task };
     if (entry.slot || !range) {
-      if (!allDayOn(source, date)) throw new Error(t('Outside the task dates.', '请放在任务覆盖的日期内。'));
       const previous = entry.slot?.date;
       if (previous && previous !== date && slotOn(entry.task, date)) {
         throw new Error(t('This task already has a time on that day.', '该任务在这一天已有时段。'));
       }
-      const edit = (task: Task) => setSlot(task, date, range, previous);
+      const edit = (task: Task, today: DateKey) => {
+        const raw = range ? extendAllDay(date)(task, today) : task.raw;
+        return setSlot({ ...task, raw }, date, range, previous);
+      };
       return drag ? this.arrangeTask(entry, edit, false, {slot: range && {date,...range}}) : this.mutate(source, edit);
     }
     if (entry.task.parentLine === undefined) {
-      if (spansDays(source) && !allDayOn(source, date)) throw new Error(t('Outside the task dates.', '请放在任务覆盖的日期内。'));
+      // writeTreeChanges widens the parent and appends the child in the same edit.
       const prefix = this.settings().taskPrefix;
       const additions = legacyChildren(entry.task, prefix);
       additions.push({title: childTitle(entry.task, prefix), status: ' ', ...timedSchedule(date, range)});

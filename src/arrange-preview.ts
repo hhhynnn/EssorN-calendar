@@ -1,9 +1,9 @@
-import { excludesChild, parentDates, scheduleId, taskDates } from './arrange-tasks.ts';
+import { parentDates, scheduleId, taskDates } from './arrange-tasks.ts';
 import { t } from './labels.ts';
 import { arrange, laneGeometry, type Entry } from './layout.ts';
-import type { DaySpan } from './parallel-layout.ts';
 import type { Mode } from './planner-tools.ts';
 import { daysBetween } from './recurrence.ts';
+import { motionEnabled } from './schedule-motion.ts';
 import { clamp, clock, type DateKey, type Range } from './time.ts';
 import { dateSpan, timedSchedule, type TodoSchedule } from './todos.ts';
 
@@ -33,23 +33,32 @@ export class ParentHighlight {
   private text?: HTMLElement;
   private original?: string;
   private tail?: HTMLElement;
+  private summary?: HTMLElement;
   private key?: string;
 
-  clear() {
-    for (const el of this.marked) el.removeClass('ea-related','ea-in-range','ea-extension');
+  clear(dropped = false) {
+    for (const el of this.marked) el.removeClass('ea-related','ea-in-range','ea-extension','ea-day-target');
     this.marked = [];
-    this.tail?.remove();
+    const tail = this.tail;
+    if (tail && dropped && motionEnabled(tail)) {
+      tail.style.borderStyle = 'solid';
+      const finish = tail.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 180, easing: 'ease-out' });
+      finish.onfinish = finish.oncancel = () => tail.remove();
+    } else tail?.remove();
     this.tail = undefined;
+    this.summary?.remove();
+    this.summary = undefined;
     if (this.text) this.text.setText(this.original!);
     this.text = this.original = this.key = undefined;
   }
 
-  show(root: HTMLElement, mode: Mode, owner: Entry, dates?: TodoSchedule) {
+  show(root: HTMLElement, mode: Mode, owner: Entry, dates?: TodoSchedule, allocation?: Range | null) {
     const old = taskDates(owner.task);
     const next = dates ? parentDates(owner.task,dates) : old;
     const key = scheduleId(owner);
     const mark = (el: HTMLElement, cls: string) => { el.addClass(cls); this.marked.push(el); };
-    const state = JSON.stringify([key,next]);
+    const targetDay = allocation !== undefined ? dates?.end?.date : undefined;
+    const state = JSON.stringify([key,next,targetDay]);
     if (this.key !== state || this.marked.some(el => !el.isConnected)) {
       this.clear();
       this.key = state;
@@ -69,10 +78,22 @@ export class ParentHighlight {
         if (day >= next.first && day <= next.last)
           mark(cell,old && day >= old.first && day <= old.last ? 'ea-in-range' : 'ea-extension');
       }
+      if (targetDay) for (const cell of root.querySelectorAll<HTMLElement>('.ep-day[data-date="'+targetDay+'"]'))
+        mark(cell,'ea-day-target');
     }
     if (!next || !dates) return '';
     if (!old) return t('Set parent date','同步安排父任务') + ' ' + md(next.first);
     const earlier = daysBetween(next.first,old.first), later = daysBetween(old.last,next.last);
+    if (allocation !== undefined) {
+      const span = ({first,last}: typeof old) => md(first) + (first === last ? '' : ' – ' + md(last));
+      const days = daysBetween(next.first,next.last) + 1;
+      const detail = allocation ? clock(allocation.start) + '–' + clock(allocation.end)
+        : earlier || later ? t('Dates only','仅延长日期') : t('Dates unchanged','日期不变');
+      const label = (earlier || later ? span(old) + '  →  ' : '') + span(next) + ' · ' +
+        t(days + (days === 1 ? ' day' : ' days'), days + ' 天') + ' · ' + detail;
+      this.summary ??= root.querySelector<HTMLElement>('.ep-tools')!.createDiv({cls:'ea-week-range',attr:{'aria-hidden':'true'}});
+      if (this.summary.textContent !== label) this.summary.setText(label);
+    }
     if (!earlier && !later) return '';
     const bars = this.marked.filter(el => el.matches('.ep-bar,.em-bar,.et-bar'));
     const bar = later ? bars.at(-1) : bars[0];
@@ -86,7 +107,10 @@ export class ParentHighlight {
       if (edge && right-left > 10 && box.top >= area.top && box.bottom <= area.bottom && box.top > root.getBoundingClientRect().top) {
         this.tail ??= root.doc.body.createDiv({cls:'ea-ghost ea-tail'});
         this.tail.hidden = false;
-        this.tail.setText((later ? '+' : '−') + (later || earlier) + t('d',' 天'));
+        const n = later || earlier;
+        const text = mode === 'week' ? (earlier ? '← ' : '') + t('Extend ' + n + 'd', '延长 ' + n + ' 天') + (later ? ' →' : '')
+          : (later ? '+' : '−') + n + t('d',' 天');
+        if (this.tail.textContent !== text) this.tail.setText(text);
         float(this.tail,left,box.top,right-left,box.height);
       } else if (this.tail) this.tail.hidden = true;
     }
@@ -114,7 +138,7 @@ export class ArrangementPreview {
   private restore: (() => void)[] = [];
 
   constructor(private root: HTMLElement, private mode: Mode, private week: WeekTarget,
-      private row: HTMLElement, private entry: Entry, private title: string, private owner?: Entry, private resize?: DaySpan) {
+      private row: HTMLElement, private entry: Entry, private title: string, private owner?: Entry) {
     this.ghost = root.doc.body.createDiv({cls:'ea-ghost',text:title});
     this.tip = root.doc.body.createDiv({cls:'ea-tip'});
     this.tip.hidden = this.ghost.hidden = true;
@@ -136,7 +160,7 @@ export class ArrangementPreview {
   move(event: PointerEvent) {
     this.event = event;
     this.draw(event);
-    if (!this.resize && this.frame === undefined && this.mode === 'week') this.frame = this.root.win.requestAnimationFrame(this.autoScroll);
+    if (this.frame === undefined && this.mode === 'week') this.frame = this.root.win.requestAnimationFrame(this.autoScroll);
   }
 
   private autoScroll = (now: number) => {
@@ -245,16 +269,6 @@ export class ArrangementPreview {
         float(this.ghost,left,slot.top+6,width,28);
       } else {
         const band = root.querySelector('.ep-band')!.getBoundingClientRect();
-        if (this.resize) {
-          const {first} = this.resize;
-          const last = date < first ? first : date;
-          const invalid = excludesChild(this.entry.task, first, last);
-          const bar = this.row.getBoundingClientRect();
-          const right = root.querySelector('.ep-header .ep-day[data-date="'+last+'"]')?.getBoundingClientRect().right ?? r.right;
-          float(this.ghost,bar.left,bar.top,Math.max(1,right-bar.left-5),bar.height);
-          return {cell,dates:dateSpan(first,last),invalid,text:invalid ?
-            t('Outside subtask dates','有子任务超出所选日期') : md(first)+' – '+md(last)};
-        }
         if (this.placeholder || contains(band,x,y)) {
           const busy = Array.from(root.querySelectorAll('.ep-bar:not([hidden])'), el => el.getBoundingClientRect())
             .filter(box => box.left < r.right && box.right > r.left);

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { changeStatus, editTaskFields, editorTaskDescription, insertTask, parseTask, parseTasks, replaceLine, replaceTaskTimes, writeNewTask } from '../src/markdown.ts';
-import { completionPresets, dateSpan, editTodo, groupTodos, normalizeCompletionFilter, sidebarTodos, splitTodoText, timedSchedule, todoStamp, todoText } from '../src/todos.ts';
+import { completionPresets, dateSpan, editTodo, groupTodos, normalizeCompletionFilter, sidebarTodos, splitTodoText, timedSchedule, todoStamp, todoText, withoutTaskTime } from '../src/todos.ts';
 import { TodoCompletionTimes } from '../src/todo-completion-times.ts';
 import { dateKey } from '../src/time.ts';
 import type { App } from 'obsidian';
@@ -288,6 +288,18 @@ test('minute changes on the same day replace both stamps and keep annotations, f
     '- [/] 🎯 项目 #work [due:: 2026-12-17] %%notes%% ^id');
   assert.equal(editTaskFields(task, editTodo(task, undefined, { start: null, end: null }), today),
     '- [/] 🎯 项目 #work %%notes%% ^id');
+});
+
+test('clearing a time preserves the days occupied by the task, excluding a midnight end', () => {
+  const day = { date: today, minute: null };
+  const allDay = { start: day, end: day };
+  assert.deepEqual(withoutTaskTime(timedSchedule(today, { start: 0, end: 45 })), allDay);
+  assert.deepEqual(withoutTaskTime(timedSchedule(today, { start: 1410, end: 1440 })), allDay);
+  assert.deepEqual(withoutTaskTime({ start: { date: today, minute: 600 }, end: null }), allDay);
+  assert.deepEqual(withoutTaskTime({ start: null, end: { date: today, minute: 0 } }), { start: null, end: day });
+  assert.deepEqual(withoutTaskTime({ start: day, end: { date: '2026-12-19', minute: 0 } }), dateSpan(today, '2026-12-18'));
+  assert.deepEqual(withoutTaskTime({ start: day, end: { date: '2026-12-19', minute: 5 } }), dateSpan(today, '2026-12-19'));
+  assert.equal(withoutTaskTime(allDay), allDay);
 });
 
 test('reverse date selection produces one inclusive all-day task across New Year', () => {

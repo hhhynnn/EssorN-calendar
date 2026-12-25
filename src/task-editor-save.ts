@@ -1,6 +1,36 @@
 import { Modal } from 'obsidian';
 import { t } from './labels.ts';
 
+type TitleField = HTMLInputElement | HTMLTextAreaElement;
+
+function acceptTitleHint(this: TitleField, event: Event) {
+  const key = event as KeyboardEvent;
+  const field = this;
+  if (key.key !== 'Tab' || key.shiftKey || key.ctrlKey || key.altKey || key.metaKey ||
+      key.defaultPrevented || key.isComposing || key.keyCode === 229 || field.value || field.disabled || field.readOnly) return;
+  key.preventDefault();
+  key.stopPropagation();
+  field.setRangeText(field.placeholder, 0, 0, 'end');
+  field.dispatchEvent(new Event('input', { bubbles: true }));
+}
+
+export function setTitleHint(field: TitleField, hint: string, defaultText: string) {
+  field.placeholder = hint || defaultText;
+  if (hint) {
+    field.dataset.ecnInheritedTitle = 'true';
+    field.addEventListener('keydown', acceptTitleHint);
+  } else {
+    delete field.dataset.ecnInheritedTitle;
+    field.removeEventListener('keydown', acceptTitleHint);
+  }
+}
+
+// Accepting the placeholder alone leaves the saved title unchanged.
+export function titleDraft(field: TitleField) {
+  const value = field.value.trim();
+  return field.dataset.ecnInheritedTitle && value === field.placeholder ? '' : value;
+}
+
 interface EditorActions {
   title: HTMLInputElement | HTMLTextAreaElement;
   save: (keepOpen?: boolean) => Promise<boolean | void>;
@@ -39,7 +69,8 @@ export function bindTaskSave(editor: Modal, form: HTMLFormElement, submit: HTMLB
     dialog.containerEl.addClass('ecn-save-layer');
     dialog.modalEl.addClass('ecn-save-dialog');
     dialog.setTitle(deleting ? t('Delete this subtask?', '删除此子任务？') : t('Save changes?', '保存这次修改？'));
-    const name = actions.title.value.trim() || t('Untitled task', '未命名任务');
+    const field = actions.title;
+    const name = field.value.trim() || (field.dataset.ecnInheritedTitle && field.placeholder) || t('Untitled task', '未命名任务');
     dialog.contentEl.createDiv({ cls: 'ecn-save-name', text: name, attr: { title: name } });
     const buttons = dialog.contentEl.createDiv({ cls: 'ecn-save-prompt ecn-dialog-actions' });
     let resume = true;

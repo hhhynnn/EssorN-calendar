@@ -1,14 +1,14 @@
 import { Modal, Scope, setIcon, type App } from 'obsidian';
 import { language, t } from './labels.ts';
 import type { Entry } from './layout.ts';
-import { editorTaskDescription } from './markdown.ts';
+import { editorTaskDescription, inheritedTitle } from './markdown.ts';
 import type { TaskStore } from './store.ts';
 import { documentChips } from './task-document-ui.ts';
-import { bindTaskSave } from './task-editor-save.ts';
-import { spansDates, taskDay, TaskDayDialog, TaskRangeDialog } from './task-date-picker.ts';
-import { calendarDate, clamp, clock, DAY_MINUTES } from './time.ts';
+import { bindTaskSave, setTitleHint, titleDraft } from './task-editor-save.ts';
+import { spansDates, taskDay, TaskDayDialog, TaskRangeDialog, taskTimeCaption, taskTimeControl } from './task-date-picker.ts';
+import { calendarDate, clamp } from './time.ts';
 import type { ScheduleSource } from './time-range-picker.ts';
-import { endsAtMidnight, sameSchedule, timedSchedule, type TodoSchedule } from './todos.ts';
+import { sameSchedule, timedSchedule, type TodoSchedule } from './todos.ts';
 
 export type EditAnchor = HTMLElement | MouseEvent;
 
@@ -43,6 +43,14 @@ export class SubtaskDialog extends Modal {
     this.modalEl.style.top = clamp(y, 8, Math.max(8, win.innerHeight - height - 8)) + 'px';
   };
 
+  override open() {
+    super.open();
+    // Obsidian may focus the expand button after onOpen.
+    const title = this.contentEl.querySelector<HTMLInputElement>('.ecn-quick-title');
+    title?.focus({ preventScroll: true });
+    title?.select();
+  }
+
   onOpen() {
     const { store, source } = this;
     let entry = this.entry;
@@ -57,38 +65,36 @@ export class SubtaskDialog extends Modal {
     setIcon(ref.createSpan(), 'corner-down-right');
     ref.createSpan({text: parent ? editorTaskDescription(parent, prefix, true) : t('Subtask', '子任务')});
     const title = form.createEl('input', { cls:'ecn-quick-title', attr: {
-      type: 'text', 'aria-label': t('Subtask title', '子任务标题'), placeholder: t('Task name', '任务名'),
+      type: 'text', 'aria-label': t('Subtask title', '子任务标题'),
     }});
-    let original = editorTaskDescription(task, prefix, true);
+    const titleBaseline = () => {
+      const name = editorTaskDescription(entry.task, prefix, true);
+      const hint = entry.slot ? name : inheritedTitle(entry.task, store.parentOf(entry), prefix);
+      setTitleHint(title, hint, t('Task name', '任务名'));
+      return hint ? '' : name;
+    };
+    let original = titleBaseline();
     title.value = original;
     const fields = form.createDiv({ cls: 'ecn-edit-times' });
-    const button = (icon: string) => {
-      const el = fields.createEl('button', { attr: {type: 'button'} });
-      setIcon(el.createSpan(), icon);
-      return {el, caption: el.createSpan()};
-    };
-    const date = button('calendar');
-    const time = button('clock');
+    const date = fields.createEl('button', { attr: {type: 'button'} });
+    setIcon(date.createSpan(), 'calendar');
+    const dateCaption = date.createSpan();
     let initial: TodoSchedule = slot ? timedSchedule(slot.date, slot) : { start: task.start, end: task.end };
     let schedule: TodoSchedule = initial;
+    const time = taskTimeControl(fields, () => schedule, next => display(next));
     const format = new Intl.DateTimeFormat(language, { month: 'short', day: 'numeric' });
     const display = (next: TodoSchedule) => {
       schedule = next;
-      const from = next.start?.minute, to = endsAtMidnight(next) ? DAY_MINUTES : next.end?.minute;
-      date.caption.textContent = next.start || next.end ? format.format(calendarDate(taskDay(next))) +
+      dateCaption.textContent = next.start || next.end ? format.format(calendarDate(taskDay(next))) +
         (spansDates(next) ? ' – ' + format.format(calendarDate(next.end!.date)) : '') : t('Set date', '选择日期');
       time.el.disabled = spansDates(next);
-      time.caption.textContent = from != null && to != null ? clock(from) + ' – ' + clock(to) :
-        from != null ? t('Start ', '开始 ') + clock(from) : to != null ? t('Due ', '截止 ') + clock(to) : t('All day', '全天');
+      time.clear.hidden = next.start?.minute == null && next.end?.minute == null;
+      time.caption.textContent = taskTimeCaption(next);
     };
     display(initial);
-    date.el.onclick = () => new TaskDayDialog(this.app, schedule, true, display).open();
+    date.onclick = () => new TaskDayDialog(this.app, schedule, true, display).open();
     time.el.onclick = () => {
-      const day = taskDay(schedule);
-      const to = endsAtMidnight(schedule) ? DAY_MINUTES : schedule.end?.minute;
-      const start = Math.min(DAY_MINUTES - 1, schedule.start?.minute ?? (to ? Math.max(0, to - 30) : 540));
-      const end = to != null && to > start ? to : Math.min(DAY_MINUTES, start + 30);
-      new TaskRangeDialog(this.app, day, {start, end}, source, entry, value => display(timedSchedule(day, value))).open();
+      new TaskRangeDialog(this.app, schedule, source, entry, (range, day) => display(timedSchedule(day, range))).open();
     };
     const documents = documentChips(form, store, entry, open => this.blankClick?.navigate(open));
     if (this.expand) {
@@ -110,7 +116,7 @@ export class SubtaskDialog extends Modal {
       setIcon(name, deleted ? 'undo-2' : 'trash-2');
       caption.textContent = deleted ? t('Undo removal', '撤销删除') : t('Delete this item', '删除此项');
       form.toggleClass('is-removed', deleted);
-      title.disabled = date.el.disabled = deleted;
+      title.disabled = date.disabled = time.clear.disabled = deleted;
       time.el.disabled = deleted || spansDates(schedule);
       error.empty();
     };
@@ -122,7 +128,7 @@ export class SubtaskDialog extends Modal {
     };
     footer.createEl('button', {cls:'ecn-edit-cancel', text:t('Cancel', '取消'), attr:{type:'button'}}).onclick = () => this.close();
     const save = footer.createEl('button', {cls:'mod-cta', text:t('Save', '保存'), attr:{type:'submit'}});
-    const changed = () => deleted || !!documents.removed.length || title.value.trim() !== original || !sameSchedule(schedule, initial);
+    const changed = () => deleted || !!documents.removed.length || titleDraft(title) !== original || !sameSchedule(schedule, initial);
     const persist = async (keepOpen = false) => {
       if (save.disabled) return;
       save.disabled = remove.disabled = true;
@@ -132,10 +138,13 @@ export class SubtaskDialog extends Modal {
           if (entry.slot) await store.placeAllDay(entry, entry.slot.date, null);
           else await store.delete(entry);
         } else if (changed()) {
-          const name = title.value.trim(), submitted = schedule;
+          const name = titleDraft(title), submitted = schedule, input = title.value;
           await store.editSubtask(entry, name, sameSchedule(submitted, initial) ? undefined : submitted,
             keepOpen ? saved => { entry = this.entry = saved; documents.saved(saved); } : undefined, [...documents.removed]);
-          original = name;
+          if (keepOpen) {
+            original = titleBaseline();
+            if (title.value === input && name !== original) title.value = original;
+          }
           initial = submitted;
         }
         if (!keepOpen || deleted) this.close();
@@ -162,8 +171,6 @@ export class SubtaskDialog extends Modal {
       this.modalEl.win.addEventListener('resize', this.position);
       this.position();
     }
-    title.focus();
-    title.select();
   }
 
   onClose() {

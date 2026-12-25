@@ -50,21 +50,25 @@ export function openSourceAction(run: () => void): TaskMenuAction {
   return { title: t('Open source document', '打开所在文档'), icon: 'file-input', run };
 }
 
-export function linkActions(app: App, host: { store: TaskStore; linkFocus: (entry: Entry) => void },
-  entry: Entry, perform: (operation: () => Promise<void>) => void): TaskMenuAction[] {
+export function linkPomodoroAction(run: () => void): TaskMenuAction {
+  return { title: t('Link to Pomodoro', '关联番茄钟'), icon: pomodoroIcon, run };
+}
+
+export function linkDocumentAction(app: App, store: TaskStore,
+  entry: Entry, perform: (operation: () => Promise<void>) => void): TaskMenuAction {
   // Freeze the target when the menu opens. A sidebar click can move the focus.
   const file = app.workspace.getActiveFile();
-  const linked = file && host.store.hasDocument(entry, file);
+  const linked = file && store.hasDocument(entry, file);
   const name = file?.extension === 'md' ? file.basename : file?.name;
-  return [{
+  return {
     title: linked ? t('Current document linked', '已关联当前文档') : t('Link current document', '关联当前文档'),
     detail: name ?? t('Open a document first', '请先打开文档'), tooltip: file?.path,
     icon: linked ? 'check' : 'link', disabled: !file || !!linked,
     run: () => {
       if (!file || linked) return;
-      perform(async () => { await host.store.linkDocument(entry, file); });
+      perform(async () => { await store.linkDocument(entry, file); });
     },
-  }, { title: t('Link to Pomodoro', '关联番茄钟'), icon: pomodoroIcon, run: () => host.linkFocus(entry) }];
+  };
 }
 
 const openMenus = new WeakMap<Document, () => void>();

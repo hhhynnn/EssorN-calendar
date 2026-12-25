@@ -1,5 +1,5 @@
 import { Transaction, type EditorState, type Text, type TransactionSpec } from '@codemirror/state';
-import { afterTask, contentIndent, editTaskFields, isDone, parseTaskWindow, type Task } from './markdown.ts';
+import { afterTask, contentIndent, editTaskFields, isDone, parentTitleMarker, parseTaskWindow, type Task } from './markdown.ts';
 import { childProgress, writeTreeChanges } from './subtasks.ts';
 import { documentLink, documentPath } from './task-documents.ts';
 import { setSlot } from './slots.ts';
@@ -11,7 +11,7 @@ import { editTodo, endsAtMidnight, type TodoSchedule } from './todos.ts';
 export interface NotePart {
   from: number;
   to: number;
-  kind: 'time' | 'date' | 'completion' | 'document' | 'children' | 'slot';
+  kind: 'time' | 'date' | 'completion' | 'document' | 'children' | 'slot' | 'parentTitle';
   label: string;
   detail: string;
 }
@@ -60,6 +60,11 @@ export function noteParts(task: Task): NotePart[] {
     const alias = match[0].match(/\[\[[^|\]]+\|([^\]]+)\]\]/)?.[1];
     const label = alias || path.split('/').at(-1)!.replace(/\.md$/i, '');
     parts.push({ from, to: from + match[0].length, kind: 'document', label, detail: path });
+  }
+  const inherited = tail.indexOf(parentTitleMarker);
+  if (inherited >= 0) {
+    const from = base + inherited;
+    parts.push({ from, to: from + parentTitleMarker.length, kind: 'parentTitle', label: '', detail: '' });
   }
   for (const m of tail.matchAll(/%%ecn-tree%%|%%ecn-slot (\d{4}-\d\d-\d\d) (\d\d:\d\d)-(\d\d:\d\d)(?: done| open)?%%/g)) {
     const from = base + m.index;

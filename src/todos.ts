@@ -3,7 +3,7 @@ import { fieldValue, isCancelled, isDone, taskTags, withoutTaskTags } from './ma
 import type { Task, TaskEdit } from './markdown.ts';
 import type { Completion } from './month-layout.ts';
 import { daysBetween } from './recurrence.ts';
-import { calendarDate, dateKey, DAY_MINUTES, parseStamp, plusDays, writeStamp } from './time.ts';
+import { calendarDate, dateKey, DAY_MINUTES, parseStamp, plusDays, stampAt, writeStamp } from './time.ts';
 import type { DateKey, Stamp, Range } from './time.ts';
 
 export const todoGroups = ['overdue', 'today', 'later', 'undated'] as const;
@@ -183,8 +183,18 @@ export function dateSpan(from: DateKey, to: DateKey): TodoSchedule {
 }
 
 export function timedSchedule(date: DateKey, { start, end }: Range): TodoSchedule {
-  return { start: { date, minute: start }, end: end === DAY_MINUTES
-    ? { date: plusDays(date, 1), minute: 0 } : { date, minute: end } };
+  return { start: { date, minute: start }, end: stampAt(date, end) };
+}
+
+// An exclusive midnight end belongs to the previous day. New calendar tasks
+// still need both date fields, even when the entire range fits in one day.
+export function withoutTaskTime(schedule: TodoSchedule): TodoSchedule {
+  const first = schedule.start?.date ?? schedule.end?.date;
+  if (!first || (schedule.start?.minute == null && schedule.end?.minute == null)) return schedule;
+  return {
+    start: schedule.start && { date: first, minute: null },
+    end: { date: todoSpan(schedule)?.last ?? first, minute: null },
+  };
 }
 
 // Title-only edits preserve every stamp. A picker choice replaces the represented interval.
