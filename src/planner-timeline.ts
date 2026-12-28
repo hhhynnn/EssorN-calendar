@@ -3,6 +3,7 @@ import type { ArrangePanel } from './arrange-panel.ts';
 import { captureMotion } from './schedule-motion.ts';
 import { setIcon } from 'obsidian';
 import { DRAG_PIXELS, HOLD_MS } from './gestures.ts';
+import { taskCardAppearance } from './label-settings.ts';
 import { chinese, language, t } from './labels.ts';
 import { activeSlots, type Entry } from './layout.ts';
 import { fieldValue, isDone } from './markdown.ts';
@@ -16,6 +17,7 @@ import { openTaskMenu, taskMenuBlocksPointer } from './task-menu.ts';
 import type { CardTooltip } from './task-tooltip.ts';
 import { calendarDate, clamp, dateKey, plusDays, type DateKey, type Stamp } from './time.ts';
 import { laneStep, TimelineLane } from './timeline-lane.ts';
+import { TimelineMotion } from './timeline-motion.ts';
 import { adjustSpan, dayWidth, defaultDayWidth, sortSpans,
   TimelineAxis, type TimelineLayout, type TimelineSort } from './timeline-layout.ts';
 
@@ -81,6 +83,7 @@ export class PlannerTimeline {
   private sort: TimelineSort = 'multi';
   private folded = new Set<string>();
   private laneRows = new Map<string, TimelineLane>();
+  private rowMotion = new TimelineMotion();
   private cards = new WeakMap<HTMLElement, DaySpan>();
   private lanes = new WeakMap<HTMLElement, TimelineLabel>();
   private press?: Press;
@@ -236,6 +239,7 @@ export class PlannerTimeline {
     this.closeSort = undefined;
     const a = this.axis, count = a.count(this.viewport);
     const last = plusDays(a.first, count - 1);
+    const moveRows = this.rowMotion.capture(this.scroll, a.first + '/' + last, continuous);
     this.actions.range(a.first, last);
     this.controls.lanes.toggleAttribute('disabled', !!this.actions.panel?.open);
     for (const key of ['list', 'lanes'] as const) this.controls[key].setAttribute('aria-pressed', String(this.activeLayout === key));
@@ -305,11 +309,13 @@ export class PlannerTimeline {
     if (!visible.length) side.createSpan({ text: t('No matching tasks', '暂无匹配任务') });
     blank.createDiv({ cls: 'et-track' });
     this.scroll.scrollTop = top;
+    moveRows?.();
     finish();
   }
 
   private listRow(span: DaySpan, parent = this.rows) {
     const row = parent.createDiv({ cls: 'et-row' });
+    this.rowMotion.track(span.entry, row);
     const title = this.actions.title(span.entry), label = this.actions.label(span.entry);
     const name = this.taskButton(row, span, 'et-side et-name', title, label);
     const check = name.createSpan({ cls: 'et-check' });
@@ -351,6 +357,7 @@ export class PlannerTimeline {
     const side = control(row, key || t('Uncategorized', '未分类'), toggle, 'chevron-right', true);
     side.addClass('et-side');
     side.dataset.flowKey = 'label-' + key;
+    this.rowMotion.track(key, side);
     if (label) applyLabelColor(side, label);
     const track = row.createDiv({ cls: 'et-track' });
     if (label) this.lanes.set(track, label);
@@ -374,7 +381,9 @@ export class PlannerTimeline {
       'aria-pressed': String(done),
     } });
     labelTaskCard(card, title + ' · ' + span.first + ' – ' + span.last);
-    styleTaskCard(card, done, label);
+    const task = span.entry.task;
+    styleTaskCard(card, done, task.parentLine === undefined ? label :
+      taskCardAppearance(task, this.actions.labels(), this.actions.settings.taskPrefix).label);
     this.actions.panel?.decorate(card,span.entry);
     this.cards.set(card, span);
     card.addEventListener('pointerenter', event => {
@@ -405,6 +414,7 @@ export class PlannerTimeline {
     if (width < 2) return;
     const list = this.activeLayout === 'list', title = this.actions.title(span.entry);
     const el = this.taskButton(track, span, 'et-bar ecn-all-day-button', title, label);
+    if (!list) this.rowMotion.track(span.entry, el);
     el.style.left = left + 3 + 'px';
     el.style.width = width + 'px';
     el.style.top = (list ? 7 : 0) + 'px';
@@ -582,6 +592,7 @@ export class PlannerTimeline {
 
   reset() {
     this.cancel();
+    this.rowMotion.reset();
     for (const lane of this.laneRows.values()) lane.finish();
     if (this.frame !== undefined) this.el.win.cancelAnimationFrame(this.frame);
     this.frame = undefined;

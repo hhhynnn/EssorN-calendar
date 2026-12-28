@@ -1,5 +1,17 @@
+import { parsedParent, taskTags, type Task } from './markdown.ts';
 import { palettes, type PaletteId } from './palettes.ts';
 import { findLabel, labelAliases, paletteFor, tagName, type TimelineLabel } from './settings.ts';
+
+// Only the color follows the parent. The tooltip still describes the task's own tag.
+export function taskCardAppearance(task: Task, labels: readonly TimelineLabel[], prefix?: string) {
+  const tags = taskTags(task, prefix);
+  const own = findLabel(tags, labels);
+  let label = own;
+  for (let parent = parsedParent(task); parent; parent = parsedParent(parent)) {
+    label = findLabel(taskTags(parent, prefix), labels) ?? label;
+  }
+  return { label, tag: own?.name ?? tags[0] };
+}
 
 export interface LabelDraft {
   original?: TimelineLabel;

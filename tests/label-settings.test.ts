@@ -1,8 +1,44 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { draftLabel, editedLabel, labelIssue, newLabel, quickLabel } from '../src/label-settings.ts';
+import { draftLabel, editedLabel, labelIssue, newLabel, quickLabel, taskCardAppearance } from '../src/label-settings.ts';
+import { parseTasks, taskTags } from '../src/markdown.ts';
 import { palettes } from '../src/palettes.ts';
 import { defaultLabels, findLabel, normalizeLabels, paletteFor } from '../src/settings.ts';
+
+test('scheduled subtasks use the parent palette without inheriting its actual tag', () => {
+  const project = editedLabel({ name: 'Project', palette: 'coral', original: defaultLabels(true)[0] });
+  const labels = [project, ...defaultLabels(true).slice(1)];
+  const [parent, child, checked, separate] = parseTasks([
+    '- [ ] Project #会议 🛫 2026-12-25 📅 2026-12-29 %%ecn-tree%%',
+    '    - [ ] Release 🛫 2026-12-28 10:15 📅 2026-12-28 11:00',
+    '    - [x] Verify #学习 📅 2026-12-28',
+    '- [ ] Release 📅 2026-12-28',
+  ].join('\n'));
+  assert.equal(taskCardAppearance(parent, labels).label, project);
+  assert.deepEqual(taskCardAppearance(child, labels), { label: project, tag: undefined });
+  assert.deepEqual(taskCardAppearance(checked, labels), { label: project, tag: '学习' });
+  assert.equal(taskCardAppearance(separate, labels).label, undefined);
+  assert.deepEqual(taskTags(child), []);
+  assert.deepEqual(taskTags(checked), ['学习']);
+  assert.equal(taskCardAppearance(checked, labels.slice(1)).label?.name, '学习');
+  assert.equal(taskCardAppearance(child, []).label, undefined);
+});
+
+test('card colors follow the current tree and label settings, independent of note line numbers', () => {
+  const custom = { name: 'Project', color: '#B01234' };
+  const labels = [custom, ...defaultLabels(true)];
+  const tree = (tag: string) => parseTasks([
+    `- [ ] #任务 Parent 📅 2026-12-28 ${tag} %%ecn-tree%%`,
+    '    - [ ] Middle #学习 %%ecn-tree%%',
+    '        - [ ] Last 📅 2026-12-28',
+  ].join('\n'));
+  const [, middle, last] = tree('#Project');
+  const [, other] = tree('');
+  assert.equal(taskCardAppearance(middle, labels, '#任务').label, custom);
+  assert.equal(taskCardAppearance(last, labels, '#任务').label, custom);
+  assert.equal(taskCardAppearance(other, labels, '#任务').label?.name, '学习');
+  assert.equal(taskCardAppearance(last, [{ ...custom, color: '#123456' }], '#任务').label?.color, '#123456');
+});
 
 test('the four legacy labels keep their original calendar colors in either language', () => {
   for (const chinese of [true, false]) {

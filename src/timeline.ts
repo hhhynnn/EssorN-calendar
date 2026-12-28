@@ -5,6 +5,7 @@ import { TimelineLabelsDialog } from './label-dialog.ts';
 import { CreateJournalDialog, DeleteDialog, RangePopover, TaskDialog, TaskNoteNameDialog, openTaskEditor, taskControls, type DeletionHost } from './dialogs.ts';
 import { DRAG_PIXELS, HOLD_MS, TOUCH_HOLD_MS, cardClickMode, cardCreationRange, creationRange, dragPlacement, extendSlot, groupDelta, marqueeBounds, pickGesture, placeTaskInterval, resizeRange, slotAt, touchesCard } from './gestures.ts';
 import { previewAtPress, type CardClickMode, type Gesture } from './gestures.ts';
+import { taskCardAppearance } from './label-settings.ts';
 import { chinese, language, t, timelineOpenKey } from './labels.ts';
 import { AllDayGesture, registerDrop, registerTimeDrop, timeTarget } from './all-day-drag.ts';
 import { drawChildProgress, labelTaskCard } from './task-card.ts';
@@ -940,8 +941,7 @@ export class CalendarView extends ItemView {
       labelTaskCard(button, timeLabel ? `${title} · ${timeLabel}` : title);
       markMotion(button,entry);
       button.dataset.ecnHoverTask = JSON.stringify([entry.path, task.line]);
-      const tags = taskTags(task, this.host.settings.taskPrefix);
-      const color = findLabel(tags, this.labels);
+      const { label: color, tag } = taskCardAppearance(task, this.labels, this.host.settings.taskPrefix);
       styleTaskCard(button, isDone(task.status), color);
       drawAllDayContent(button, title, !!fieldValue(task, 'repeat'), task);
       drawChildProgress(button, task, () => this.editTask(entry), allDayLevel(entry, this.day) === 2);
@@ -962,7 +962,7 @@ export class CalendarView extends ItemView {
       });
       button.addEventListener('pointerenter', (event) => {
         if (!this.allDayDrag.active && event.pointerType !== 'touch') {
-          this.tooltip.schedule(button, entry, this.taskTitle(task, false), color?.name ?? tags[0]);
+          this.tooltip.schedule(button, entry, this.taskTitle(task, false), tag);
         }
       });
       button.addEventListener('pointerleave', () => this.tooltip.dismiss(button.win));
@@ -998,9 +998,8 @@ export class CalendarView extends ItemView {
     markMotion(card,block);
     card.dataset.ecnHoverTask = JSON.stringify([block.path, task.line]);
     this.positionCard(card, block);
-    const tags = taskTags(task, this.host.settings.taskPrefix);
-    const colored = findLabel(tags, this.labels);
-    styleTaskCard(card, done, colored);
+    const { label: color, tag } = taskCardAppearance(task, this.labels, this.host.settings.taskPrefix);
+    styleTaskCard(card, done, color);
     const continuesBefore = interval.continuesBefore || block.start > interval.start;
     const continuesAfter = interval.continuesAfter || block.end < interval.end;
     card.toggleClass('continues-before', continuesBefore);
@@ -1028,11 +1027,11 @@ export class CalendarView extends ItemView {
       if (hitsEdge(event)) { leaveBody(); return; }
       if (overBody) return;
       overBody = true;
-      this.tooltip.schedule(card, block, tooltipTitle, colored?.name ?? tags[0]);
+      this.tooltip.schedule(card, block, tooltipTitle, tag);
     });
     card.addEventListener('pointerleave', leaveBody);
     card.addEventListener('focusin', () => {
-      if (card.matches(':focus-visible')) this.tooltip.schedule(card, block, tooltipTitle, colored?.name ?? tags[0]);
+      if (card.matches(':focus-visible')) this.tooltip.schedule(card, block, tooltipTitle, tag);
     });
     card.addEventListener('focusout', () => this.tooltip.clear());
     card.addEventListener('pointerdown', (event) => {

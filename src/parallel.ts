@@ -12,6 +12,7 @@ import { AllDayDivider } from './all-day-resize.ts';
 import type { EditAnchor } from './subtask-dialog.ts';
 import { DeleteDialog, TaskDialog, openTaskEditor, taskControls, type DeletionHost } from './dialogs.ts';
 import { DRAG_PIXELS, HOLD_MS, pickGesture, previewAtPress, slotAt, TOUCH_HOLD_MS } from './gestures.ts';
+import { taskCardAppearance } from './label-settings.ts';
 import { chinese, language, t } from './labels.ts';
 import { activeSlots, arrange, countedEntries, dayEntry, dropRange, entryDone, onDay, placementRange, timelineTicks, type Entry } from './layout.ts';
 import { drawChildProgress, labelTaskCard } from './task-card.ts';
@@ -340,7 +341,7 @@ export class ParallelView extends ItemView {
       mode: () => this.mode, refresh: () => this.refresh(), error: error => this.error(error),
       replay: redo => this.replay(redo),
       color: (entry, node) => {
-        const label = findLabel(taskTags(entry.task, settings.taskPrefix), this.labels);
+        const { label } = taskCardAppearance(entry.task, this.labels, settings.taskPrefix);
         if (label) applyLabelColor(node, label);
       },
       week: () => ({ hours: this.hours, minute: (x,y) => this.point(x,y).minute,
@@ -397,7 +398,7 @@ export class ParallelView extends ItemView {
       schedule: () => this.host.store.entries(),
       settings,
       title: (entry, el) => {
-        const label = findLabel(taskTags(entry.task, this.host.settings.taskPrefix), this.labels);
+        const { label } = taskCardAppearance(entry.task, this.labels, this.host.settings.taskPrefix);
         if (label) {
           el.addClass('is-labeled');
           applyLabelColor(el, label);
@@ -1067,8 +1068,7 @@ export class ParallelView extends ItemView {
   private taskButton(parent: HTMLElement, entry: Entry, allDay: boolean, title: string, time: string) {
     const { task } = entry;
     const prefix = this.host.settings.taskPrefix;
-    const tags = taskTags(task, prefix);
-    const label = findLabel(tags, this.labels);
+    const { label, tag } = taskCardAppearance(task, this.labels, prefix);
     const done = entryDone(entry);
     const card = parent.createEl('button', { cls: allDay ? 'ep-bar ecn-all-day-button' : 'ep-event ecn-card', type: 'button',
       attr: { 'aria-pressed': String(done) } });
@@ -1085,7 +1085,7 @@ export class ParallelView extends ItemView {
         return;
       }
       if (!this.drag && !this.allDayDrag.active && !this.scroll.moving && event.pointerType !== 'touch' && !taskMenuBlocksPointer(card.doc)) {
-        this.tooltip.schedule(card, entry, displayTaskTitle(task, prefix) || title, label?.name ?? tags[0]);
+        this.tooltip.schedule(card, entry, displayTaskTitle(task, prefix) || title, tag);
       }
     });
     card.addEventListener('pointerleave', () => this.tooltip.dismiss(card.win));
@@ -1522,7 +1522,7 @@ export class ParallelView extends ItemView {
     const element = this.root.doc.createElement('button');
     element.addClass('ecn-card');
     const prefix = this.host.settings.taskPrefix;
-    styleTaskCard(element, entryDone(entry), findLabel(taskTags(task, prefix), this.labels));
+    styleTaskCard(element, entryDone(entry), taskCardAppearance(task, this.labels, prefix).label);
     drawCardContent(element, { ...entry, ...range, lane: 0, lanes: 1, span: 1 },
       this.taskTitle(entry), displayTaskTitle(entry.task, prefix), '');
     return { entry, element };

@@ -333,6 +333,11 @@ export function taskLines(first: string, continuation?: string[], original?: Tas
     indent + '//' + (text ? ' ' + text : '') + (i < continuation.length - 1 ? '  ' : ''))];
 }
 
+// Keep parent lookups local to a parsed note even after filtering, without
+// introducing cycles into serialized tasks.
+const parents = new WeakMap<Task, Task>();
+export function parsedParent(task: Task) { return parents.get(task); }
+
 export function parseTasks(text: string): Task[] {
   return parseTaskWindow(text, 0, Infinity);
 }
@@ -378,6 +383,7 @@ export function parseTaskWindow(text: string, first: number, last: number): Task
           (!parent.indent || parent.indent === spaces)) {
         parent.indent = spaces;
         task.parentLine = parent.task.line;
+        parents.set(task, parent.task);
         parent.task.children!.push(task);
         break;
       }

@@ -1,6 +1,6 @@
 # EssorN Calendar
 
-[简体中文](README.md) · [Download](https://github.com/hhhynnn/EssorN-calendar/releases/latest) · [Community directory](https://community.obsidian.md/plugins/essorn-calendar) · [Release notes](docs/releases/1.7.0.md) · [Installation](#get-started) · [Week](#week-view) · [Month](#month-view) · [All-day timeline](#all-day-timeline) · [Sidebar](#timeline-gestures) · [Editor](#task-editor)
+[简体中文](README.md) · [Download](https://github.com/hhhynnn/EssorN-calendar/releases/latest) · [Community directory](https://community.obsidian.md/plugins/essorn-calendar) · [Release notes](docs/releases/1.7.1.md) · [Installation](#get-started) · [Week](#week-view) · [Month](#month-view) · [All-day timeline](#all-day-timeline) · [Sidebar](#timeline-gestures) · [Editor](#task-editor)
 
 EssorN Calendar shows **Week view**, **Month view** and **All-day timeline** in one workspace tab. A Pomodoro timer, a daily task timeline and a smaller month calendar live in Obsidian’s right sidebar. The plugin reads Markdown checkboxes from your vault. New tasks go into your daily notes, where you can also edit them by hand.
 
@@ -10,6 +10,11 @@ EssorN Calendar shows **Week view**, **Month view** and **All-day timeline** in 
 </picture>
 
 *These screenshots show a fictional community book festival in the Chinese interface. The five-day preparation task has a Tuesday subtask scheduled for 14:00–15:00.*
+
+## Fixes in 1.7.1
+
+- Subtask cards use the parent task’s label color when available. Hovering still shows the subtask’s own label.
+- When horizontal scrolling changes the row order, each task name, label and date bar moves together. Label lanes also animate row changes and follow reversals from the current position.
 
 ## What's new in 1.7.0
 

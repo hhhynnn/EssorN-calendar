@@ -1,6 +1,6 @@
 # EssorN Calendar
 
-[English](README.en.md) · [下载](https://github.com/hhhynnn/EssorN-calendar/releases/latest) · [社区插件](https://community.obsidian.md/plugins/essorn-calendar) · [更新说明](docs/releases/1.7.0.md) · [入门](#安装与入门) · [速查](#操作速查) · [常见问题](#常见问题)
+[English](README.en.md) · [下载](https://github.com/hhhynnn/EssorN-calendar/releases/latest) · [社区插件](https://community.obsidian.md/plugins/essorn-calendar) · [更新说明](docs/releases/1.7.1.md) · [入门](#安装与入门) · [速查](#操作速查) · [常见问题](#常见问题)
 
 **把 Obsidian 笔记里的 Markdown 复选框排进日历。** 在月视图里定日期，在周视图里留出时间，在右侧时间线里执行当天计划。拖动改期、勾选完成或编辑标题，改动都会写回原笔记。插件在本地处理任务，可以离线使用，无需账号。
 
@@ -12,6 +12,11 @@ EssorN Calendar turns Markdown checklists into a calendar in Obsidian. Press Spa
 </picture>
 
 *图中「社区读书节筹备」横跨 12 月 21 日至 25 日。你可以给周二的 14:00–15:00 安排一个子任务，单独记录这段工作的进展。截图均在 Obsidian 中使用虚构日程拍摄。*
+
+## 1.7.1 修复
+
+- 父任务有标签时，子任务的任务块沿用父任务的标签颜色，悬停时仍显示子任务自己的标签。
+- 时间线横向滑动引起换行时，清单中的任务名、标签和日期条一起移动。标签泳道也支持平滑换行，反向滑动时从当前位置继续移动。
 
 ## 1.7.0 新功能
 

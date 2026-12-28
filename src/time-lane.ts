@@ -1,9 +1,9 @@
 import { DRAG_PIXELS } from './gestures.ts';
 import { chinese, t } from './labels.ts';
 import { entryDone, onDay, type Block } from './layout.ts';
-import { defaultLabels, findLabel, type Settings } from './settings.ts';
+import { defaultLabels, type Settings } from './settings.ts';
 import { drawCardContent, fitCardTimes, styleTaskCard } from './task-card.ts';
-import { taskTags } from './markdown.ts';
+import { taskCardAppearance } from './label-settings.ts';
 import { maxHour, minHour, zoomHour, zoomScroll } from './parallel-layout.ts';
 import { displayTaskTitle } from './task-title.ts';
 import { clamp, clock, DAY_MINUTES, plusDays, type DateKey, type Range } from './time.ts';
@@ -35,7 +35,7 @@ function drawSchedule(day: HTMLElement, blocks: Block[], date: DateKey, settings
     card.toggleClass('continues-after', timing.continuesAfter);
     const { task } = block;
     const title = displayTaskTitle(task, settings.showTaskPrefix === false ? prefix : undefined) || t('Untitled task', '无标题任务');
-    styleTaskCard(card, entryDone(block), findLabel(taskTags(task, prefix), labels));
+    styleTaskCard(card, entryDone(block), taskCardAppearance(task, labels, prefix).label);
     drawCardContent(card, block, title, displayTaskTitle(task, prefix), timing.point == null ? times(block) : clock(timing.point));
     return card;
   });
