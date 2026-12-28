@@ -1,0 +1,56 @@
+versions.json
+  s_0bcbb7e4978c78::t_d4916677997db8 14-15
+README.md
+  s_0bcbb7e4978c78::t_d4916677997db8 3,16-19
+  s_0bcbb7e4978c78::t_a09f569f2aac24 20
+docs/releases/1.7.1.md
+  s_0bcbb7e4978c78::t_d4916677997db8 1-7
+package.json
+  s_0bcbb7e4978c78::t_d4916677997db8 3
+src/planner-timeline.ts
+  s_0bcbb7e4978c78::t_4d87cc1669bc1f 20,86,242,312,318,360,417,595
+  s_0bcbb7e4978c78::t_c8951253792ffc 6,384-386
+src/label-settings.ts
+  s_0bcbb7e4978c78::t_c8951253792ffc 1,5-14
+  s_0bcbb7e4978c78::t_d8b4c852e6162c 15
+src/timeline-motion.ts
+  s_0bcbb7e4978c78::t_4d87cc1669bc1f 1-9,12,17-37,39-41,43-52,54-60,62-64,70-88
+  s_0bcbb7e4978c78::t_065521e76e8fa1 10-11,15,38,42,65
+  s_0bcbb7e4978c78::t_c8891b8443e5bb 13-14,16,53,61,66-69
+src/markdown.ts
+  s_0bcbb7e4978c78::t_c8951253792ffc 336-340,386
+README.en.md
+  s_0bcbb7e4978c78::t_d4916677997db8 3,14-17
+  s_0bcbb7e4978c78::t_c52f847f04d7ac 18
+src/timeline.ts
+  s_0bcbb7e4978c78::t_c8951253792ffc 8,944,965,1001-1002,1030,1034
+tests/timeline-motion.test.ts
+  s_0bcbb7e4978c78::t_fe6ba45723f82e 1-79
+src/time-lane.ts
+  s_0bcbb7e4978c78::t_c8951253792ffc 4,6,38
+manifest.json
+  s_0bcbb7e4978c78::t_d4916677997db8 4
+tests/label-settings.test.ts
+  s_0bcbb7e4978c78::t_57c4fa14d5e3e0 3-4,8-41
+  s_0bcbb7e4978c78::t_16e319630fbf25 42
+src/parallel.ts
+  s_0bcbb7e4978c78::t_c8951253792ffc 15,344,401,1071,1088,1525
+package-lock.json
+  s_0bcbb7e4978c78::t_0c4af491c83262 3,9
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.9",
+  "base_commit_sha": "96beb874faf6d07798811d56c5cd5960052ec925",
+  "prompts": {},
+  "sessions": {
+    "s_0bcbb7e4978c78": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a29b61-7f03-7b13-b6d7-3dd58eba9db1",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "hhhynnn <74031205+hhhynnn@users.noreply.github.com>"
+    }
+  }
+}
