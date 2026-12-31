@@ -4,7 +4,6 @@
   max-width: 100%;
   vertical-align: top;
   white-space: normal;
-  text-indent: 0;
   font-variant-numeric: tabular-nums;
   color: var(--text-muted);
 }
@@ -64,7 +63,6 @@
   color: var(--text-muted);
   font: 500 .84em/1.3 var(--font-interface);
   font-variant-numeric: tabular-nums;
-  text-indent: 0;
   vertical-align: .02em;
   white-space: nowrap;
   text-decoration: none;
@@ -117,7 +115,13 @@
 }
 .markdown-source-view.mod-cm6 .cm-line.ecn-desc-line[style*="--ecn-desc-indent"] {
   padding-inline-start: var(--ecn-desc-indent);
-  text-indent: calc(-1 * var(--ecn-desc-indent));
+}
+/* Hang the first line, including the Markdown indentation, before the wrapped text. */
+.markdown-source-view.mod-cm6 .cm-line.ecn-desc-line[style*="--ecn-desc-indent"]::before {
+  content: "";
+  display: inline-block;
+  width: 0;
+  margin-inline-start: calc(-1 * var(--ecn-desc-indent));
 }
 .markdown-rendered br.ecn-desc-break { display: none; }
 .markdown-rendered .ecn-desc-read {

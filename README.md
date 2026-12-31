@@ -1,8 +1,8 @@
 # EssorN Calendar
 
-[简体中文](README.zh-CN.md) · [Download](https://github.com/hhhynnn/EssorN-calendar/releases/latest) · [Community directory](https://community.obsidian.md/plugins/essorn-calendar) · [Release notes](docs/releases/1.7.4.md) · [Installation](#get-started) · [Week](#week-view) · [Month](#month-view) · [All-day timeline](#all-day-timeline) · [Sidebar](#timeline-gestures) · [Editor](#task-editor)
-
 EssorN Calendar shows **Week view**, **Month view** and **All-day timeline** in one workspace tab. A Pomodoro timer, a daily task timeline and a smaller month calendar live in Obsidian’s right sidebar. The plugin reads Markdown checkboxes from your vault. New tasks go into your daily notes, where you can also edit them by hand.
+
+[Simplified Chinese](README.zh-CN.md) · [Download](https://github.com/hhhynnn/EssorN-calendar/releases/latest) · [Community directory](https://community.obsidian.md/plugins/essorn-calendar) · [Release notes](docs/releases/1.7.4.md) · [Installation](#get-started) · [Week](#week-view) · [Month](#month-view) · [All-day timeline](#all-day-timeline) · [Sidebar](#timeline-gestures) · [Editor](#task-editor)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/hhhynnn/EssorN-calendar/main/docs/screenshots/week-dark.png">
@@ -10,6 +10,10 @@ EssorN Calendar shows **Week view**, **Month view** and **All-day timeline** in 
 </picture>
 
 *These screenshots show a fictional community book festival in the Chinese interface. The five-day preparation task has a Tuesday subtask scheduled for 14:00–15:00.*
+
+## Fixes in 1.7.4
+
+- Updated drag previews, keyboard handling and local focus record validation.
 
 ## Fixes in 1.7.2
 
@@ -68,7 +72,7 @@ Choose **All-day timeline** in the main calendar or run **Open all-day timeline*
 
 - **List** pins the task names on the left. Choose multi-day first, start date or due date to sort them.
 - **Label lanes** groups tasks by label and stacks overlapping bars. Click a label to fold or expand it. Folded labels keep the height of a single task row.
-- In Chinese, both layouts use the same green 休 and red 班 badges as Week and Month views. Today keeps its blue highlight. Hover over a date to see the full lunar date, holidays and make-up workdays.
+- In Chinese, both layouts use the same green day-off and red workday badges as Week and Month views. Today keeps its blue highlight. Hover over a date to see the full lunar date, holidays and make-up workdays.
 - Pinch or use Ctrl + scroll over the dates to change the width of a day around the pointer. Each day is at least 60 px wide. Double-click the date header to restore the default width. The vault remembers the layout and day width. Drag the date header, scroll horizontally or use the arrow keys to browse.
 - Click a task once to complete or reopen it. Double-click to edit. Press Space to toggle or Enter to edit a focused task.
 - Drag a task horizontally with the left mouse button, with or without Alt, to move its dates and allocated time blocks together in the original note. Drag an edge to adjust that endpoint. Escape cancels a drag.
@@ -90,7 +94,7 @@ Choosing **All tasks**, **Incomplete**, or **Completed** closes the filter menu 
 
 Click the arrows beside the month or press **Left** or **Right** to change months. Scrolling and trackpad swipes leave the month in place. With the day list open, the arrow keys step between days. While editing a task they move the text cursor.
 
-In Chinese, the date header shows the lunar day or a festival or solar term. Hover over it for the full lunar date. The 休 and 班 badges mark days off and make-up workdays in the bundled mainland China holiday schedule. Unlisted dates have no badge. The plugin uses [lunar-typescript](https://github.com/6tail/lunar-typescript) offline.
+In Chinese, the date header shows the lunar day or a festival or solar term. Hover over it for the full lunar date. The green and red badges mark days off and make-up workdays in the bundled mainland China holiday schedule. Unlisted dates have no badge. The plugin uses [lunar-typescript](https://github.com/6tail/lunar-typescript) offline.
 
 Each day shows all-day bars and as many appointments as fit. A multi-day task continues on the next week’s row and counts once per day, even if it also has a time slot. Incomplete appointments appear first.
 
@@ -116,7 +120,7 @@ If shortening a bar would exclude scheduled subtasks, a red striped area shows h
 
 ![The same week in dark mode with color-coded tasks and daily progress rings](docs/screenshots/week-dark.png)
 
-Drag the date header, swipe horizontally, or hold Shift while scrolling. Press **Left** or **Right** to move one day at a time. The upper left shows the visible month or months, including both years when the dates cross New Year. Each column shows the date on the left, the weekday in the center and a completion ring on the right. In Chinese, the header also shows the same lunar dates, festivals, solar terms and 休 or 班 badges as Month view.
+Drag the date header, swipe horizontally, or hold Shift while scrolling. Press **Left** or **Right** to move one day at a time. The upper left shows the visible month or months, including both years when the dates cross New Year. Each column shows the date on the left, the weekday in the center and a completion ring on the right. In Chinese, the header also shows the same lunar dates, festivals, solar terms and holiday and workday badges as Month view.
 
 When today leaves the visible range, **Return to today** appears on the edge pointing toward it. Click to scroll back to today. Each day is at least 180 px wide, with up to seven consecutive days visible. The visible hours follow the sidebar timeline. The current time appears as a red line in today's column and a faint guide across the other days.
 
