@@ -62,7 +62,7 @@ export class SubtaskDialog extends Modal {
     this.modalEl.addClasses(['ecn-modal', 'ecn-task-modal', 'ecn-quick-child']);
     const form = this.contentEl.createEl('form', { cls: 'ecn-task-form' });
     const ref = form.createDiv({ cls: 'ecn-parent-ref' });
-    setIcon(ref.createSpan(), 'corner-down-right');
+    setIcon(ref.createSpan({cls:'ecn-inline-icon'}), 'corner-down-right');
     ref.createSpan({text: parent ? editorTaskDescription(parent, prefix, true) : t('Subtask', '子任务')});
     const title = form.createEl('input', { cls:'ecn-quick-title', attr: {
       type: 'text', 'aria-label': t('Subtask title', '子任务标题'),
@@ -77,7 +77,7 @@ export class SubtaskDialog extends Modal {
     title.value = original;
     const fields = form.createDiv({ cls: 'ecn-edit-times' });
     const date = fields.createEl('button', { attr: {type: 'button'} });
-    setIcon(date.createSpan(), 'calendar');
+    setIcon(date.createSpan({cls:'ecn-inline-icon'}), 'calendar');
     const dateCaption = date.createSpan();
     let initial: TodoSchedule = slot ? timedSchedule(slot.date, slot) : { start: task.start, end: task.end };
     let schedule: TodoSchedule = initial;
@@ -88,7 +88,7 @@ export class SubtaskDialog extends Modal {
       dateCaption.textContent = next.start || next.end ? format.format(calendarDate(taskDay(next))) +
         (spansDates(next) ? ' – ' + format.format(calendarDate(next.end!.date)) : '') : t('Set date', '选择日期');
       time.el.disabled = spansDates(next);
-      time.clear.hidden = next.start?.minute == null && next.end?.minute == null;
+      time.showClear(next.start?.minute != null || next.end?.minute != null);
       time.caption.textContent = taskTimeCaption(next);
     };
     display(initial);
@@ -156,7 +156,7 @@ export class SubtaskDialog extends Modal {
     form.onsubmit = event => { event.preventDefault(); void persist(); };
     this.blankClick = bindTaskSave(this, form, save, { title, save: persist, changed, saving: () => save.disabled, removing: () => deleted });
     title.onkeydown = event => {
-      if (event.defaultPrevented || event.key !== 'Enter' || event.isComposing || event.keyCode === 229 || event.repeat) return;
+      if (event.defaultPrevented || event.key !== 'Enter' || event.isComposing || event.repeat) return;
       event.preventDefault();
       form.requestSubmit();
     };

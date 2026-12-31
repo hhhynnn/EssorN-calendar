@@ -237,6 +237,7 @@ export class ArrangePanel {
       if (!change || (!this.open && !change.placed) || source !== (redo && change.placed) || change.path !== entry.path) continue;
       const snapshot = redo ? change.before : change.after;
       if (snapshot.raw !== entry.task.raw || snapshot.line !== entry.task.line) continue;
+      el.addClass('ea-can-revert');
       const action = icon(el,redo ? 'redo-2' : 'undo-2','ea-revert');
       action.setAttribute('role','button');
       action.setAttribute('aria-label',redo ? t('Redo scheduling','重做安排') : t('Undo scheduling','撤销安排'));

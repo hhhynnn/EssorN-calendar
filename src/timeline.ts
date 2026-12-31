@@ -28,7 +28,7 @@ import { createSlotPreview, drawAllDayContent, drawCardContent, drawSlotMark, dr
 import { CardTooltip } from './task-tooltip.ts';
 import type { Draft, Task, TaskEdit } from './markdown.ts';
 import { defaultLabels, findLabel } from './settings.ts';
-import type { Settings, TimelineLabel } from './settings.ts';
+import type { TimelineLabel } from './settings.ts';
 import type { JournalDate, JournalPeriod, OnTaskSaved, TaskStore } from './store.ts';
 import { DAY_MINUTES, ISO_WEEK, STEP, calendarDate, clamp, clock, compareStamp, dateKey, plusDays, shiftMonth, snap, stampAt, weekStart } from './time.ts';
 import type { DateKey, Range, Stamp } from './time.ts';
@@ -164,7 +164,7 @@ export class CalendarView extends ItemView {
       this.root.tabIndex = -1;
       this.registerDomEvent(this.root.win, 'keydown', event => {
         if (this.pointer || this.allDayDrag.active || this.divider?.active || this.moveByClick || this.rangePopover) return;
-        scheduleKey(event, this.contentEl, this.app.workspace.activeLeaf === this.leaf, this.host.store, redo => {
+        scheduleKey(event, this.contentEl, this.app.workspace.getActiveViewOfType(ItemView) === this, this.host.store, redo => {
           this.clearHover();
           void this.run(() => replayInView(this.host.store, redo, this.root, async ({ date, range }) => {
             if (!this.loaded || !date) return;
@@ -1160,7 +1160,7 @@ export class CalendarView extends ItemView {
       block.slot && (status === '!' || status === '?') ? { path: block.path, task: block.task } : block, status,
       status === 'x' ? this.monthTodos?.completionFor(block) : undefined));
     const actions = taskActions(done, {
-      status: updateStatus,
+      status: status => void updateStatus(status),
       remove: () => this.confirmDelete(block),
       edit: () => this.editTask(block, anchor),
       unassign: block.slot ? () => void this.perform(block, () =>
@@ -1387,6 +1387,7 @@ export class CalendarView extends ItemView {
     if (resizing) {
       this.plane.addClass('is-resizing');
       pointer.element.addClass('ecn-resizing');
+      this.root.doc.body.addClass('ecn-resize-active');
       pointer.resizeTip = this.root.doc.body.createDiv({ cls: 'ecn-resize-tip', attr: { 'aria-hidden': 'true' } });
     }
     if (gesture === 'create' && !block && this.selected.size && event.pointerType !== 'touch') {
@@ -1762,6 +1763,7 @@ export class CalendarView extends ItemView {
     pointer.element.removeClass('is-move-source', 'ecn-resizing');
     this.plane.removeClass('is-moving');
     this.plane.removeClass('is-resizing');
+    pointer.resizeTip?.parentElement?.removeClass('ecn-resize-active');
     pointer.resizeTip?.remove();
     pointer.resizeTip = undefined;
     if (!keepEditPreview && pointer.cancelled !== 'hover') this.moves?.clear();

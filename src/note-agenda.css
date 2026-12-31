@@ -116,8 +116,8 @@
   white-space: pre;
 }
 .markdown-source-view.mod-cm6 .cm-line.ecn-desc-line[style*="--ecn-desc-indent"] {
-  padding-inline-start: var(--ecn-desc-indent) !important;
-  text-indent: calc(-1 * var(--ecn-desc-indent)) !important;
+  padding-inline-start: var(--ecn-desc-indent);
+  text-indent: calc(-1 * var(--ecn-desc-indent));
 }
 .markdown-rendered br.ecn-desc-break { display: none; }
 .markdown-rendered .ecn-desc-read {
@@ -137,7 +137,7 @@
   color: var(--text-normal);
 }
 .theme-dark .ecn-space-menu { color-scheme: dark; }
-.ecn-space-menu [hidden] { display: none !important; }
+
 .ecn-space-menu .ecn-space-panel {
   position: fixed;
   z-index: var(--layer-popover, 500);
@@ -216,3 +216,5 @@
 }
 @keyframes ecn-space-fade { from { opacity: 0; } to { opacity: 1; } }
 .ecn-desc-read .ecn-desc-body { min-width: 0; overflow-wrap: anywhere; }
+
+.ecn-space-menu [hidden] { display: none; }

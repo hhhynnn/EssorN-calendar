@@ -180,7 +180,7 @@ class SpaceMenu {
     ok.onclick = () => void submit();
     field.oninput = () => field.setCustomValidity('');
     field.onkeydown = event => {
-      if (event.isComposing || event.keyCode === 229 || !['Escape','Enter'].includes(event.key)) return;
+      if (event.isComposing || !['Escape','Enter'].includes(event.key)) return;
       event.preventDefault();
       event.stopPropagation();
       if (event.key === 'Enter') void submit();
@@ -246,7 +246,7 @@ class SpaceMenu {
   }
 
   key(event: KeyboardEvent) {
-    if (event.isComposing || event.keyCode === 229 || this.view.compositionStarted || event.defaultPrevented) return false;
+    if (event.isComposing || this.view.compositionStarted || event.defaultPrevented) return false;
     const key = event.key;
     if (key === 'Escape') {
       if (this.tags.hidden) this.cancel();

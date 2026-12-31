@@ -21,7 +21,7 @@ import { taskLabelPicker } from './task-label.ts';
 import { documentChips } from './task-document-ui.ts';
 import { bindTaskSave, setTitleHint, titleDraft } from './task-editor-save.ts';
 import { taskRepeatEditor } from './task-repeat-editor.ts';
-import { DAY_MINUTES, STEP, calendarDate, clock, dateKey, parseStamp } from './time.ts';
+import { DAY_MINUTES, STEP, calendarDate, clock, parseStamp } from './time.ts';
 import type { Range } from './time.ts';
 
 export interface DeletionHost {
@@ -89,7 +89,7 @@ function childEditor(box: HTMLElement, notes: HTMLTextAreaElement, controls: Tas
       date.toggleClass('is-scheduled', !!stamp);
       if (!stamp) {
         date.empty();
-        setIcon(date.createSpan(), 'clock');
+        setIcon(date.createSpan({cls:'ecn-inline-icon'}), 'clock');
         date.createSpan({ text: t('Select time', '选择时间') });
         return;
       }
@@ -273,7 +273,7 @@ function childEditor(box: HTMLElement, notes: HTMLTextAreaElement, controls: Tas
       notes.setSelectionRange(before.length, before.length);
     }
   };
-  notes.addEventListener('input', event => { if (!(event as InputEvent).isComposing) convert(); });
+  notes.addEventListener('input', event => { if (!('isComposing' in event && event.isComposing)) convert(); });
   notes.addEventListener('compositionend', convert);
   const visible = (parent?: Task): ChildEdit[] => [
     ...(parent?.children ?? []).filter(source => !isCancelled(source)).map(source =>
@@ -316,7 +316,7 @@ function childEditor(box: HTMLElement, notes: HTMLTextAreaElement, controls: Tas
     if (!dismissPicker) create();
   };
   const undo = box.createEl('button', {cls:'ecn-child-undo', attr:{type:'button'}});
-  setIcon(undo.createSpan(), 'undo-2');
+  setIcon(undo.createSpan({cls:'ecn-inline-icon'}), 'undo-2');
   undo.createSpan({text:t('Undo removal', '撤销删除')});
   undo.hidden = true;
   undo.onclick = () => {
@@ -400,7 +400,7 @@ function bindTaskWriting(title: HTMLTextAreaElement, notes: HTMLTextAreaElement)
     field.focus();
     field.setSelectionRange(position, position);
   };
-  const modified = (e: KeyboardEvent) => e.isComposing || e.keyCode === 229 || e.ctrlKey || e.metaKey || e.altKey;
+  const modified = (e: KeyboardEvent) => e.isComposing || e.ctrlKey || e.metaKey || e.altKey;
   title.addEventListener('keydown', e => {
     if (modified(e)) return;
     if (e.key === 'Enter' || (e.key === 'ArrowDown' && !e.shiftKey && title.selectionStart === title.value.length)) {
@@ -529,7 +529,7 @@ export class TaskDialog extends Modal {
     let originalSchedule = this.existing ? savedSchedule(this.existing) : this.initial;
     title.value = this.initial.editorDescription ?? originalTitle;
     const date = times.createEl('button', { cls: 'ecn-date-trigger', attr: { type: 'button' } });
-    setIcon(date.createSpan(), 'calendar');
+    setIcon(date.createSpan({cls:'ecn-inline-icon'}), 'calendar');
     const dateCaption = date.createSpan();
     const time = taskTimeControl(times, () => {
       // A scheduled stamp can supply an implicit start. Keep its date but
@@ -571,7 +571,7 @@ export class TaskDialog extends Modal {
           `保存后将从「${name}」独立为全天任务。`) : t(`Part of “${name}”`, `属于「${name}」`));
       } else if (!relation.hidden) relation.setText(t('Saving will make this an all-day task.', '保存后将转为全天任务。'));
       time.el.disabled = multiple || !!scheduled;
-      time.clear.hidden = !!scheduled || (a == null && b == null);
+      time.showClear(!scheduled && (a != null || b != null));
       time.el.title = multiple ? t('Select a single day to edit time', '选回单日后可调整时段') : t('Adjust time', '调整时段');
       const days = multiple ? daysBetween(day, end!.date) + 1 : 1;
       time.caption.textContent = multiple ? t('All day · ' + days + ' days', '跨天 · 共 ' + days + ' 天') :
@@ -588,7 +588,7 @@ export class TaskDialog extends Modal {
     const error = form.createDiv({ cls: 'ecn-error', attr: { role: 'alert' } });
     const footer = form.createDiv({ cls: 'ecn-edit-actions' });
     const remove = footer.createEl('button', { cls: 'ecn-delete', attr: { type: 'button' } });
-    setIcon(remove.createSpan(), 'trash-2');
+    setIcon(remove.createSpan({cls:'ecn-inline-icon'}), 'trash-2');
     const removeCaption = remove.createSpan();
     const refreshRemove = () => {
       remove.hidden = !this.remove;
@@ -617,7 +617,7 @@ export class TaskDialog extends Modal {
     form.addEventListener('keydown', (event) => {
       // Keep the alternate Enter shortcuts on platforms where they are not Mod+Enter.
       if (event.defaultPrevented || event.key !== 'Enter' || !(event.altKey || event.ctrlKey || event.metaKey)) return;
-      if (event.isComposing || event.keyCode === 229) return;
+      if (event.isComposing) return;
       event.preventDefault();
       if (!event.repeat) void persist();
     });
@@ -776,7 +776,7 @@ export class DeleteDialog extends Modal {
     const scope = legacy ? (nested ? 'both' : 'main') : nested ? 'parent' : 'task';
     const preference = task && scope === 'task' && !options.draftChildren ? host : undefined;
     if (preference?.settings.confirmTaskDeletion === false) {
-      void remove().catch(DeleteDialog.reportError);
+      void remove().catch(error => DeleteDialog.reportError(error));
       return;
     }
     new DeleteDialog(app, options.title ?? task?.title ?? '', remove, scope, preference).open();
@@ -817,7 +817,7 @@ export class DeleteDialog extends Modal {
     }
     footer.createEl('button', { text: t('Cancel', '取消') }).addEventListener('click', () => this.close());
     const button = footer.createEl('button', { text: blocks ? t('Remove blocks', '取消子任务') : t('Delete', '删除'), cls: 'mod-warning' });
-    button.addEventListener('click', async () => {
+    const submit = async () => {
       if (button.disabled) return;
       button.disabled = true;
       const remember = checkbox?.checked;
@@ -834,7 +834,8 @@ export class DeleteDialog extends Modal {
         button.disabled = false;
         if (checkbox) checkbox.disabled = false;
       }
-    });
+    };
+    button.addEventListener('click', () => void submit());
   }
   private deletionMessage() {
     if (this.scopeOfDeletion === 'parent') {
@@ -903,6 +904,7 @@ export class RangePopover {
       id, role: 'dialog', 'aria-labelledby': `${id}-title`, 'aria-busy': 'false',
     } });
     this.form = form;
+    parent.addClass('ecn-range-open');
     this.anchor.setAttribute('aria-expanded', 'true');
     this.anchor.setAttribute('aria-controls', id);
     const heading = form.createDiv({ cls: 'ecn-range-heading' });
@@ -1076,6 +1078,7 @@ export class RangePopover {
     this.form = undefined;
     this.listeners?.abort();
     this.listeners = undefined;
+    form.parentElement?.removeClass('ecn-range-open');
     form.remove();
     this.anchor.setAttribute('aria-expanded', 'false');
     this.anchor.removeAttribute('aria-controls');

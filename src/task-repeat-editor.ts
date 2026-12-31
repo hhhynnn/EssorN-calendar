@@ -1,7 +1,7 @@
 import { Modal, setIcon, type App } from 'obsidian';
 import { language, t } from './labels.ts';
 import { renderDateCalendar } from './task-date-picker.ts';
-import { calendarDate, dateKey, parseStamp, plusDays, type DateKey } from './time.ts';
+import { calendarDate, parseStamp, plusDays, type DateKey } from './time.ts';
 import { joinRule, lunarPattern, nextOccurrence, parseRepeatSchedule, pickedDates, recurrenceDays,
   reviewStep, splitRule, writeRepeatSchedule, type RepeatRule, type RepeatSchedule, type RepeatUnit } from './recurrence.ts';
 

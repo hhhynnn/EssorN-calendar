@@ -194,7 +194,7 @@ export function customFilter(menu: HTMLElement, range: CompletionFilter, back: (
     row.onclick = e => {
       if (!(e.target as Element).closest('button,input,label')) { activate(); preview(); }
     };
-    return { mode, radio, ...field };
+    return { mode, radio, row, ...field };
   });
   const summary = form.createDiv({cls:'ecn-completion-summary',attr:{role:'status'}});
   const note = summary.createSpan();
@@ -208,6 +208,7 @@ export function customFilter(menu: HTMLElement, range: CompletionFilter, back: (
     const value = active.read();
     save.disabled = !value;
     summary.toggleClass('is-invalid', !value);
+    for (const field of editors) field.row.toggleClass('is-selected', field === active);
     for (const field of editors) field.input.setAttribute('aria-invalid', String(active === field && !value));
     if (!value) {
       note.setText(t('Enter a positive whole number', '请输入大于 0 的整数'));
@@ -276,7 +277,7 @@ export function completionFilter(section: HTMLElement, change: (range: Completio
       preview = customFilter(menu, range, () => { choices(); focusMenu(); }, close, apply);
       preview(today,count);
       positionPopover(menu,button,true);
-      menu.querySelector<HTMLElement>('.ecn-completion-choice:has(:checked) .ecn-count-step input')?.focus({preventScroll:true});
+      menu.querySelector<HTMLElement>('.ecn-completion-choice.is-selected .ecn-count-step input')?.focus({preventScroll:true});
     };
   }
   menu.addEventListener('beforetoggle', event => {

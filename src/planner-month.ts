@@ -156,7 +156,7 @@ export class PlannerMonth {
           const more = control(pile, '+ ' + extra + t(' more', ' 项'), () => this.showDay(date));
           more.addClass('em-more');
           more.dataset.flowKey = 'more-' + date;
-          if (offset + picks.length >= capacity) { cell.appendChild(more); more.addClass('ea-cap-more'); }
+          if (offset + picks.length >= capacity) { cell.appendChild(more); cell.addClass('ea-has-more'); more.addClass('ea-cap-more'); }
         }
       }
       for (const { span, left, right, lane } of bars) {

@@ -50,7 +50,10 @@ export class TimelineMotion {
         // Keep the same playhead instead of restarting the easing on every
         // wheel event. Horizontal positions always come from the live axis.
         (move.animation.effect as KeyframeEffect).target = node;
-        if (node.classList.contains('et-bar')) node.classList.add('ea-reflow');
+        if (node.classList.contains('et-bar')) {
+          node.classList.add('ea-reflow');
+          node.parentElement?.addClass('ea-reflowing');
+        }
       }
       if (!before || !after) return;
       for (const [key, top] of after) {
@@ -58,7 +61,10 @@ export class TimelineMotion {
         const from = before.get(key);
         if (from !== undefined && Math.abs(from - top) < .5) continue;
         const node = this.rows.get(key)!;
-        if (node.classList.contains('et-bar')) node.classList.add('ea-reflow');
+        if (node.classList.contains('et-bar')) {
+          node.classList.add('ea-reflow');
+          node.parentElement?.addClass('ea-reflowing');
+        }
         const animation = from === undefined
           ? node.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 180, easing: 'ease-in' })
           : node.animate([{ translate: '0 ' + (from - top) + 'px' }, { translate: '0 0' }],
@@ -70,7 +76,9 @@ export class TimelineMotion {
         this.moves.set(key, { animation, top });
         animation.onfinish = () => {
           if (this.moves.get(key)?.animation !== animation) return;
-          this.rows.get(key)?.classList.remove('ea-reflow');
+          const current = this.rows.get(key);
+          current?.classList.remove('ea-reflow');
+          if (!current?.parentElement?.querySelector('.ea-reflow')) current?.parentElement?.removeClass('ea-reflowing');
           this.moves.delete(key);
         };
       }
@@ -80,7 +88,9 @@ export class TimelineMotion {
   reset() {
     for (const [key, move] of this.moves) {
       move.animation.cancel();
-      this.rows.get(key)?.classList.remove('ea-reflow');
+      const node = this.rows.get(key);
+      node?.classList.remove('ea-reflow');
+      node?.parentElement?.removeClass('ea-reflowing');
     }
     this.moves.clear();
     this.rows.clear();

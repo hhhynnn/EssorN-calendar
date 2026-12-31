@@ -349,7 +349,7 @@ export class ParallelView extends ItemView {
         reserve: date => this.month.reserve(date), card: el => this.cards.get(el) }),
     });
     this.registerDomEvent(this.contentEl.doc, 'keydown', event => {
-      if (this.app.workspace.activeLeaf === this.leaf || this.contentEl.contains(event.target as Node))
+      if (this.app.workspace.getActiveViewOfType(ItemView) === this || this.contentEl.contains(event.target as Node))
         this.panel.key(event);
     }, { capture: true });
     this.hourHeight = settings.weekHourHeight;
@@ -425,7 +425,7 @@ export class ParallelView extends ItemView {
     this.registerDomEvent(root.win, 'keydown', event => {
       if (this.drag || this.month.dragging || this.timeline.busy || this.allDayDrag.active || this.divider?.active ||
           this.cancelReturnDrag || this.panel.dragging) return;
-      scheduleKey(event, this.contentEl, this.app.workspace.activeLeaf === this.leaf, this.host.store, redo => this.replay(redo));
+      scheduleKey(event, this.contentEl, this.app.workspace.getActiveViewOfType(ItemView) === this, this.host.store, redo => this.replay(redo));
     }, {capture: true});
     this.head = root.createDiv({ cls: 'ep-row ep-header' });
     const corner = this.head.createDiv({ cls: 'ep-gutter ep-corner', attr: { 'aria-hidden': 'true' } });
@@ -554,10 +554,10 @@ export class ParallelView extends ItemView {
       if (this.mode === 'month') {
         if (event.key === 'Escape') this.month.escape(event);
         // Replacing a focused cell can leave the document body focused between key presses.
-        else if (event.target === root.doc.body && this.app.workspace.activeLeaf === this.leaf) this.month.arrow(event);
+        else if (event.target === root.doc.body && this.app.workspace.getActiveViewOfType(ItemView) === this) this.month.arrow(event);
         return;
       }
-      if (event.target === root.doc.body && this.app.workspace.activeLeaf === this.leaf) weekArrow(event);
+      if (event.target === root.doc.body && this.app.workspace.getActiveViewOfType(ItemView) === this) weekArrow(event);
       if (event.key === 'Escape' && (this.drag || this.cancelReturnDrag || this.divider?.active)) {
         event.preventDefault();
         event.stopPropagation();
@@ -667,19 +667,19 @@ export class ParallelView extends ItemView {
   private keepCalendarOnEscape(event: KeyboardEvent) {
     if (event.key !== 'Escape' || event.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
     const { workspace } = this.app;
-    const active = workspace.activeLeaf;
+    const active = workspace.getActiveViewOfType(ItemView);
     if (!active || !this.containerEl.isShown()) return;
-    if (active !== this.leaf) {
-      const type = active.view.getViewType();
+    if (active !== this) {
+      const type = active.getViewType();
       if (type !== viewTypes.month && type !== viewTypes.timeline) return;
       if (workspace.getMostRecentLeaf(workspace.rootSplit) !== this.leaf) return;
     }
     const doc = this.containerEl.doc;
     const target = event.target as Node;
     // Focus can land on the body after closing a dialog or replacing a calendar cell.
-    if (target !== doc && target !== doc.body && !active.view.containerEl.contains(target)) return;
+    if (target !== doc && target !== doc.body && !active.containerEl.contains(target)) return;
     event.stopPropagation();
-    if (active === this.leaf && this.mode === 'week' && this.focusDay && !event.repeat &&
+    if (active === this && this.mode === 'week' && this.focusDay && !event.repeat &&
         !event.defaultPrevented && !taskMenuBlocksPointer(doc) && !this.allDayDrag.active) {
       event.preventDefault();
       this.toggleFocus(this.focusDay.day);
@@ -701,7 +701,7 @@ export class ParallelView extends ItemView {
       const skip = clamp(index - Math.floor(layout.count / 2), 0, layout.extra);
       this.first = plusDays(first, skip);
     }
-    this.columns = new WeekColumns(this.columns.available, this.focusDay && daysBetween(this.first!, day));
+    this.columns = new WeekColumns(this.columns.available, this.focusDay && daysBetween(this.first, day));
     this.render();
   }
 
@@ -1448,6 +1448,7 @@ export class ParallelView extends ItemView {
       if (action === 'span') {
         this.positionCard(card.el, original);
         card.el.removeClass('ep-resizing');
+        card.el.closest('.ep-day')?.removeClass('ep-resizing-day');
       } else {
         this.clearRuler();
         card.el.removeClass('is-move-source');
@@ -1519,7 +1520,7 @@ export class ParallelView extends ItemView {
     const entry = task.parentLine !== undefined ? source : { path: source.path, task: {
       ...task, line: (task.children?.at(-1)?.line ?? task.line) + 1, status: ' ', children: undefined, tail: '',
     }};
-    const element = this.root.doc.createElement('button');
+    const element = this.root.doc.createEl('button');
     element.addClass('ecn-card');
     const prefix = this.host.settings.taskPrefix;
     styleTaskCard(element, entryDone(entry), taskCardAppearance(task, this.labels, prefix).label);
@@ -1596,6 +1597,7 @@ export class ParallelView extends ItemView {
         const range = drop?.kind === 'time' ? drop.range : onDay(card.entry, drag.from.date)!;
         if (drop?.kind === 'time') this.previewMove(card, drop);
         card.el.addClass('ep-resizing');
+        card.el.closest('.ep-day')?.addClass('ep-resizing-day');
         this.showHint(drag, clock(range.start) + ' – ' + clock(range.end) + (extra ? ' · '+extra : ''));
         this.autoScroll(drag, false, true);
         return;
@@ -1724,6 +1726,7 @@ export class ParallelView extends ItemView {
       const { el } = drag.card;
       if (!keepEditPreview) this.moves?.clear();
       el.removeClass('ep-resizing', 'is-move-source');
+      el.closest('.ep-day')?.removeClass('ep-resizing-day');
       delete this.clip.dataset.cardPress;
     }
     this.drag = undefined;

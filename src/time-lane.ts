@@ -94,6 +94,7 @@ export function timeLane(parent: HTMLElement, blocks: Block[], date: DateKey, se
     tick.style.top = percent(hour * 60);
     ticks.push(tick.createSpan({ text: clock((hour > 24 ? hour - 24 : hour) * 60) }));
     if (hour < limit / 60) tick.createDiv();
+    else tick.addClass('ecn-last-tick');
   }
   const cards = drawSchedule(day, blocks, date, settings);
   if (limit > DAY_MINUTES) {

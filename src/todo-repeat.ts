@@ -131,7 +131,7 @@ export function todoCompletionBubble(section: HTMLElement) {
   bubble.addEventListener('pointerleave', resume);
   undo.addEventListener('focus', pause);
   undo.addEventListener('blur', resume);
-  undo.addEventListener('click', async () => {
+  const undoLatest = async () => {
     const current = history.at(-1);
     if (!current || undo.disabled) return;
     pause();
@@ -145,7 +145,8 @@ export function todoCompletionBubble(section: HTMLElement) {
       undo.disabled = false;
       render();
     }
-  });
+  };
+  undo.addEventListener('click', () => void undoLatest());
 
   return {
     // Saving can move the task to a different group or remove the row altogether.

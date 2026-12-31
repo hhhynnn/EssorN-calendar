@@ -235,7 +235,7 @@ export function notePreview(host: SpaceHost) {
       // the whole schedule. Reveal just this field before destructive edits.
       keydown(event, view) {
         if (event.key === 'Enter' && event.shiftKey && !event.metaKey && !event.ctrlKey && !event.altKey &&
-            !event.defaultPrevented && !event.isComposing && event.keyCode !== 229 && !view.composing &&
+            !event.defaultPrevented && !event.isComposing && !view.composing &&
             view.state.field(editorInfoField, false)?.file?.extension === 'md') {
           const change = insertDescription(view.state);
           if (!change) return false;
@@ -249,7 +249,7 @@ export function notePreview(host: SpaceHost) {
         const at = selection.main.head;
         let reveal: number | undefined;
         this.decorations.between(at, at, (from, to, decoration) => {
-          if (decoration.spec.noteField && (event.key === 'Backspace' ? to === at : from === at)) reveal = from;
+          if ((decoration.spec as { noteField?: boolean }).noteField && (event.key === 'Backspace' ? to === at : from === at)) reveal = from;
         });
         if (reveal === undefined) return false;
         view.dispatch({effects: revealField.of(reveal)});

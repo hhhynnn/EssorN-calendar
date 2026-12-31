@@ -1,523 +1,392 @@
 # EssorN Calendar
 
-[English](README.en.md) · [下载](https://github.com/hhhynnn/EssorN-calendar/releases/latest) · [社区插件](https://community.obsidian.md/plugins/essorn-calendar) · [更新说明](docs/releases/1.7.3.md) · [入门](#安装与入门) · [速查](#操作速查) · [常见问题](#常见问题)
+[简体中文](README.zh-CN.md) · [Download](https://github.com/hhhynnn/EssorN-calendar/releases/latest) · [Community directory](https://community.obsidian.md/plugins/essorn-calendar) · [Release notes](docs/releases/1.7.4.md) · [Installation](#get-started) · [Week](#week-view) · [Month](#month-view) · [All-day timeline](#all-day-timeline) · [Sidebar](#timeline-gestures) · [Editor](#task-editor)
 
-**把 Obsidian 笔记里的 Markdown 复选框排进日历。** 在月视图里定日期，在周视图里留出时间，在右侧时间线里执行当天计划。拖动改期、勾选完成或编辑标题，改动都会写回原笔记。插件在本地处理任务，可以离线使用，无需账号。
-
-EssorN Calendar turns Markdown checklists into a calendar in Obsidian. Press Space after a task title to set a time or label. Plan your week, drag tasks to reschedule them, and track focus sessions in your daily notes. Changes stay in your vault and work offline. [Read the English guide](README.en.md).
+EssorN Calendar shows **Week view**, **Month view** and **All-day timeline** in one workspace tab. A Pomodoro timer, a daily task timeline and a smaller month calendar live in Obsidian’s right sidebar. The plugin reads Markdown checkboxes from your vault. New tasks go into your daily notes, where you can also edit them by hand.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/hhhynnn/EssorN-calendar/main/docs/screenshots/week-dark.png">
-  <img src="docs/screenshots/week.png" alt="七天周视图。上方是跨天筹备任务，下方周二下午和周三上午各有三项任务并排显示">
+  <img src="docs/screenshots/week.png" alt="Week view with multiday events and three simultaneous tasks side by side on Tuesday and Wednesday">
 </picture>
 
-*图中「社区读书节筹备」横跨 12 月 21 日至 25 日。你可以给周二的 14:00–15:00 安排一个子任务，单独记录这段工作的进展。截图均在 Obsidian 中使用虚构日程拍摄。*
+*These screenshots show a fictional community book festival in the Chinese interface. The five-day preparation task has a Tuesday subtask scheduled for 14:00–15:00.*
 
-## 1.7.2 修复
+## Fixes in 1.7.2
 
-- 时间线任务块显示子任务进度时，时长和尾部图标紧跟进度显示，避免右侧出现多余空隙。
+- When a timeline card shows subtask progress, the duration and trailing icons stay next to the progress indicator.
 
-## 1.7.1 修复
+## Fixes in 1.7.1
 
-- 父任务有标签时，子任务的任务块沿用父任务的标签颜色，悬停时仍显示子任务自己的标签。
-- 时间线横向滑动引起换行时，清单中的任务名、标签和日期条一起移动。标签泳道也支持平滑换行，反向滑动时从当前位置继续移动。
+- Subtask cards use the parent task’s label color when available. Hovering still shows the subtask’s own label.
+- When horizontal scrolling changes the row order, each task name, label and date bar moves together. Label lanes also animate row changes and follow reversals from the current position.
 
-## 1.7.0 新功能
+## What's new in 1.7.0
 
-- **[更快地调整时段](#日期和时间)**　今天已安排时间的任务直接定位到原时段。新时段从下一个整刻开始，默认 30 分钟。点击顶部日期可换一天，保留刚调整的时间。
-- **[编辑同名子任务](#跨天任务分配时段)**　父子任务同名时，标题显示为灰色提示。可以直接输入新标题，也可以按 `Tab` 填入原名后继续写。
-- **[调整全天任务范围](#周视图)**　在周视图和月视图中拖动任务条两端。缩短日期会漏掉子任务时，红色斜纹标出冲突日期。
-- **[延长排期并预览落点](#跨天任务分配时段)**　把子任务拖到父任务日期范围外，父任务会随之延长。按一次 `⌘ / Ctrl + Z` 可一起撤销。
+- **[Adjust a time](#task-editor)** directly on today's timeline. New slots start at the next quarter hour and last 30 minutes. Click the date above the timeline to change days while keeping the time.
+- **[Rename a subtask](#subtasks-in-the-original-note)** by typing over the gray hint when its title matches the parent's. Press `Tab` to insert the original title and continue typing.
+- **[Resize all-day tasks](#week-view)** in Week and Month views. Red stripes warn you when a shorter date range would exclude a scheduled subtask.
+- **[Extend a schedule](#subtasks-in-the-original-note)** by moving a subtask beyond its parent's dates. Undo the move and the extension together with `Cmd/Ctrl + Z`.
 
-**从 Periodic Notes 迁移的用户**，请在[日记模板](#日记模板与位置)里核对目录、文件名格式和模板路径。插件已停止读取 Periodic Notes 的配置文件。[查看完整更新说明](docs/releases/1.7.0.md)
+**Migrating from Periodic Notes?** Check the folders, filename formats and template paths in [Journal templates](#journal-templates). EssorN Calendar no longer reads the Periodic Notes configuration file. [Full release notes](docs/releases/1.7.0.md).
 
-## 页面导航
+## Get started
 
-| 想做什么 | 打开哪个页面 | 可以直接做什么 |
-| --- | --- | --- |
-| 写笔记时顺手排期 | [空格菜单](#空格菜单) | 在任务标题末尾按空格，选时间或标签 |
-| 集中安排待办 | [安排任务与撤销](#安排任务与撤销) | 搜索待办、拖进日历、撤销或重做排期 |
-| 找一周里的空档 | [周视图](#周视图) | 拖出时段、移动任务、放大某一天、调整全天栏 |
-| 查看整月安排 | [月视图](#月视图) | 浏览跨周任务、打开当天一览、在列表中改标题和日期 |
-| 管理并行的长期任务 | [时间线](#时间线) | 按日期排序、按标签分组、整体平移或调整起止日期 |
-| 只看部分任务 | [分类和状态筛选](#分类和状态筛选) | 搜索标签、多选分类、只看未完成或已完成的任务 |
-| 一边写日记一边清理待办 | [侧栏月历与全部待办](#侧栏月历与全部待办) | 打开日记、周记、月记或年记，给未排期任务安排日期、跳到原文 |
-| 记录任务用时 | [侧栏番茄钟与专注历史](#侧栏番茄钟与专注历史) | 关联任务、按天累计、查看历史和日记 |
-| 调整今天的日程 | [侧栏时间线](#侧栏时间线) | 框选任务、整组挪动、批量完成或取消 |
-| 为长期任务安排具体时间 | [跨天任务分配时段](#跨天任务分配时段) | 给某一天添加工作时段，必要时自动延长日期范围 |
-| 设置日期、时间、颜色与重复 | [任务编辑器](#任务编辑器) | 选择日期范围、精确到分钟、设置重复规则和标签颜色 |
-| 自定义笔记的写入方式 | [笔记与插件设置](#笔记与插件设置) | 设定日记章节、任务前缀、四种笔记模板和月历语言 |
+In Obsidian 1.13.0 or later, open **Settings → Community plugins → Browse**, search for [EssorN Calendar](https://community.obsidian.md/plugins/essorn-calendar), then install and enable it. To upgrade, check for updates in Community plugins. [Manual installation](#manual-installation) is also available.
 
-## 安装与入门
+1. Click **EssorN Calendar** in the left ribbon to open **Month**, **Timeline** and **Pomodoro** in the right sidebar and **Week view** in a main tab. Switch between **Week view**, **Month view** and **All-day timeline** at the top right. Click the ribbon again to close the main calendar tab and return to the previous tab. All three sidebar views stay open. If you switch to another tab first, the ribbon brings the existing calendar tab forward.
+2. Hover over open time and click its 15-minute preview. Drag to select a longer range, or run **EssorN Calendar: Add a timeline task**. Start typing the task name as soon as the dialog opens.
+3. Use the arrow buttons to browse dates and the gear beside the progress count to set visible hours. Saving a custom range updates the **Usual** preset. Choosing **All day** keeps the previous **Usual** preset available.
+4. In the sidebar calendar, click a date, week number, month or year to open the corresponding note. If the note is missing, choose **Create** to create and open it. Opening a daily note also selects that date in **Timeline**.
 
-需要 **Obsidian 1.13.0 或以上版本**。升级时请保留插件目录中的 `data.json`，以便继续使用原有设置。
+In **Month**, Command-click on macOS or Ctrl-click elsewhere opens the note in a split pane. Hold the same key while hovering for Obsidian’s Page preview. Right-click a date, week number, month or year with an existing note for its file menu. Solid dots follow the Calendar plugin’s words-per-dot setting when available. A hollow dot mirrors the `- [ ]` and `* [ ]` markers in the journal. Use **EssorN Calendar: Open this week’s note** from the command palette to open the current weekly note, or **EssorN Calendar: Reveal the active note in the month calendar** to locate the open journal.
 
-**社区安装**　在 Obsidian 的「设置 → 第三方插件 → 浏览」中搜索 [EssorN Calendar](https://community.obsidian.md/plugins/essorn-calendar)，安装并启用。已有用户在第三方插件设置里检查更新即可。
+## The Space menu
 
-**手动安装**
+Type `- [ ] Discuss the book club` in a note or press `Enter` at the end of a checklist item to start another one. Press Space after the title to see **Time** and **Label** beside the cursor.
 
-1. 打开 [GitHub Releases](https://github.com/hhhynnn/EssorN-calendar/releases/latest)，在同一个版本的 **Assets** 中下载 `main.js`、`manifest.json` 和 `styles.css`。
-2. 在要使用插件的仓库中创建 `.obsidian/plugins/essorn-calendar/`，把三个文件直接放进这个目录。
-3. 重新加载 Obsidian，进入 **设置 → 第三方插件**，启用 **EssorN Calendar**。
-4. 首次启用时，如果出现[模板提示](#日记模板与位置)，勾选需要的周期即可生成模板。也可以选择「稍后再说」。
-5. 点击左侧功能区的日历时钟图标。主窗口打开周视图，右侧提供「月历」「时间线」「番茄钟」三个标签页。也可以在命令面板输入 `EssorN Calendar`，直接选择[对应命令](#命令面板)。
+<img src="docs/screenshots/note-space-menu.png" width="484" alt="The Space menu in a Markdown checklist with the colored label submenu open. The preceding task has a label and a 10:00–10:30 time range.">
 
-### 试着安排第一项任务
+- **Click Time** to open the calendar’s time picker. It uses the task’s existing date, the daily note’s date, or today in other notes. Check the other tasks, drag the block, enter start and end times, pick a duration or choose **All day**. Click the date at the top to change it.
+- **Hover over Label** to open the color list. Click a label to apply it or click the current one to remove it. Choose **Custom label**, type a name and press `Enter` to save it. Other ordinary tags stay in the note.
+- **Keep typing** to dismiss the menu and keep the space. Use `↑` and `↓` to select, `→` to open labels, `←` to return, `Enter` to confirm and `Esc` to back out. With no option highlighted, Enter continues the checklist.
 
-1. 在周视图中找到今天，把鼠标移到空白时间格。浅色预览块代表准备创建的 15 分钟时段。
-2. 按住左键向下拖动，选出 45 分钟。松手后直接输入「午间共读」，选中「学习」并保存。
-3. 打开当天日记，可以看到带有时间的 Markdown 任务。若日记尚未创建，按提示确认创建。
-4. 回到日历，单击任务卡完成它，再单击一次撤销完成。双击卡片可以重新编辑。
+Live Preview and Reading view show a short time range and linked document names. In Live Preview, click the time to reschedule. Source mode shows the full Markdown fields.
 
-**两种月历入口有不同用途。** 主窗口的「月视图」点日期查看任务，右侧的「月历」点日期打开日记。主窗口三个视图共用一个标签页。日历页已经在前台时，再点功能区图标会关闭主日历并返回此前的标签页，侧栏仍保留。如果正在看其他笔记，点击图标会先切回已打开的日历。
+## Schedule tasks and undo
 
-## 空格菜单
+Open **Schedule tasks** in the calendar toolbar. Search by task name, label or note path. The panel groups unscheduled subtasks under their parents and lists tasks with **No date** separately. Week view also shows **Date only** tasks within the visible range. Drag one onto an hour to give it a time.
 
-在笔记里写下 `- [ ] 讨论读书会安排`，或在上一条任务后按 `Enter` 续写下一条。写完标题后按一次空格，光标旁会出现「时间」和「标签」。
+Drag onto a date or time and check the preview before releasing. Week view and the sidebar timeline preview the new position, including overlaps with other tasks. Press `Esc` before dropping to cancel.
 
-<img src="docs/screenshots/note-space-menu.png" width="484" alt="笔记中的空格菜单。鼠标移到标签后展开带颜色的标签列表，上一条任务已显示学习标签和 10:00–10:30 的时间段。">
+In Week view, Month view, the all-day timeline and the sidebar timeline, use `Cmd/Ctrl+Z` to undo a move and `Cmd/Ctrl+Y` or `Cmd/Ctrl+Shift+Z` to redo it. Watch the cards move back into place. A group move takes one undo. Text fields and the note editor keep their native undo behavior.
 
-- **点「时间」**　直接打开日程里的时间选择器。已有排期的任务沿用原日期。新任务在日记中默认用日记日期，在其他笔记中默认用今天。对照当天已有安排，拖动时间块或输入起止时间，也可以选择快捷时长或「全天」。需要改日期时，点击顶部的日期。
-- **移到「标签」**　右侧自动展开带颜色的标签列表。点击一个标签即可应用，再点当前标签可移除。选择「自定义标签」，输入名称并按 `Enter` 保存。笔记中其他普通标签会保留。
-- **继续写标题**　直接打字会收起菜单并保留空格。按 `Esc` 可逐级退出。用 `↑`、`↓` 选择，`→` 展开标签，`←` 返回，`Enter` 确认。没有选中菜单项时，回车照常续写任务。
+## All-day timeline
 
-在实时预览和阅读视图中，排期会显示为紧凑的时间段，关联文档显示为可点击的文档名。在实时预览中点击时间段可修改排期。切换到源码模式可以查看完整的 Markdown 字段。
+![Label lanes with overlapping preparation tasks](docs/screenshots/lanes.png)
 
-## 安排任务与撤销
+Choose **All-day timeline** in the main calendar or run **Open all-day timeline**. The view uses the same all-day tasks as Week view. A date-only deadline occupies its entire last day. Timed spans of at least 24 hours keep their exact times. Individual time allocations do not add extra rows.
 
-在主日历工具栏打开「安排任务」，按任务名、标签或笔记路径搜索。面板把「待安排子任务」按父任务分组，并单独列出「未安排日期」的任务。周视图还会显示当前日期范围内「仅有日期」的任务，可以直接拖到小时格。
+- **List** pins the task names on the left. Choose multi-day first, start date or due date to sort them.
+- **Label lanes** groups tasks by label and stacks overlapping bars. Click a label to fold or expand it. Folded labels keep the height of a single task row.
+- In Chinese, both layouts use the same green 休 and red 班 badges as Week and Month views. Today keeps its blue highlight. Hover over a date to see the full lunar date, holidays and make-up workdays.
+- Pinch or use Ctrl + scroll over the dates to change the width of a day around the pointer. Each day is at least 60 px wide. Double-click the date header to restore the default width. The vault remembers the layout and day width. Drag the date header, scroll horizontally or use the arrow keys to browse.
+- Click a task once to complete or reopen it. Double-click to edit. Press Space to toggle or Enter to edit a focused task.
+- Drag a task horizontally with the left mouse button, with or without Alt, to move its dates and allocated time blocks together in the original note. Drag an edge to adjust that endpoint. Escape cancels a drag.
+- Click empty space to start a single-day task or drag across dates to create a multi-day task. Starting inside a label lane preselects that label.
 
-将任务拖到目标日期或时段，查看预览后再松手。周视图和侧栏时间线会预览拖动后的任务位置，同一时段的任务会并排显示。松手前按 `Esc` 取消。
+In **Label lanes**, the chevron and task rows move together. Click again during the animation to reverse it. The header control folds or expands all visible labels. The system’s reduced motion preference skips the animation.
 
-在周视图、月视图、全天时间线和侧栏时间线里，按 `⌘ / Ctrl + Z` 撤销排期，按 `⌘ / Ctrl + Y` 或 `⌘ / Ctrl + Shift + Z` 重做。任务会动画移回对应位置。整组移动只需撤销一次。编辑笔记或输入文字时，撤销键仍交给编辑器。
+![List layout with names, labels and date spans](docs/screenshots/list.png)
 
-## 周视图
+## Month view
 
-每一列代表一天，最多同时显示七天。列头显示日期、星期和完成进度。顶部放全天任务，下方按时间排列卡片。今天有底色，当前时间用红线标出。已完成的任务颜色变淡，空间足够时会显示勾号，悬停可恢复对比度。
+![December with timed tasks and all-day bars spanning week boundaries](docs/screenshots/month.png)
 
-**浅色模式**
+Use **Open month view** or **Open week view** in the command palette to select a view in the same tab. The **Open month calendar** command still opens the sidebar calendar. All three workspace views share task status and category filters. Returning to the week restores its scroll position and keeps the selected date in view.
 
-![浅色周视图，周三上午三项任务并排，下午两项任务错时重叠](docs/screenshots/week.png)
+Choosing **All tasks**, **Incomplete**, or **Completed** closes the filter menu immediately. To combine filters, choose **Category** first. All categories, including **Uncategorized**, start selected. Tick any combination or hover over a row and choose **Only** to start with just that category. Results update immediately and the menu stays open. When searching, **Select all** affects only the matching categories. Counts reflect the visible dates and selected task status. A task spanning multiple dates counts once. The all-day timeline counts only all-day bars.
 
-**深色模式**
+<img src="docs/screenshots/filter.png" width="453" alt="Three selected categories with counts and the Only shortcut">
 
-![深色周视图，周二 13:00 的三项并排任务分别使用绿、蓝、紫三种标签颜色](docs/screenshots/week-dark.png)
+Click the arrows beside the month or press **Left** or **Right** to change months. Scrolling and trackpad swipes leave the month in place. With the day list open, the arrow keys step between days. While editing a task they move the text cursor.
 
-### 同一时段有多个任务
+In Chinese, the date header shows the lunar day or a festival or solar term. Hover over it for the full lunar date. The 休 and 班 badges mark days off and make-up workdays in the bundled mainland China holiday schedule. Unlisted dates have no badge. The plugin uses [lunar-typescript](https://github.com/6tail/lunar-typescript) offline.
 
-时间重叠时，周视图会在当天的日期列内把任务卡**左右并排**。卡片的上下边缘仍对齐各自的开始和结束时间，可以直接看出重叠了多久。双击日期表头可临时加宽当天，方便看清每张卡片的标题和时刻。
+Each day shows all-day bars and as many appointments as fit. A multi-day task continues on the next week’s row and counts once per day, even if it also has a time slot. Incomplete appointments appear first.
 
-![双击加宽后的 12 月 23 日，上午三项任务同时开始和结束，下午两项任务部分重叠](docs/screenshots/week-overlap.png)
+Click a single-day task or a multi-day bar to edit it directly. Click a date header or **+ N more** to open the day list. To close it, click empty space in the month grid, click either control for the same day again, or press Escape. Clicking empty space when the list is closed does nothing. Use the list tabs to filter that day, its arrows to step between days, or **View week** to see that date on the timeline.
 
-看图中加宽的 **12 月 23 日（周三）**，从上到下有三种排布。
+![Day list grouped by time of day and completion status](docs/screenshots/day.png)
 
-- **独占一行**　08:45–09:30 只有「整理报名表」，卡片占满当天的可用宽度。
-- **三项并排**　10:00–11:30 的「试讲」「打样」「碰头会」同时开始、同时结束，三张卡片等宽排列。
-- **部分重叠**　「核对书单」从 13:45 到 15:00，「取印刷品」从 14:30 到 16:00。两张卡片上下错开，重叠的 30 分钟是 14:30–15:00。
+Click a title in the list to edit it. Enter inserts a line break. Press Command+S or Ctrl+S to save and continue typing. Click away or press Command+Enter or Ctrl+Enter to save and finish editing. Escape discards changes since the last save and a second Escape closes the list. Click the time or all-day label to change the schedule. Only the checkbox toggles completion on click. Right-click a task for more actions.
 
-### 浏览日期与调整比例
+Choose **New all-day task** in the list to create a task for that day. Drag across dates in either direction to create a task spanning the whole selection.
 
-| 操作 | 结果 |
+Hover over an all-day bar and drag its left or right edge to adjust the start or end date. For tasks spanning multiple weeks, use the first or last segment. Date-only tasks can shrink to one day. Bars with explicit times keep their times and at least 24 hours of duration.
+
+If shortening a bar would exclude scheduled subtasks, a red striped area shows how many would fall outside the new range. Drag back into range and release to save. Releasing with a conflict or pressing Escape restores the original dates.
+
+## Week view
+
+**Light mode**
+
+![Week view with multi-day tasks above the hourly schedule](docs/screenshots/week.png)
+
+**Dark mode**
+
+![The same week in dark mode with color-coded tasks and daily progress rings](docs/screenshots/week-dark.png)
+
+Drag the date header, swipe horizontally, or hold Shift while scrolling. Press **Left** or **Right** to move one day at a time. The upper left shows the visible month or months, including both years when the dates cross New Year. Each column shows the date on the left, the weekday in the center and a completion ring on the right. In Chinese, the header also shows the same lunar dates, festivals, solar terms and 休 or 班 badges as Month view.
+
+When today leaves the visible range, **Return to today** appears on the edge pointing toward it. Click to scroll back to today. Each day is at least 180 px wide, with up to seven consecutive days visible. The visible hours follow the sidebar timeline. The current time appears as a red line in today's column and a faint guide across the other days.
+
+Week view and the sidebar timeline share the same task colors. The default labels use blue for tasks, purple for meetings, teal for study and orange for daily activities. Unlabeled tasks use blue. Custom label colors apply to both views. Completed tasks fade and show a check mark where space permits. Hover over a day to reveal half-hour guides, or hover over a completed task to read it at full contrast.
+
+### Overlapping tasks
+
+Week view places overlapping tasks side by side within the same day. The top and bottom of each card line up with its own start and end times. Double-click a date header to give that day two or three columns of space. Other days keep their width. Double-click the same header again or press **Esc** to restore the full week.
+
+![Wednesday expanded to show three simultaneous morning tasks and two partially overlapping afternoon tasks](docs/screenshots/week-overlap.png)
+
+On **Wednesday, December 23**, the 08:45 registration task fills the column. Three activities run from 10:00 to 11:30 and share the row equally. In the afternoon, the book list check runs from 13:45 to 15:00 and print pickup runs from 14:30 to 16:00. Their cards overlap vertically for just 30 minutes.
+
+### Navigation and scheduling
+
+**Escape** dismisses the current calendar overlay or cancels the active gesture. With nothing left to dismiss, the calendar tab stays in front, including when a calendar sidebar has focus. Use the tab’s close button or the ribbon to close it.
+
+Pinch on a trackpad or hold **Ctrl** and scroll to zoom the week around the pointer. Zoom all the way out to fit the displayed hours exactly in the space below the all-day rows. This setting follows changes to the pane and the all-day area. Double-click the time scale on the left to restore automatic sizing.
+
+Drag the bottom edge of the all-day area to choose how many rows to show. It uses up to 30% of the pane. Scroll inside it to see additional tasks. Double-click the divider to restore automatic sizing. The vault remembers both the row limit and the zoom level.
+
+Hover over an empty time slot to preview the next 15-minute block. Click or drag within a day to create a timed task. Drag across columns in either direction to create one all-day task covering both endpoints. A horizontal ruler stays at the time you pressed and shows the selected dates and day count. Drag back into the original column to resume time selection.
+
+You can also click or drag in the shaded all-day section to create a single-day or multi-day task. The task is saved in the first day's note with dates only. Double-click a bar to edit it. Collapsing the section keeps the first row available.
+
+Drag either end of an all-day bar to change its start or end date. The progress ring stays visible on tasks with subtasks. Red stripes mark dates where scheduled subtasks would fall outside the new range. Drag back into range and release to save. Releasing with a conflict or pressing `Esc` restores the original dates.
+
+Drag the top or bottom grip of a timed task to snap that edge to the nearest hour or half-hour line. As you resize, overlapping tasks move into columns to preview the layout you’ll get on release. Press Alt after you start resizing to switch to five-minute steps. Hold Alt and drag the body of the card to move it. Drag horizontally to keep the exact times on another day, or diagonally to change the time as well. Drop on the all-day row to turn the task into an all-day task for that date.
+
+Drag a left or right grip across columns to preview an all-day span. Without releasing the mouse, turn upward to extend the original task's start or downward to extend its end. You can do this even in a neighboring column while the original day is visible. Drag horizontally again to bring back the date ruler. Only the final preview is saved when you release.
+
+Drag an all-day bar past either end of its date range. A dashed segment marks the extra days, and the toolbar shows the original and proposed dates. Drop in the **all-day row** to extend that end only. Drop on the **hour grid** to add a timed subtask as well. Overlapping blocks preview side by side. Moving an existing subtask past either end also extends its parent. Other subtasks keep their dates and times.
+
+Drag back inside the original range to discard the extension, or press `Esc` to cancel the drag. Press `Cmd/Ctrl + Z` once to undo the date and time changes together, or `Cmd/Ctrl + Y` to redo them.
+
+A legacy time block can move to any day without another allocation for that task. Drag it back to the all-day row to remove just that allocation. Other days and the original dates stay unchanged.
+
+Press and hold **Return to today** to drag it vertically, including onto the date header. The calendar remembers its position in this vault.
+
+## Timeline gestures
+
+<img src="docs/screenshots/batch.png" width="806" alt="Three side-by-side tasks selected in the 13:00 row with the batch action menu open">
+
+Each card in a shared row can be selected independently. To move all three activities from 13:00–13:45 to 13:30–14:15, select them together and drag any one of the selected cards down by 30 minutes.
+
+| Gesture | Action |
 | --- | --- |
-| 拖动日期表头、横向滑动触控板，或按住 `Shift` 滚动 | 连续浏览前后的日期。`←` / `→` 每次移动一天 |
-| 双击某天表头 | 将当天临时加宽至两列或三列，便于查看重叠任务。再次双击或按 `Esc` 恢复 |
-| 点击边缘的「返回今天」 | 将今天带回视野。长按并上下拖动按钮，可以改变它停靠的高度 |
-| 触控板捏合或 `Ctrl` + 滚轮 | 围绕指针缩放时间轴。缩到最小时，当前可见时段自动适配剩余高度 |
-| 双击左侧时间刻度 | 恢复自动缩放 |
-| 拖动全天栏下边界 | 调整显示行数，最多占面板高度的 30%。多出的任务可在栏内滚动查看 |
-| 双击全天栏分隔线 | 恢复自动行数。收起全天栏时仍保留第一行 |
-
-插件会在当前仓库记住时间轴缩放、全天栏行数设置和「返回今天」的位置。周视图的起止时间跟随[侧栏时间线](#侧栏时间线)的设置。
-
-### 创建、移动与调整时长
-
-- **在同一天内安排时间**　单击空档创建 15 分钟任务，或拖出更长的时段。悬停在日期列上可以查看半小时辅助线。
-- **跨日期创建**　从时间格拖入另一列，横向标尺会显示日期范围和天数。往前或往后拖都可以，首尾两天均包含在内。松开前拖回原列，可继续选择当天时段。
-- **创建全天任务**　单击全天栏空白处选择一天，横向拖动可选择多天。新任务写入所选范围第一天的日记。
-- **调整全天任务的日期**　拖动任务条左端调整开始日期，拖动右端调整结束日期。有子任务时，右侧保留进度圈。如果缩短后有子任务落在范围外，红色斜纹会标出冲突区间。拖回有效范围再松手即可保存，越界松手或按 `Esc` 会恢复原日期。
-- **移动已有任务**　按住 `Alt` 拖动定时卡片主体。水平移动可以换日期并保留原时刻，斜向拖动可同时改变日期和时刻。拖到全天栏可将它改为全天任务。
-- **调整时长**　拖动卡片上沿或下沿，边缘会吸附到最近的整点线或半小时虚线。时段重叠时，卡片会实时分列，提前显示松手后的布局。开始拖动后再按住 `Alt`，可按 5 分钟调整。拖动左右把手可预览跨天范围，转向上方或下方可调整起点或终点。松开时以最后一次预览为准。
-- **放弃本次操作**　松开鼠标前按 `Esc` 取消拖动。弹窗打开时，`Esc` 会优先关闭当前浮层。
-
-## 月视图
-
-![月视图中的跨周任务、每日预约、更多任务入口和节假日标记](docs/screenshots/month.png)
-
-使用标题旁的箭头或 `←` / `→` 切换月份。滚轮和触控板滑动不会翻月。跨周任务会在下一周接着显示，格子放不下的任务会汇总成「+ N 项」。父任务和子任务在月历中合并为一条横栏。单击单日任务或跨天横条可直接编辑该任务，点复选框切换完成状态。
-
-中文界面会显示农历、节气、节日以及「休」「班」标记。悬停日期可查看详情。节假日和调休使用 [lunar-typescript](https://github.com/6tail/lunar-typescript) 随插件提供的数据，无对应记录的日期不会显示调休标记。
-
-### 当天任务一览
-
-![点击 12 月 22 日打开当天一览，显示 10 项任务，其中 8 项未完成、2 项已完成](docs/screenshots/day.png)
-
-- 单击格子顶部的日期栏或「+ N 项」打开当天一览。点击月历空白处、再点同一天的日期栏或「+ N 项」都能关闭一览。未展开一览时，单击空白处没有操作。
-- 用「全部」「未完成」「已完成」筛选。列表打开时，左右键或弹窗顶部箭头切换到相邻日期。编辑文字时左右键移动光标。
-- **点复选框**切换完成状态，**点标题**直接编辑，**点时间或全天标记**调整日程。右键可以查看更多操作。
-- 编辑标题时，`Enter` 换行，`⌘ / Ctrl + S` 保存并继续编辑。点击外部或按 `⌘ / Ctrl + Enter` 保存并结束编辑。按一次 `Esc` 放弃上次保存后的修改，再按一次关闭一览。
-- 底部的「新建全天任务」使用当前日期。「查看所在周」会切到包含该日期的周视图。
-
-### 直接在月历上改日期
-
-从日期格空白处拖到另一天，可以一次创建跨天任务。拖动已有全天任务的左右两端可调整日期。跨周时从第一段调整起点，从最后一段调整终点。纯日期任务可以缩短到一天。带具体时间的跨天任务保留原时刻，时长至少为 24 小时。
-
-如果缩短后有子任务落在范围外，红色斜纹区会显示超出的子任务数量。拖回有效范围再松手即可保存。越界松手或按 `Esc` 会恢复原日期。
-
-## 时间线
-
-适合统一查看活动筹备、阅读计划、项目周期等跨天安排。只有日期的截止日会占满最后一天。持续至少 24 小时的定时任务也会进入这里，原始时刻仍会保留。分配给某天的独立时段不会额外占一行。
-
-### 清单
-
-![全天清单左侧固定任务名和标签，右侧按日期展示持续天数](docs/screenshots/list.png)
-
-每个任务独占一行。左侧固定任务名、完成状态和标签，横向浏览时仍然能对上任务。点击左上角的排序按钮，在「跨天优先」「开始日期」「截止日期」之间切换。想找最先到期的事项时，选择「截止日期」。
-
-### 标签泳道
-
-![标签泳道中，同类任务按行错开，便于看清重叠的日期](docs/screenshots/lanes.png)
-
-同一标签共用一组，日期重叠的任务会自动错行。点击左侧标签，任务条从上到下依次展开，收起时反向淡出，下方标签平滑移动。再次点击可中途换向。收起后保留单行高度。左上角可以统一展开或收起，系统开启「减少动态效果」时直接切换。
-
-### 两种布局通用操作
-
-| 操作 | 效果 |
-| --- | --- |
-| 拖动日期栏、横向滚动或按左右键 | 浏览前后日期 |
-| 捏合或 `Ctrl` + 滚轮，双击日期栏 | 调整日宽，双击恢复默认。日宽范围为 60–220 像素，布局和日宽会保存在当前仓库 |
-| 单击空白或横向拖动 | 创建一天或多天的任务。从已展开的标签泳道开始会预选该标签 |
-| 左键拖动任务主体 | 平移整个任务，分配的时段一起移动，原笔记位置不变。无需按住 `Alt` |
-| 拖动任务条左端或右端 | 单独调整开始或结束日期，按 `Esc` 可放弃 |
-| 单击 / 双击任务 | 切换完成状态 / 打开编辑器。聚焦后也可以用 `Space` / `Enter` |
-
-## 分类和状态筛选
-
-<img src="docs/screenshots/filter.png" width="453" alt="分类筛选面板。勾选会议、任务、学习三个分类，并显示仅筛选此项按钮">
-
-主窗口的周视图、月视图和时间线共用筛选条件。选择「全部任务」「未完成」或「已完成」后，菜单立即关闭。想组合筛选，可以先在「分类」里点击「学习」旁的「仅筛选此项」，再选「未完成」。
-
-- 初始选中所有分类，包括「未分类」。可勾选任意组合，结果随选随变，菜单保持打开。
-- 搜索分类后，「全选」只影响搜索命中的行。要恢复所有分类，先清空搜索，再勾选「全选」。
-- 数字按当前可见日期和任务状态统计。跨天任务只计一次。切换到时间线时，只统计全天任务。
-
-## 侧栏月历与全部待办
-
-<p align="center"><img src="docs/screenshots/sidebar.png" width="806" alt="左侧待办列表中有三项任务从 13:00 开始，右侧时间线把它们并排显示在同一行"></p>
-
-左侧「全部待办」中有三项任务从 13:00 开始。看右侧时间线，「午间共读」「海报校对」「分组讨论」在 **13:00–13:45 同一行并排显示**，各自保留标签颜色和时间。14:00 只有「社区读书节筹备」，卡片恢复整行宽度。
-
-### 用月历打开日记、周记、月记和年记
-
-| 在侧栏月历中操作 | 结果 |
-| --- | --- |
-| 单击某一天 | 打开对应的日记，并将侧栏时间线切换到这一天 |
-| 点击周数 | 打开该周的周记 |
-| 点击标题中的年份或月份 | 打开当前显示年份的年记或月份的月记。笔记缺失时先确认创建。点击「今天」回到本月 |
-| 按住 `⌘`（macOS）或 `Ctrl`（Windows / Linux）再点击 | 在分栏中打开笔记 |
-| 按住同一修饰键并悬停 | 使用 Obsidian 的页面预览查看笔记，需要开启相应功能 |
-| 右键点击已有笔记对应的年、月、周数或日期 | 打开该文件的上下文菜单 |
-
-日期下的实心圆点表示笔记字数，空心圆点提示笔记里有 `- [ ]` 或 `* [ ]` 标记。可以在插件的月历设置里调整每个实心圆点所代表的字数，设为 `0` 即可隐藏实心圆点。
-
-### 把未安排的待办放进日程
-
-侧栏月历下方的标题可切换「全部任务」「未完成任务」和「已完成任务」。列表汇总当前仓库的 Markdown 待办，也包括没有时间线前缀的任务。
-
-**回顾已完成任务**　点击「已完成」旁的筛选按钮，按完成日期查看今天、近 2 天、近 3 天、近一周、近一个月或全部时间的任务。选择「自定义」后可以填最近多少天，或最多显示多少条。鼠标指向数字，向上滚动增加，向下滚动减少。
-
-未完成任务按**已逾期、今天、以后、未安排日期**分组，各组可单独折叠。覆盖今天的全天任务只列在「今天」。例如，12 月 22–24 日的全天任务从 22 日到 24 日都在「今天」，到 25 日仍未完成才移入「已逾期」。其他任务优先按截止日期归组，其次取计划日期，再取开始日期。即使翻到其他月份，分组基准仍是今天。
-
-- **添加**　点击待办标题右侧的加号，或右键标题选择「新增待办」。日期默认为今天。清除日期后，任务会写在今天的日记里，并列入「未安排日期」。跨天任务写进首日的日记。
-- **跨天标记**　标题旁的绿色「↔ 3天」表示任务共覆盖 3 个日历日。悬停可查看完整起止日期。「以后」中的跨天任务显示日期范围，例如「12/30–1/2」。
-- **今天的安排**　单日全天任务显示「全天」。跨天任务优先显示今天分配的时段，例如「14:00–15:00」。今天未分配时段时，显示「12/26 截止」或橙色的「最后一天」。点击右侧仍可修改整条任务的日期。
-- **排期**　点击行右边的日期、时间或日历图标。选择一天可继续设置时间，拖过多个日期可以设置连续的全天范围，也可清除日期。
-- **修改**　点击任务名打开完整编辑卡，可以修改标题、描述、子任务和排期。按 `⌘ / Ctrl + S` 保存并继续编辑，按 `Esc` 放弃上次保存后的修改。
-- **关联当前文档**　打开笔记后，在侧栏的待办列表、全天栏或日程表中右键任务，核对菜单里的文件名，选择「关联当前文档」。关联立即保存，再次打开菜单时会显示「已关联当前文档」。一个任务可关联多篇文档，同一篇只关联一次。
-- **查看关联文档**　点击任务名或选择「编辑任务」，在标签下方的「关联文档」中点击文档名跳转。已打开的文档会切到原标签页。点文档旁的 × 并保存可解除关联，文档本身保留。关联以带有 `%%ecn-doc%%` 标记的链接保存在任务行，改名或移动文件时请允许 Obsidian 更新链接。
-- **打开所在文档**　右键单个任务，选择菜单末尾的「打开所在文档」，即可打开笔记并定位到任务所在行。已打开的笔记会切到原标签页。也可以按住 `⌘` 或 `Ctrl` 点击任务标题。
-- **查看进度**　单任务左侧的方框用于切换完成状态。有子任务时，左侧箭头用于展开或收起清单，标题旁的 `1/2` 表示两项中已完成一项。展开后可以单独勾选，未排期的子任务显示「未排期」。分组数量只统计顶层待办。
-- **重复任务**　标题旁的循环箭头和「每天」「每周五」等标签表示重复频率。悬停在复选框上可预览下次日期。勾选后，复选框上方会浮出气泡，显示本次完成情况和下次安排。上方空间不足时，气泡会显示在下方。如果下一次也已逾期，同名任务仍会出现在「已逾期」里。最后一次完成后会提示「重复已结束」。
-- **撤销本次完成**　点击气泡里的「撤销」可恢复本次任务，并移除这次新生成的任务。连续勾选的重复任务可从最近一次开始逐次撤销。相关任务已被改动时，插件会保留改动并提示无法撤销。点击空白处或按 `Esc` 可关闭气泡。气泡会在 10 秒后自动消失，鼠标悬停或键盘聚焦时暂停计时。
-
-## 侧栏时间线
-
-侧栏时间线适合专注于一天。顶部可切换日期、回到今天、查看完成比例和显示全天任务。点击齿轮设置可见时段，保存自定义时段会更新「常用」预设。临时切换为「全天」后，仍能一键回到「常用」。
-
-### 选中多个任务一起调整
-
-<p align="center"><img src="docs/screenshots/batch.png" width="806" alt="13:00 同一行的三张并排任务卡均有蓝色选框，旁边是批量操作菜单"></p>
-
-并排的任务可以分别选中。假设场地晚半小时开放，想把图中三项活动都从 13:00–13:45 顺延到 13:30–14:15，用多选只需拖动一次。
-
-1. 按住 `Alt` 依次单击三张任务卡，或从空白处按住 `Alt` 和鼠标左键拖出矩形。与矩形相交的卡片会被选中。从左侧时间刻度开始拖动也能框选。
-2. 松开 `Alt`，直接拖动任意一张选中的卡片。整组任务按相同的时间差移动，时长和间隔保持不变。拖动范围受可见时段限制。
-3. 右键任一选中项，可对整组执行「完成任务」或「取消完成」。只选中旧版子时段时，可选「取消子任务」或「删除主任务」。混选后点「删除任务」，确认框会标明哪些项目只移除当天时段，其余选中的任务会从笔记中删除。
-4. 单击空白处清除选择。多选期间悬停空白处仍会显示新任务的时间预览。要创建新任务，直接在空白处按住或拖动即可。
-
-### 单个任务与全天列表
-
-- **移动与新建**　按住 `⌘` 或 `Ctrl` 拖动未选中的卡片可移动它。也可以先按住 `Alt` 在卡片上稍作停留，再开始拖动。直接从未选中卡片的主体拖出时间范围会创建新任务。
-- **微调边界**　拖动卡片上沿或下沿调整时长。卡片上的时间和分列会随拖动更新，松手后保存。开始拖动后再按住 `Alt` 切换为 5 分钟步长。放开鼠标前按 `Esc` 可放弃拖动。
-- **扩展菜单**　按住 `⌘` 或 `Ctrl` 再右键，能修改标签、标记重要或有疑问、调整截止日期、创建任务笔记。选择「移动任务」后，直接点击新的开始时间即可。
-- **任务笔记**　可以使用任务名或自定名称在 `Tasks` 目录里创建 Markdown 笔记并链接到任务。任务已链接现有笔记时会打开它。
-- **全天列表**　默认显示两行，至少保留一行。上下滚动可查看其余任务，拖动任务可调整当天顺序。
-- **全天任务显示范围**　齿轮中有三档。第一档显示当天还有待办或尚未安排子项的未完成任务。第二档默认选中，额外显示当天子项已做完的未完成父任务。第三档再加入已完成的全天任务。此设置只影响侧栏全天列表。
-- **调整全天栏高度**　拖动分隔线，高度跟随指针连续变化。松手时对齐整行，按 `Esc` 取消，双击恢复自动高度。手动调整最多占侧栏高度的 30%。周视图和侧栏分别记住行数。
-
-## 侧栏番茄钟与专注历史
-
-<img src="docs/screenshots/focus-records.png" width="430" alt="日记里的专注记录。校对活动海报用时 25 分钟，第二段提前结束，整理读书会报名表超时 3 分 20 秒。">
-
-点击左侧日历时钟图标即可打开三个侧栏标签页。再次打开时，插件会补齐缺少的标签页。也可以在命令面板选择「打开番茄钟」。
-
-- **关联任务**　右键单个任务，选择「关联番茄钟」。确认番茄钟顶部显示的任务名，再点「开始专注」。任务会保持关联，点标题旁的 × 解除。请先结束进行中或已暂停的工作钟，再切换任务。计时不会勾选或调整日程。
-- **按天查看**　底部「今日完成」「今日专注」按本地日期累计。点统计区域可按周翻阅，点日期看每段专注，点「查看当天日记」打开对应笔记。关闭统计显示后，可在番茄钟设置中重新打开。
-- **统计方式**　暂停与休息不计时。提前结束保留实际时长。工作钟归零记一次完成，超时继续累计。跨午夜时长按天拆分，次数记在归零当天。
-- **番茄钟设置**　点击右上角的齿轮可调整提示音、音量、响铃时间和专注记录的显示。将音量或响铃时间设为 0 即可静音。
-- **外观与快捷键**　番茄钟跟随 Obsidian 的浅色或深色主题。面板底部常显 `Shift + ←` 和 `Shift + →`，分别切换到上一个和下一个模式。面板聚焦时仍可用空格键控制计时。
-- **日记**　使用侧栏月历相同的日记目录、文件名和模板。归零、结束或跨天时自动写入「专注记录」普通列表，缺少该章节时在日记末尾创建。缺少日记时按配置创建。统计直接读取日记里的三个字段。超时已包含在时长内，只有「已完成」计入次数。进行中和待写入的记录按编号合并，写入失败会在本机暂存并重试。
-- **查看记录**　实时预览和阅读视图以时间段开头，右侧显示时长，按需标出超时、提前结束或跨天状态。仅在关联任务时，下一行才显示任务名。在实时预览中点击记录可编辑原文，移开光标后恢复简洁显示。显示时的取整不影响毫秒级统计。
-- **手动修改**　每条记录保留在一行内，例如 `- 10:39:22–10:39:25 · 未关联任务 [时长:: 3.36 秒] [超时:: 2.36 秒] [状态:: 已完成] %%专注#01%%`。编号在当天唯一。字段可以换序，支持全角符号和增删空格。时长可以写成 `25 分钟`、`1500 秒` 或 `1 小时 5 分 2.001 秒`。状态可选「已完成」「提前结束」「跨天继续」「跨天超时」。同一编号只计第一条有效记录，重复或无效的行会在专注历史中提示「待核对」。旧版编码记录依然可读。
-
-如已安装独立插件 EssorN Pomodoro，建议结束当前计时并停用独立版，避免显示两个入口。集成版首次加载会读取原计时长度和偏好，旧版无日期的合计仍保留在原本机数据中。
-
-## 跨天任务分配时段
-
-有些任务持续几天，但每天只需要花一小段时间。以首页截图为例，活动筹备横跨周一到周五，周二只需要花一小时。
-
-1. 在周视图全天栏或侧栏全天列表中找到「社区读书节筹备」。
-2. 将任务拖到周二的 14:00，或按住 `Alt` 单击全天任务后再点击目标位置。新时段默认 30 分钟，会受可见时间范围限制。
-3. 双击新时段，把结束时间改为 15:00。顶部跨天任务仍然覆盖 12 月 21 日到 25 日。
-4. 再拖一次可添加第二个子任务。双击子任务时段，在卡片旁的小窗里可单独改名、修改日期和时间或删除。点击右上角的展开图标可设置标签和重复规则。
-
-子任务与父任务的标题完全相同时，编辑框用灰字提示父任务名，旧笔记也适用。直接输入可改名，按 `Tab` 可填入灰字并从末尾继续写。再次按 `Tab` 可切换焦点。留空保存会保留原有标题。
-
-**拖到原日期之外。** 例如，筹备任务原定 12 月 21–25 日，后来需要在 27 日收尾。把全天条拖到 27 日，虚线会标出新增的两天，顶部显示调整前后的日期和总天数。
-
-- **在全天栏松手**，只把截止日延长到 27 日。向前拖到 20 日则只改开始日期。原有子任务都留在原来的日期和时段。
-- **在小时格松手**，同时增加一个子任务。拖动已有子任务时，原时段会移到目标位置。遇到时间重叠，松手前就能看见卡片并排的位置。
-- 拖回原日期范围，虚线消失，原范围保持不变。按 `Esc` 放弃拖动。松手后按一次 `⌘/Ctrl + Z` 可一起撤销日期和时段的改动，按 `⌘/Ctrl + Y` 重做。
-
-单日或跨天的父任务保留在全天栏。子任务缩进一级，写在父任务所在的原笔记中。例如父任务在 12 月 20 日的日记里，即使拖到 22 日，新的复选框也会写在 20 日的父任务下。子任务也可以添加未排期的清单。给清单中的任意一项安排日期或时段后，当前子任务会从原父任务中独立，成为新的全天父任务。原来的其他子任务仍留在原处。
-
-- 日程卡片右侧的圆环表示子任务完成比例。悬停可查看任务描述、完成数和子任务清单。已完成的子任务带有勾选和删除线，未分配日期的待办显示「未排期」。悬停子任务可以看到父任务名称。
-- 点击父任务上的进度环，或双击全天任务，打开子任务清单。在输入框中按 `Enter` 连续添加。最后一项无需按回车，保存任务时会一起写入。点击编辑卡内部的空白处可以继续编辑。
-- 拖动行尾的三条横线可调整顺序，或将子项拖到周视图、侧栏日程排期。点击日期可调整排期。点击名称直接编辑，行尾会换成红色垃圾桶。点垃圾桶只移除这一项，保存前可撤销。
-- 每个子项单独勾选，全部做完时自动完成父任务。取消勾选其中一项也会重新打开父任务。勾选父任务会完成所有子项。取消勾选父任务时，保留过去日期的完成记录，重新打开今天、未来及未排期的子项。
-- 有排期的当天，日进度按子任务统计，父任务不重复计数。移动整个父任务时，子任务一起移动。删除父任务会保留子项并将其变为独立任务。
-- 旧版 `%%ecn-slot …%%` 时段可以继续使用。从父任务拖入新时段、在小窗修改旧时段或修改子任务清单并保存时，原有时段和勾选状态会在原笔记内转换成子任务。打开仓库不会批量转换。
-
-## 任务编辑器
-
-<p align="center"><img src="docs/screenshots/editor.png" width="510" alt="社区读书节筹备的四个子任务，正在编辑的校对导览图右侧显示红色删除按钮"></p>
-
-双击任务卡可修改描述、日期、时间、标签和重复规则。日期、时间和重复规则在标题上方，点击清单下方的标签按钮可更换标签。要完成任务或取消完成，使用日历上的复选框或任务菜单。
-
-- 新建和编辑任务时，标题和描述在同一区域。标题会自动折行，在笔记里仍占一行。点击标题下方空白处或按 `Enter` 写描述。描述中按 `Enter` 换行，描述为空时按 `Backspace` 回到标题末尾。
-- 在标题中粘贴多行文字时，第一行写入标题，其余内容插在原描述前。保存后，描述在 Markdown 任务下方保留缩进和换行。
-- 在 Markdown 笔记里，把光标放到任务行或描述行，按 `Shift + Enter` 自动插入缩进和 `// `。也可以在任务下方手敲两格缩进和 `// 说明`。多行描述每行都写 `//`，空行只写 `//`。实时预览和阅读视图会用较小的灰蓝色斜体显示正文，长句折行后与正文对齐。任务编辑器只显示描述正文。
-- 在描述里另起一行，输入 `- [ ] ` 接任务名，即可创建子任务。也可以粘贴多行清单。每个子任务的标题占一行，按 `Enter` 编辑下一项，在末项按 `Enter` 新增一项。
-- 未排期的子任务随描述保存在原笔记中，父任务保留原时段。给子任务排期后，父任务转为全天。删除最后一项后，普通描述仍可编辑，保存前可以撤销删除。
-- 编辑任务或子任务时，按 `⌘ / Ctrl + S` 保存并继续编辑。按 `⌘ / Ctrl + Enter` 或点击「保存」会保存并退出。完整编辑卡也支持 `Alt + Enter`。
-- 点编辑卡外的空白处不会直接关窗。若有未保存的修改，可选「保存」「不保存」或「继续编辑」。保存后再次修改，下一次点外部仍会询问。确认框里也可以用 `⌘ / Ctrl + S` 保存并返回编辑，或用 `⌘ / Ctrl + Enter` 保存并退出。点编辑卡的「取消」或按 `Esc` 放弃上次保存后的修改。
-
-### 日期和时间
-
-<p align="center">
-  <img src="docs/screenshots/dates.png" width="320" alt="任务日期选择器，已选中 12 月 21 日至 25 日，共五天">
-  <img src="docs/screenshots/time.png" width="340" alt="时间选择器中，紫色选区位于 13:00 到 13:45，其他任务作为背景">
-</p>
-
-**选择日期范围。** 点击任务卡上的日期。单击选择一天，向任一方向拖动选择一段日期。选好后面板保持打开，可以拖两端改变范围，拖中间整体平移，或在范围外重新起选。单击日期可调整较近的一端。点击「确定」或按 `Enter` 应用到任务卡，`Esc` 放弃本次日期修改。跨天时无法直接编辑时刻，缩回单日后可以继续选择时间。
-
-**清除时间。** 点击时段右侧的「×」可保留日期并切换为全天。保存任务后生效。
-
-**安排时间。** 点击子任务右侧的时间，或任务编辑器中的时段按钮。今天已设置时间的任务直接打开时间线。未设置时间、只有日期或安排在其他日期的任务先打开日历，选一天后进入时间线。点击顶部的日历图标、日期或星期可以重新选日期，刚调整的时段会保留。
-
-未设置时间时，默认从当前时间之后的下一个整刻开始，持续 30 分钟。例如，10:07 打开时选中 10:15–10:45，10:15 打开时选中 10:30–11:00。已有时段会保留。选择今天时，红线标出当前时间，每分钟更新一次。
-
-**在已有日程之间找空档。** 已有任务和当天分配的时段会作为只读背景显示。在背景卡上绘制选区不会修改原卡片。
-
-| 想做的调整 | 操作 |
-| --- | --- |
-| 安排固定时长 | 选择 15、30、45、60 或 90 分钟，悬停查看预览，单击放置 |
-| 自定时长 | 纵向拖出时段，默认按 5 分钟调整，按住 `Alt` 精确到 1 分钟 |
-| 修改已有选区 | 拖中间移动，拖上下边缘改变起止时间。捏合或 `Ctrl` + 滚轮缩放 |
-| 直接输入时间 | 点击时钟打开时、分滚轮，或输入 `09:07` / `0907`，方向键逐分钟调整 |
-| 保持时长 | 改变开始时间时，结束时间跟随平移。默认时段跨午夜时，结束时间标明「次日」 |
-
-从任务编辑器进入日期或时间选择器时，先确认选择，再回到编辑器保存整条任务。
-
-### 在笔记正文勾选任务
-
-在实时预览或阅读视图勾选任务，EssorN Calendar 会写入当天的完成日期（如 `✅ 2026-12-24`），取消勾选时移除日期。编辑器里的「切换清单状态」命令也支持这个操作。已有的 `🛫`、`📅`、`✅`、`🔁` 标记可以直接使用，无需安装 Tasks 或转换笔记。
-
-勾选已排期的重复任务时，下一次任务会写入同一篇笔记。取消勾选会保留已经生成的下一次任务。若要连同新生成的任务一起撤销，在编辑器中按 `⌘ Z` 或 `Ctrl Z`。
-
-### 重复任务
-
-<img src="docs/screenshots/repeat.png" width="410" alt="自定义到期重复，每周二执行，下一次为 12 月 29 日">
-
-- **到期重复**按原计划推算下次日期，适合每周二共读。**完成重复**根据实际完成日推算，适合完成后隔几天再做的任务。**自选日期**用于不规则日程。
-- 在「结束重复」中指定截止日或总次数。总次数包含当前这一次。确认前可查看下一次日期。点击重复摘要旁的 `×` 可移除规则。
-- 在插件中完成当前任务后，会在原笔记中生成下一次任务。下一次保留原时刻，跨天任务会保留日期跨度并平移已分配的时段。
-- 插件还支持农历、节假日、间隔复习等扩展规则。其他插件对这些写法的支持可能不同。没有内置节假日数据的年份，工作日按周一至周五处理。
-
-### 标签与颜色
-
-![标签设置中可以管理标签、从 12 种颜色中选择，并对比未完成、悬停和已完成的卡片](docs/screenshots/labels.png)
-
-新建或编辑任务时，常用标签直接显示。点击标签选中，再点一次解除选择。点击「自定义」可以直接输入名称，按 `Enter` 或移开焦点保存，`Esc` 取消。名称或别名已存在时会复用已有标签。
-
-通过「编辑标签」、命令面板或插件设置进入「标签设置」。可以新建、改名、移除标签，从 12 种颜色中选择，并在浅色和深色预览里比较未完成、悬停、已完成三种状态。「配色总览」可对比所有颜色和示例周视图。
-
-在任务编辑器里，悬停常用标签并点击 `×` 即可移除，支持撤销。预设标签也可以全部移除。在「标签设置」中点「清空」再保存，即可清空常用列表。移除已关联任务的标签时会先显示任务数量并请你确认，原笔记中的任务和标签文字都会保留。
-
-标签设置单独保存，按 `⌘ S` 或 `Ctrl S` 只保存当前标签设置。改名会把旧名称保留为别名。已有任务包含多个标签时，只要不更换任务标签，原有标签会保留。
-
-## 笔记与插件设置
-
-### 可以直接粘贴的 Markdown
-
-把下面几行放进一篇笔记，打开对应日期即可查看。第一行为定时任务，第二行为单日全天任务，第三行为跨天任务，第四行为每周重复的任务，最后一行没有日期，会出现在「全部待办」里。如果设置了任务前缀，请在 `- [ ] ` 之后补上该前缀。
+| Click a task | Toggle completion |
+| Double-click a task | Edit its description, tags, dates, or status |
+| Command + double-click on macOS, or Alt/Ctrl + double-click on Windows and Linux | Open the source note at the task, reusing its open tab when possible |
+| Click an open time slot | Clear the current selection. With nothing selected, start a task in that 15-minute range |
+| Drag from open time or an unselected card | Select a range and start a task |
+| Hold an unselected card or open time and release | Start a task at that time |
+| Alt, Command or Ctrl + click | Add or remove a task from the selection |
+| Alt + drag from empty space, or drag from the time labels on the left | Select every task the rectangle touches. Press Escape before releasing to restore the previous selection |
+| Drag a selected task | Move the selection together, keeping the gaps between tasks. You can release Alt before or during the drag |
+| Command or Ctrl + drag an unselected task | Move that task |
+| Hold Alt, pause briefly, then drag an unselected task | Move that task |
+| Drag the top or bottom edge | Preview the new time and the columns for overlapping tasks. Release to save |
+| Hold Alt after starting an edge drag | Resize in five-minute steps |
+| Right-click a task | Complete or undo completion, edit, or choose **Delete task** |
+| Right-click a legacy time block | **Cancel subtask** removes only that block. **Delete main task** removes the task and all its blocks after confirmation |
+| Right-click several selected cards | Complete or undo completion for the selection. Selecting only time blocks offers both removal choices. In a mixed selection, **Delete task** removes selected tasks and only the selected blocks of other tasks |
+| Command or Ctrl + right-click in the sidebar | Open additional tools for moving tasks, linked notes, labels, status and due dates |
+
+Tasks with a date-only deadline and timed spans of 24 hours or more count toward the daily progress ring. The sidebar keeps at least one all-day row visible. Scroll inside the list for more tasks. Drag a row to reorder it, click to toggle completion, double-click to edit, or Alt-double-click to open the note.
+
+Use the gear to choose which all-day tasks appear. The first level shows pending work. The default middle level also shows open parents whose scheduled subtasks for this day are complete. The last level includes completed all-day tasks. The time grid and daily progress stay unchanged.
+
+Drag the divider below the list for continuous resizing. Release to snap to whole rows, press `Esc` to cancel, or double-click to restore the two-row default. The list can use up to 30% of the sidebar height. Week view remembers its height separately.
+
+### Subtasks in the original note
+
+When a subtask’s title exactly matches its parent’s, the editor shows it as a gray placeholder, including in older notes. Type a new name directly or press `Tab` to insert the parent’s title and continue typing at the end. Press `Tab` again to move focus. Leaving the field blank keeps the original name.
+
+Drag an all-day task onto the week or day grid to schedule a subtask. Each drop creates a separate checkbox below the all-day parent, including multiple drops on the same day. A task in the December 20 journal keeps its children there even when scheduled for December 22. A subtask can also contain an unscheduled checklist. Scheduling an item in that checklist promotes the subtask to an independent all-day parent in the same note. Its former siblings stay under their original parent.
 
 ```markdown
-- [ ] 校对导览图 #任务 🛫 2026-12-22 11:15 📅 2026-12-22 12:00
-- [ ] 归还借书 #日常 📅 2026-12-20
-- [ ] 社区读书节筹备 #任务 🛫 2026-12-21 📅 2026-12-25
-- [ ] 午间共读 #学习 🛫 2026-12-22 13:00 📅 2026-12-22 13:45 🔁 every week on Tuesday
-- [ ] 整理想读的书
+- [ ] Prepare release 🛫 2026-12-20 📅 2026-12-24 %%ecn-tree%%
+    - [ ] Verify build 🛫 2026-12-22 09:00 📅 2026-12-22 09:30
 ```
 
-插件也识别 Dataview 风格的行内字段。下面第二行的 `%%ecn-tree%%` 标记让插件识别紧随其后的一级缩进子任务。普通缩进清单仍保持独立。
+- A ring on the right of a calendar card shows the share of subtasks completed. Hover to see the description, completion count and checklist. Completed items are checked and crossed out. Open items without dates show “Unscheduled”. Hover over a subtask to see its parent.
+- Click the progress ring to add, rename, check off or schedule children. Press Enter to add multiple subtasks. Saving includes the last subtask even if you haven’t pressed Enter. Clicking blank space inside the card leaves the draft open.
+- Drag the handle on the right to reorder children or drop one on the week or day grid to schedule it. Click a name to edit it. The handle changes to a red trash icon. You can undo removal before saving.
+- Double-click a scheduled child to edit its name, date or time or delete just that child. Expand the popover to access labels and recurrence settings.
+- Month view groups the family into one bar. Daily progress counts scheduled children once and omits their parent on those days.
+- Finishing the last active child completes the parent. Reopening any child reopens the parent. Checking a parent completes all its children. Reopening it preserves past completions and reopens today's, future and unscheduled children.
+- Moving the parent shifts the group together. Deleting it leaves independent tasks. Ordinary nested checklists without the marker remain independent.
+- Legacy `%%ecn-slot …%%` blocks remain readable. Adding a new time block, editing a legacy block in the popover or saving changes to the child list converts the old blocks in that note, preserving their dates, times and checks.
+
+The task-note actions create a Markdown note in `Tasks` and link it from the task. If the task already links to an existing note, the action opens it.
+
+**Confirm before deleting a task** is on by default. Select **Don’t ask again** in the confirmation dialog to turn it off after successfully deleting a single task. To restore the prompt, turn on **Settings → EssorN Calendar → Confirm before deleting a task**. Deleting a parent with subtasks or legacy time blocks and deleting multiple tasks always require confirmation.
+
+With a card focused, press Enter to edit, Space to toggle completion, or Delete to remove the task. On a touch screen, tap an open time slot to add a task or long-press a card to open its menu.
+
+Press Command+S on macOS or Ctrl+S on Windows to save a task or subtask and keep editing. Press Command+Enter or Ctrl+Enter, or click **Save**, to save and close. The full editor also supports Alt+Enter.
+
+Clicking outside keeps the card open. If you have unsaved edits, including changes made since your last save, you can choose **Save**, **Don’t save**, or **Keep editing**. In the confirmation dialog, Command+S or Ctrl+S saves and returns to editing. Command+Enter or Ctrl+Enter saves and closes the card.
+
+Open time still shows the 15-minute preview while tasks are selected. A short click there clears the selection. Hold or drag to create a task.
+
+Press Escape before releasing the mouse to cancel the current drag.
+When moving with Command or Ctrl, releasing the mouse or key applies the last preview. Moving outside the grid clears the preview. When moving with Alt, you can release Alt after the card enters move mode. The mouse position on release determines the destination, with drops accepted inside the grid.
+
+To move a sidebar task from the extended menu, hold Command or Ctrl and right-click the card, choose **Move task** and click its new start time. Press Escape to leave it in place.
+
+## Pomodoro and focus history
+
+<img src="docs/screenshots/focus-records.png" width="430" alt="Daily note with a 25-minute focus session, an early finish and a session that ran 3 minutes 20 seconds over. Linked tasks appear on a second line.">
+
+Click the calendar ribbon button to restore all three sidebar tabs or run **Open Pomodoro**. Right-click a single task and choose **Link to Pomodoro**. Check the title, then start the timer. End your current focus session before switching tasks. The × beside the title clears the link. Timing a task leaves its schedule and checkbox untouched.
+
+Click the daily totals to browse previous weeks, select a date or open its daily note. Active time includes overtime and partial sessions and excludes pauses and breaks. Time splits at local midnight. Each completed session counts once on the day the countdown reaches zero.
+
+Use the gear in the top right to choose an alarm sound, adjust its volume and duration, or show and hide focus totals. Set the volume or duration to zero to mute the alarm.
+
+The timer follows Obsidian’s light or dark theme. The footer shows `Shift + ←` and `Shift + →` to switch modes. Space still controls the timer while the panel has focus.
+
+The timer uses the calendar’s daily note settings and template. It creates a missing note when saving and adds a plain list under **Focus sessions**. If the section is missing, the timer creates it at the end of the note. Totals come from the three Markdown fields. Duration includes overtime. Only completed sessions count toward the daily session count. The timer merges active and pending records by ID and retries failed writes from local storage.
+
+Live Preview and Reading view show the time range, duration and any overtime, early finish or midnight split. A linked task appears on a second line. In Live Preview, click a session to edit its Markdown and move the cursor away to return to the compact view. Rounding applies only to the display. Totals retain millisecond precision.
+
+Keep each entry on one line, for example `- 10:39:22–10:39:25 · No task [Duration:: 3.36s] [Overtime:: 2.36s] [Status:: Completed] %%Focus#01%%`. You can change the field order, spacing and values. Valid statuses are Completed, Ended early, Continued and Overtime. Keep numbers unique within each day. History flags invalid or repeated entries and counts only the first valid entry for each number. Older encoded records remain readable.
+
+If you have EssorN Pomodoro installed, finish your current session and disable the standalone plugin to keep one ribbon button. On first load the integrated timer imports preferences and durations. Undated lifetime totals stay in the original local storage.
+
+## Task editor
+
+<img src="docs/screenshots/editor.png" width="510" alt="The book festival task with four subtasks and a red delete button beside the active title">
+
+When creating or editing a task, click the space below the title or press Enter in the title to write a description. Press Enter in the description for a new line, or Backspace in an empty description to return to the end of the title. Long titles wrap on screen but stay on one line in Markdown.
+
+When you paste multiple lines into the title, the first line goes into the title and the rest go before any existing description. The note preserves the description’s indentation and line breaks.
+
+In a Markdown note, press `Shift + Enter` on a task or description line to insert an indented `// ` prefix. You can also type `// ` two spaces under a checkbox. Prefix each line and use `//` alone for a blank line. Live Preview and Reading view show the description in smaller, muted italics and align wrapped text with the first word. The task editor shows only the description text.
+
+Start a line with `- [ ] ` to create a subtask, or paste a checklist. Press Enter to move to the next subtask or add one at the end. Unscheduled items leave the original time intact. Scheduling the first item turns its parent into an all-day task. Removing the last item leaves the description in place.
+
+The card shows the task name and schedule above the subtask list. Saved labels are always visible when creating or editing a task. Choose one label, or click the selected label again to clear it. Choose **Custom** to enter a name in the same row. Enter or moving focus saves the label to the picker, assigns a preset color, and selects it. Escape cancels the input. A matching name or alias reuses the existing label. Hover or focus any saved label to reveal **×**. You can undo removal.
+
+To remove all labels, including presets, choose **Clear all** in **Label settings** and save. If tasks use any of the labels, the dialog shows the task count and asks for confirmation. Pressing `⌘ S` or `Ctrl S` in label settings saves only the labels.
+
+Open **Edit labels** in the task editor. **Label settings** is also available from the sidebar’s extended menu, plugin settings, or the command palette. Add or rename labels, or choose one of 12 colors. The preview shows incomplete, hovered and completed cards in both themes. **All colors** compares the palettes and shows a sample week. Existing custom colors stay available until replaced. Saving applies label changes across views without submitting the task. Renaming retains earlier names as aliases for existing notes. Removing a label leaves the Markdown intact.
+
+<img src="docs/screenshots/labels.png" width="796" alt="Label color settings with previews for three task states">
+
+Select the date on the card. Click a single day or drag across days in either direction to select an inclusive all-day range. The picker stays open so you can drag either end to resize, drag the middle to shift the whole range, or start a new range outside it. Clicking a day adjusts the nearer end. Choose **Confirm** or press Enter to apply the dates to the card. Choose **Cancel** or press Escape to discard the changes.
+
+<img src="docs/screenshots/dates.png" width="320" alt="Selecting a five-day range">
+<img src="docs/screenshots/time.png" width="340" alt="Choosing a 45-minute reading slot among existing appointments">
+
+Click the **×** beside a time range to keep the dates and make the task all-day. Save the task to apply the change.
+
+Time editing is disabled for multi-day tasks. Return to one day and click the time or **All day** to open the picker. The time button beside each subtask follows the same rules. Timed tasks for today open directly on the timeline. For other dates or tasks without a time, pick a date first. Click the calendar icon, date or weekday above the timeline to choose another date while keeping the time range you just adjusted. Other tasks in the lane stay fixed. Save writes the task to the note. Task status, completion, cancellation, creation and scheduled fields are preserved. Use the calendar controls to complete a task or undo completion. Multiple existing tags remain untouched until you change the task label.
+
+### Checking tasks in notes
+
+Check a task in Live Preview or Reading view to add today's completion date (for example, `✅ 2026-12-24`). Uncheck it to remove the date. The editor's **Toggle checklist status** command also works. EssorN Calendar reads existing `🛫`, `📅`, `✅` and `🔁` markers directly. No Tasks plugin or note conversion is required.
+
+Completing a scheduled recurring task adds its next occurrence to the same note. Unchecking keeps that new occurrence. To undo both changes together in the editor, press `⌘ Z` or `Ctrl Z`.
+
+### Recurring tasks
+
+<img src="docs/screenshots/repeat.png" width="410" alt="Weekly repeat rule with its next occurrence">
+
+**Repeat** opens presets, a next-date preview, and options to end on a date or after a total number of occurrences including this one. Custom rules use the due date, completion date or a list of future dates. Choose **×** beside the summary to clear a rule. Completing a task in EssorN Calendar generates its next occurrence in the source note. Each occurrence inherits the previous start, scheduled and end times, even if you complete it early or late. Multi-day tasks keep their span and any time blocks on the corresponding days.
+
+Standard recurrence patterns keep their existing Markdown format. EssorN extensions include selected dates, lunar dates, Chinese holiday schedules, spaced review and end conditions. Other plugins may not interpret these patterns. Statutory schedules use the holiday and make-up day data bundled with the calendar. For years without data, working days follow Monday through Friday and holiday dates cannot be predicted.
+
+## All tasks in Month
+
+<img src="docs/screenshots/sidebar.png" width="806" alt="Three 13:00 tasks listed on the left and displayed side by side in the sidebar timeline on the right">
+
+The three tasks that start at 13:00 appear on separate lines in the list and share one row on the timeline. Each card keeps its label color and time. The 14:00 task has the full width to itself.
+
+Below the month calendar, use the heading to switch between **All tasks**, **Incomplete tasks** and **Completed tasks**. The list includes Markdown tasks across the vault, even those without the timeline prefix.
+
+Use the filter beside **Completed** to see tasks finished today, in the last 2, 3, 7 or 30 days, or at any time. Choose **Custom** for a specific number of days or a maximum number of recent tasks. Scroll up over the number to increase it or down to decrease it.
+
+The collapsible groups for open tasks are **Overdue**, **Today**, **Later**, and **No date**. All-day tasks that span today appear only in **Today**. For example, an all-day task running December 22–24 stays in **Today** on all three days and moves to **Overdue** on December 25 if still open. Other tasks use the deadline, falling back to the scheduled date and then the start date. Browsing other months leaves these groups relative to today.
+
+The green **↔ 3 days** badge counts the calendar days a task covers. Hover over it for the full dates. In **Later**, multi-day tasks show the date range, such as **12/30–1/2**. In **Today**, a single-day task without a time shows **All day**. A multi-day task shows today's allocated time block first. Without a block, it shows the deadline or an orange **Last day** reminder. Clicking the time or date still edits the parent task.
+
+Click a title to open the full editor. Press Command+S or Ctrl+S to save and keep editing. Escape discards changes since the last save.
+
+An arrow to the left of a task expands or collapses its checklist. The fraction beside the title shows completed items out of the total. Unscheduled items appear in the expanded list. Group counts include only top-level tasks.
+
+Click a checkbox to complete a task in its source note. Click the date, time, or calendar icon at the right of the row to choose or clear a date. Drag between two dates in either direction to set an inclusive multi-day span.
+
+Right-click a single task and choose **Open source document** at the bottom of the menu to jump to the task’s line in its note. If the note is already open, its tab is reused. You can also hold Command on macOS or Ctrl elsewhere and click the task title.
+
+To link an open document, use the sidebar. Right-click a task in its task list, all-day area or daily timeline. Check the file name and select **Link current document**. The link is saved immediately. Reopen the menu to see **Current document linked**. You can link several documents to one task.
+
+Open the task editor and click a document name in **Linked documents** below the task labels to switch to its tab or open it in a new tab. Click **×** and save to unlink a document while keeping its file. The task line stores each link with an `%%ecn-doc%%` marker. Allow Obsidian to update links when you move or rename files.
+
+Repeating tasks show their frequency next to the title. Hover over the checkbox to preview the next date. When you check it, a bubble appears above the checkbox or below it if space is tight. The bubble confirms which occurrence you completed and shows the next date and time. If the next occurrence is also overdue, the same title stays in **Overdue** with its new date. The final occurrence is marked **Last time**.
+
+Choose **Undo** in the bubble to restore the occurrence and remove the task created by that action. You can undo successive completions in reverse order. If the affected tasks have changed, the plugin leaves your edits intact and reports that it could not undo the action. Click outside the bubble or press Escape to dismiss it. It closes automatically after 10 seconds. Hover or focus the bubble to pause the timer.
+
+Click a single date to open the time picker or choose **All day**. Tasks without a time default to 30 minutes starting at the next quarter hour. For example, opening the picker at 10:07 selects 10:15–10:45. Opening it at 10:15 selects 10:30–11:00. Existing times are preserved. On today's timeline, a red line marks the current time and updates every minute.
+
+The picker displays the day's other tasks as a read-only background, including time allocated to multi-day tasks. Each card uses the full lane unless it overlaps another task. Drawing over a card changes only the selection. Choose a duration and hover to preview a matching block. Click to place it or drag vertically to draw a new range in five-minute steps. Hold Alt for one-minute steps. Drag the block to move it or its upper and lower edges to resize it. Pinch or use Ctrl + scroll to zoom around the pointer.
+
+Click either clock to open hour and minute wheels. Scroll over a number to adjust it directly, or type `09:07` or `0907` and use the arrow keys for one-minute adjustments. Changing the start shifts the end by the same amount. When the default selection crosses midnight, the end field indicates the next day. Choose **Apply** to save.
+
+Click **+** beside the task list heading or right-click the heading and choose **Add task**. The date defaults to today. A multi-day task goes in the first day’s note. Clear the date to put an undated task in today’s note. If the daily note is missing, confirm creation to use your configured template.
+
+## Daily notes
+
+Opening a daily note from the month calendar and creating a task in the timeline use the same folder, filename format, and template. Daily note fields you haven't set in EssorN Calendar use the Daily Notes core plugin settings. The **Daily note task section** setting can point to a heading such as `## Agenda` or to an existing Markdown comment marker. Leave it blank to use **EssorN Schedule**. The plugin adds this section at the end of the note if it is missing. Previously written tasks stay in their source notes when you edit or move them.
+
+**Timeline task prefix** limits the timeline to checkboxes that begin with that text. A new timeline task gets the same prefix in Markdown. You can also choose whether the prefix appears on the cards. EssorN imports these choices from Wunderland Calendar if you haven't saved a prefix setting. Clear the prefix to show every scheduled task.
+
+### Journal templates
+
+Go to **Settings → EssorN Calendar → Journal templates** to manage daily, weekly, monthly and yearly notes. Select a Markdown file for each period or use the pencil to edit its path and preview the filename. Clear the template path to create blank notes. Changes apply only to fields edited here. **Restore defaults** resets that period to its default settings.
+
+If you're migrating from Periodic Notes, copy each period's note folder, filename format and template path into **Journal templates**. Save the settings and check the path previews. EssorN Calendar no longer reads the Periodic Notes configuration file.
+
+On first installation, an empty template folder with no linked templates triggers a one-time offer. Choose periods, edit filenames or select **Maybe later**. The settings panel can create missing templates at any time. Existing files are never overwritten. The template folder is used for new templates only. Choose each note folder separately. All four bundled templates work without Templater.
+
+<img src="docs/screenshots/journal-templates.png" width="800" alt="Journal settings with an existing daily template and three missing templates, shown in Chinese">
+
+Browse the built-in English templates for [daily](templates/daily.en.md), [weekly](templates/weekly.en.md), [monthly](templates/monthly.en.md) and [yearly](templates/yearly.en.md) notes. The daily template leaves room for writing above the report, schedule and focus log. It creates no recurring checklists and makes no AI requests.
+
+Use `{{created}}` in any of the four templates for the local creation timestamp. It defaults to `YYYY-MM-DD HH:mm` and accepts formats such as `{{created:YYYY-MM-DD HH:mm:ss}}`. For the selected day's ISO week use `{{date:GGGG-WW}}`. The [Chinese daily template](templates/daily.zh-CN.md) reserves separate sections for a report, scheduled tasks and focus sessions after the handwritten notes.
+
+Daily templates support `{{title}}`, `{{date}}`, `{{time}}`, `{{yesterday}}`, and `{{tomorrow}}`. Formatted and relative dates such as `{{date+1d:YYYY-MM-DD}}` use the day selected in the calendar. Templater expressions run when Templater is enabled with **Trigger Templater on new file creation**.
+
+In the sidebar calendar heading, click the month or year to open its note. **Today** returns to the current month. By default, monthly and yearly notes use the daily folder and filenames `YYYY-MM.md` and `YYYY.md`. Template dates refer to the first day of the month or year.
+
+Weekly notes use the settings in EssorN Calendar first, then the Calendar plugin's weekly settings if available. Without either configuration, the calendar uses one Markdown file per ISO week in your daily note folder, such as `2026-W53.md`.
+Use **Show week numbers** in **Month calendar** to control week-number visibility.
+In **Month calendar** settings, save your own words-per-dot threshold, first weekday, and display language. Inherited fields use the existing Calendar settings when available. Set the word threshold to 0 to hide solid dots. The first weekday and language also apply to localized week numbering in filenames and weekly templates. Moment’s ISO week tokens (`GGGG` and `W` or `WW`) retain ISO numbering.
+
+Weekly templates support Calendar’s weekday fields such as `{{monday:YYYY-MM-DD}}` and relative fields such as `{{date+1w:gggg-[W]ww}}`. The date and time fields use the selected week’s first day and the current clock time. With no explicit format, `{{title}}`, `{{date}}`, and `{{time}}` use the weekly filename format, including any folder segments in that format. Use `{{time:HH:mm}}` for the clock time alone.
+
+New daily and weekly notes inherit collapsed sections saved in their templates when Obsidian provides fold state.
+
+If the configured file is missing and there is exactly one matching filename below its folder, the sidebar opens that archived note. The timeline writes to that same file when adding a task for the date.
+
+An example timed task looks like this:
 
 ```markdown
-- [ ] 设计书签 #任务 [start:: 2026-12-21 15:15] [due:: 2026-12-21 16:15]
-- [ ] 社区读书节筹备 #任务 🛫 2026-12-21 📅 2026-12-25 %%ecn-tree%%
-    - [ ] 校对导览图 #任务 🛫 2026-12-22 14:00 📅 2026-12-22 15:00
+- [ ] Sketch homepage #design 🛫 2026-12-16 09:30 📅 2026-12-16 10:15
 ```
 
-改期会更新原笔记中的日期字段，保留链接、块引用等已有信息。笔记中已标记为取消的任务会从日历与待办统计中排除。选择「删除任务」会从原笔记中移除对应任务。
+The timeline also reads Dataview-style `[start:: 2026-12-16 09:30]` and `[due:: 2026-12-16 10:15]` fields. It preserves Markdown links, block IDs, and existing recurrence rules. Completing a recurring task in the timeline adds the next occurrence in its source note for common rules such as `every day`, `every weekend`, `every week on Monday, Wednesday`, and `every month on the last`. The task editor lets you choose a frequency, interval, weekdays or day of the month, and whether to advance from completion. Other recurrence rules stay in the note as Markdown metadata.
 
-**删除任务前确认**　默认开启。删除单个普通任务时，可在弹窗左下角勾选「不再提示」。删除成功后才会关闭提示。要恢复提示，打开「设置 → EssorN Calendar → 删除任务前确认」。删除含子任务的主任务、删除带旧版时段的主任务或批量删除时始终需要确认。
+Task processing stays inside the open vault. The plugin works offline and has no account requirement.
 
-### 日记模板与位置
+Cancelled tasks remain in their Markdown notes and are excluded from the timeline and month totals.
 
-首次安装时，如果模板目录为空且没有可用的日记、周记、月记或年记模板，插件会提示生成模板。选择需要的周期，可以编辑目录和文件名。选「稍后再说」或关闭弹窗后，下次启动不再提示。
+## Manual installation
 
-<img src="docs/screenshots/journal-setup.png" width="440" alt="首次安装时可勾选要生成的模板并修改保存目录和文件名">
+Use Obsidian 1.13.0 or later. When upgrading, keep the existing `data.json` to preserve your settings. Download `main.js`, `manifest.json`, and `styles.css` from the same [GitHub release](https://github.com/hhhynnn/EssorN-calendar/releases/latest). Put them in `.obsidian/plugins/essorn-calendar/` inside the vault where you want the plugin, then enable it under **Settings → Community plugins**.
 
-在 **设置 → EssorN Calendar → 日记模板** 中可以随时管理四种笔记。下图中日记已使用 `Daily.md`，点击「补齐 3 个模板」可单独生成周记、月记和年记模板。
+## Build
 
-<img src="docs/screenshots/journal-templates.png" width="800" alt="日记模板设置页，四个周期分别提供模板文件、笔记目录和编辑按钮">
-
-- 在「模板文件」列选择库内已有的 Markdown 文件。点击铅笔可以填写模板路径、调整文件名格式并预览生成路径。清空模板路径时，该周期新建空白笔记。
-- 「补齐」只列出缺少有效模板的周期。全部配置后可以用「新建模板」创建另一份并切换关联。插件不会覆盖同名文件。
-- 默认模板目录沿用 Obsidian 核心模板设置，未指定时默认使用 `00. config/template/日记模板`，也兼容 `00.config/template`。更换目录只影响新建模板。笔记目录可按周期独立设置，留空表示库根目录。
-- 仅修改过的字段优先使用 EssorN 的设置。点「恢复默认」可恢复该周期的默认规则。已有文件不会移动，其他插件的设置也不会被改写。
-
-从 Periodic Notes 迁移时，请将各周期的笔记目录、文件名格式和模板路径填入「日记模板」，保存并核对路径预览。EssorN Calendar 不再读取 Periodic Notes 的配置文件。
-
-
-| 设置 | 用途 |
-| --- | --- |
-| 日记任务章节 | 可填 `## Agenda` 或笔记里已有的 Markdown 注释标记。留空时写入「EssorN 日程」，缺少该章节时在日记末尾创建 |
-| 时间线任务前缀 | 例如填 `🎯` 后，`- [ ] 🎯 校对导览图 📅 2026-12-22` 才会进入相应的日程列表。留空可显示所有符合日期条件的任务 |
-| 在任务卡片上显示前缀 | 控制卡片是否显示前缀，笔记里的标记仍然保留 |
-| 时间线标签 | 管理多个页面共用的标签和颜色 |
-| 月历 | 设置是否显示周数、每个圆点的字数、每周第一天和月历显示语言。未单独配置的项目可沿用 Calendar 设置 |
-
-**日记位置。** 在 EssorN Calendar 中未单独设置的字段沿用 Obsidian 核心「日记」插件的设置。若目标文件不在预期位置，但该目录下只有一份同名归档笔记，插件会打开并写入那份笔记。
-
-**月记和年记位置。** 默认使用日记目录，月记文件名为 `YYYY-MM.md`，年记为 `YYYY.md`。日期变量以月初或年初为准。
-
-**周记位置。** 优先使用 EssorN Calendar 的周记设置，未配置时可沿用 Calendar 插件的周记设置。两者都没有配置时，周记保存在日记目录，采用 ISO 周编号，例如 `2026-W53.md`。`GGGG-[W]WW` 使用 ISO 周编号，本地化周编号则受语言和每周第一天影响。
-
-<details>
-<summary>模板变量</summary>
-
-[日记](templates/daily.zh-CN.md)、[周记](templates/weekly.zh-CN.md)、[月记](templates/monthly.zh-CN.md)和[年记](templates/yearly.zh-CN.md)模板均可独立使用，无需安装 Templater。日记前半部分供手写，后半部分预留 AI 日报、日程和专注记录。模板不会自动创建打卡任务或调用 AI。
-
-- 四种模板中的 `{{created}}` 表示文件创建时的本地时间，默认格式为 `YYYY-MM-DD HH:mm`。可用 `{{created:YYYY-MM-DD HH:mm:ss}}` 自定义格式。补写或提前创建日记时，用 `{{date:GGGG-WW}}` 记录日记所属的 ISO 周。
-- 日记支持 `{{title}}`、`{{date}}`、`{{time}}`、`{{yesterday}}`、`{{tomorrow}}`。相对日期基于在日历中选择的那一天，例如 `{{date+1d:YYYY-MM-DD}}`。
-- 周记支持 `{{monday:YYYY-MM-DD}}` 等星期变量，以及 `{{date+1w:gggg-[W]ww}}` 等相对日期。需要当前时刻时可用 `{{time:HH:mm}}`。
-- 启用 Templater 并打开 **Trigger Templater on new file creation** 后，新建笔记会处理相应的模板表达式。Obsidian 提供模板折叠状态时，新建日记和周记会继承该状态。
-
-</details>
-
-## 操作速查
-
-下表以桌面端为主。Mac 键盘上的 `Option` 对应 `Alt`，`⌘` 对应 `Command`。同一个动作在不同页面可能有不同含义。
-
-| 操作 | 使用位置 | 结果 |
-| --- | --- | --- |
-| 标题后按空格 | 笔记中的 Markdown 任务 | 选择时间或标签 |
-| `⌘ / Ctrl + Z`、`⌘ / Ctrl + Y` | 主日历、侧栏时间线 | 撤销、重做排期 |
-| 单击任务卡 / 双击任务卡 | 周视图、时间线、侧栏时间线 | 切换完成状态 / 编辑任务 |
-| 单击任务正文 | 主窗口月视图 | 编辑该任务 |
-| 单击日期栏或「+ N 项」 / 再点同一天 | 主窗口月视图 | 打开 / 关闭当天任务一览 |
-| 单击日期 / 周数 / 月份 / 年份 | 侧栏月历 | 打开日记 / 周记 / 月记 / 年记 |
-| `Alt` + 单击卡片 | 侧栏定时任务 | 加入或移出多选。`⌘` 或 `Ctrl` 也可用于点选 |
-| `Alt` + 从空白处拖动 | 侧栏时间线 | 框选相交任务。松手前按 `Esc` 恢复此前的选择 |
-| 直接拖动已选任务 | 侧栏时间线 | 整组平移，保留时间间隔 |
-| `⌘` 或 `Ctrl` + 右键 | 侧栏任务 | 打开扩展菜单 |
-| `⌘` + 双击（macOS），`Alt` 或 `Ctrl` + 双击（Windows / Linux） | 侧栏定时任务 | 打开原笔记并定位任务 |
-| `Space` / `Enter` / `Delete` | 聚焦的侧栏定时卡片 | 切换完成状态 / 编辑 / 删除任务 |
-| `⌘ / Ctrl + S` | 任务卡、子任务、保存确认框或行内编辑 | 保存并继续编辑 |
-| `⌘ / Ctrl + Enter` | 任务卡、子任务或保存确认框 | 保存并退出 |
-| `Esc` | 拖动或弹窗中 | 取消当前操作或关闭当前浮层 |
-| 轻点空档 / 长按卡片 | 触屏侧栏时间线 | 新建任务 / 打开任务菜单 |
-
-### 命令面板
-
-打开 Obsidian 命令面板，搜索 `EssorN Calendar`。常用命令可以在 Obsidian 的快捷键设置里自行绑定。
-
-| 命令 | 打开位置或用途 |
-| --- | --- |
-| 打开周视图 | 在主日历中按小时安排多天任务 |
-| 打开月视图 | 在主日历中查看整月任务 |
-| 打开时间线 | 查看全天清单和标签泳道 |
-| 打开月历 | 显示右侧月历与全部待办 |
-| 打开侧栏时间线 | 显示右侧单日时间线 |
-| 打开番茄钟 | 计时与查看每日专注记录 |
-| 添加时间线任务 | 直接进入任务创建窗口 |
-| 打开本周周记 | 打开当前周对应的笔记 |
-| 在月历定位当前笔记 | 在侧栏月历中定位当前打开的日记、周记、月记或年记 |
-| 标签设置 | 管理分类名称和颜色 |
-
-## 常见问题
-
-**任务在「全部待办」里，为什么日历里找不到？**
-
-先检查任务是否有日期，是否满足「时间线任务前缀」，以及当前日期范围、分类和完成状态筛选。没有日期的任务可以在「全部待办」中点击右侧日历图标安排日期。如果只在部分时段看不到，再检查侧栏齿轮里的起止时间。
-
-**全天任务为什么看起来出现了两次？**
-
-顶部横条显示父任务，下方时段显示可独立编辑的子任务。要清除排期，点父任务进度，点子任务日期并选择「清除日期」，保存即可。
-
-**怎样把活动整体推迟一天，同时保留每天的安排？**
-
-进入「时间线」，拖动任务条主体向右移动一天。起止日期和分配的时段会一起平移。只想延长截止日期时，拖右端即可。
-
-**为什么改期后仍在原来的日记中？**
-
-插件按任务行上的日期排期。修改已有任务会更新它在原文中的字段，笔记文件位置保持不变。可从侧栏跳回原文查看。
-
-**为什么侧栏显示的任务范围和主窗口不同？**
-
-主窗口三个视图共享状态和分类筛选。侧栏待办有独立的完成状态和时间筛选，侧栏时间线显示选中那一天的安排。对比两个页面时请同时检查日期、筛选状态与任务前缀。
-
-## 本地构建
-
-需要 Node.js 22.18 或更高版本。在仓库根目录执行以下命令。
+Use Node.js 22.18 or newer.
 
 ```sh
 npm ci
 npm run verify
 ```
 
-验证包含类型检查、自动化测试、构建和打包文件语法检查。可安装文件输出到 `dist/`。
+The installable files are in `dist/`.
 
-## 许可证
+## License
 
-[MIT](LICENSE)。EssorN Calendar 使用独立的源代码、样式和资源，部分指针操作及 Markdown 兼容设计受到早期日历工作流的启发。
+[MIT](LICENSE). EssorN Calendar has its own source, styles, and assets. The earlier calendar workflow inspired the pointer shortcuts and Markdown compatibility.

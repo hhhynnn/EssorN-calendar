@@ -451,11 +451,12 @@ class CalendarSettings extends PluginSettingTab {
             field.addOption('', inherit).addOption('locale', t('Locale default', '按语言默认设置'));
             const labels = ['星期日', '星期一', '星期二', '星期三', '星期四', '星期五', '星期六'];
             weekdays.forEach((day, index) => field.addOption(day, t(day[0].toUpperCase() + day.slice(1), labels[index])));
-            field.setValue(saved()?.weekStart ?? '').onChange((value) =>
-              this.plugin.setMonthSettings({ weekStart: value ? value as WeekStart : undefined }).catch((error: unknown) => {
+            field.setValue(saved()?.weekStart ?? '').onChange((value) => {
+              void this.plugin.setMonthSettings({ weekStart: value ? value as WeekStart : undefined }).catch((error: unknown) => {
                 field.setValue(saved()?.weekStart ?? '');
                 this.settingError(error);
-              }));
+              });
+            });
           });
         },
       },

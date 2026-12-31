@@ -197,7 +197,7 @@ export function taskTimeCaption(schedule: TodoSchedule, separator = ' – ') {
 export function taskTimeControl(parent: HTMLElement, read: () => TodoSchedule, apply: (next: TodoSchedule) => void) {
   const group = parent.createDiv({ cls: 'ecn-time-chip' });
   const el = group.createEl('button', { cls: 'ecn-adjust-time', attr: { type: 'button' } });
-  setIcon(el.createSpan(), 'clock');
+  setIcon(el.createSpan({cls:'ecn-inline-icon'}), 'clock');
   const caption = el.createSpan();
   const label = 'ecn-clear-time-' + crypto.randomUUID();
   group.createSpan({ text: t('Clear time and keep the dates', '清除时间，保留日期并设为全天'), attr: { id: label, hidden: '' } });
@@ -207,7 +207,11 @@ export function taskTimeControl(parent: HTMLElement, read: () => TodoSchedule, a
     apply(withoutTaskTime(read()));
     if (!el.disabled) el.focus({ preventScroll: true });
   };
-  return { el, caption, clear };
+  const showClear = (visible: boolean) => {
+    clear.hidden = !visible;
+    group.toggleClass('ecn-can-clear', visible);
+  };
+  return { el, caption, clear, showClear };
 }
 
 type PickerPages = {
@@ -235,11 +239,13 @@ function dateTimePages(panel: HTMLElement, current: TodoSchedule, source: Schedu
     picker = undefined;
     times.empty();
     times.hidden = true;
+    panel.removeClass('ecn-show-times');
   };
   const openTimes = (selected: DateKey) => {
     if (popover && editing?.task.children?.some(hasSchedule)) return options.choose(dateSpan(selected, selected));
     calendar.hidden = true;
     times.hidden = false;
+    panel.addClass('ecn-show-times');
     const { day: date, range } = draft ? { day: selected, range: draft } : initialPickerTime(selected, current);
     picker = timeFields(times, date, range, {
       source, editing,

@@ -1449,12 +1449,13 @@ test('Escape stays in the visible calendar and its sidebars without taking over 
   let visible = true;
   const containerEl = { doc, isShown: () => visible, contains: (node: object) => node === cell };
   const leaf = { view: { containerEl, getViewType: () => 'essorn-calendar-parallel' } };
-  const workspace = { activeLeaf: leaf, getMostRecentLeaf: () => leaf };
   let exits = 0;
   const view = Object.assign(Object.create(ParallelView.prototype), {
-    app: { workspace }, leaf, containerEl, mode: 'month', allDayDrag: { active: false },
+    app: {}, leaf, containerEl, mode: 'month', allDayDrag: { active: false },
     toggleFocus() { exits++; },
   });
+  const workspace = { activeView: view, getActiveViewOfType: (): typeof leaf.view => workspace.activeView, getMostRecentLeaf: () => leaf };
+  view.app.workspace = workspace;
   const press = (target: object, options = {}) => {
     let stopped = false, prevented = false;
     view.keepCalendarOnEscape({ key: 'Escape', target, ...options,
@@ -1482,11 +1483,11 @@ test('Escape stays in the visible calendar and its sidebars without taking over 
   assert.deepEqual(press(cell), [true, false]);
 
   for (const type of ['essorn-calendar-month', 'essorn-calendar-timeline', 'markdown']) {
-    workspace.activeLeaf = { view: { getViewType: () => type,
-      containerEl: { ...containerEl, contains: node => node === sidebarButton } } };
+    workspace.activeView = { getViewType: () => type,
+      containerEl: { ...containerEl, contains: (node: object) => node === sidebarButton } };
     assert.deepEqual(press(sidebarButton), [type !== 'markdown', false]);
     assert.deepEqual(press(doc.body), [type !== 'markdown', false]);
-    workspace.getMostRecentLeaf = () => workspace.activeLeaf;
+    workspace.getMostRecentLeaf = () => ({view: workspace.activeView});
     assert.deepEqual(press(doc.body), [false, false]);
     workspace.getMostRecentLeaf = () => leaf;
   }
@@ -1683,7 +1684,7 @@ function parallelGripPress(edge: 'start' | 'end' | 'span' = 'span') {
   const saved: unknown[] = [];
   view.host.store = { resize: (_: unknown, edge: string, stamp: Stamp) => saved.push([edge, stamp]) };
   const card = Object.assign(new MonthElement(), {
-    closest: () => ({ dataset: { date } }),
+    closest: () => Object.assign(grid, { dataset: { date } }),
     addClass(this: MonthElement, name: string) { this.classes.add(name); },
     removeClass(this: MonthElement, ...names: string[]) { names.forEach(name => this.classes.delete(name)); },
   });
@@ -2241,7 +2242,7 @@ test('new and existing tasks share the writing area and preserve notes when past
     notes.focus = () => { focused = notes; };
     const key = (key: string, extra = {}) => Object.assign(new Event('keydown',{cancelable:true}),{key,...extra});
     assert.equal(title.dispatchEvent(key('Enter', {isComposing:true})), true);
-    assert.equal(title.dispatchEvent(key('Enter', {keyCode:229})), true);
+    assert.equal(title.dispatchEvent(key('Enter', {key:'Process'})), true);
     assert.equal(title.dispatchEvent(key('Enter', {metaKey:true})), true);
     assert.equal(focused, undefined);
     title.setSelectionRange(title.value.length, title.value.length);
@@ -2819,7 +2820,7 @@ test('added subtasks stay in the editor and outside clicks ask before writing ev
   prompts.pop()!.querySelector('.ecn-save-keep')!.click();
   exit({repeat: true});
   exit({isComposing: true});
-  exit({keyCode: 229});
+  exit({key:'Process'});
   assert.equal(saves.length, 1);
   input.value = 'Third';
   exit({});
@@ -3052,8 +3053,8 @@ function fixture() {
       },
     },
   }, 'timeline');
-  const body = { createDiv() {
-    const tip = { textContent: '', style: {}, removed: false, remove() { this.removed = true; } };
+  const body = { addClass() {}, removeClass() {}, createDiv() {
+    const tip = { parentElement: body, textContent: '', style: {}, removed: false, remove() { this.removed = true; } };
     resizeTips.push(tip);
     return tip;
   } };
@@ -5047,7 +5048,7 @@ test('Tab accepts a matching title from an older note, keeps the caret at the en
   };
   assert.equal(field.placeholder,'Launch');
   assert.equal(field.value,'');
-  for (const mods of [{shiftKey:true},{ctrlKey:true},{altKey:true},{metaKey:true},{isComposing:true},{keyCode:229}]) {
+  for (const mods of [{shiftKey:true},{ctrlKey:true},{altKey:true},{metaKey:true},{isComposing:true},{key:'Process'}]) {
     assert.equal(tab(mods),false);
     assert.equal(field.value,'');
   }

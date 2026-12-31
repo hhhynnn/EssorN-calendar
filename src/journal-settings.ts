@@ -91,7 +91,7 @@ class GenerateTemplates extends Modal {
         value = name.slice(0, -3) + ' ' + n + '.md';
       }
       const input = row.createEl('input', { type: 'text', value, attr: { 'aria-label': label + ' ' + fileLabel } });
-      return { period, check, input };
+      return { period, check, input, row };
     });
     const message = body.createDiv({ cls: 'ecn-j-sub', attr: { 'aria-live': 'polite' } });
     const actions = body.createDiv({ cls: 'modal-button-container ecn-dialog-actions' });
@@ -100,7 +100,8 @@ class GenerateTemplates extends Modal {
     let busy = false;
     const validate = () => {
       const names: TemplateNames = {};
-      for (const { period, check, input } of rows) {
+      for (const { period, check, input, row } of rows) {
+        row.toggleClass('is-selected', check.checked);
         input.disabled = !check.checked;
         if (check.checked) names[period] = input.value;
       }

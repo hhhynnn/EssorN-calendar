@@ -5,13 +5,12 @@ type TitleField = HTMLInputElement | HTMLTextAreaElement;
 
 function acceptTitleHint(this: TitleField, event: Event) {
   const key = event as KeyboardEvent;
-  const field = this;
   if (key.key !== 'Tab' || key.shiftKey || key.ctrlKey || key.altKey || key.metaKey ||
-      key.defaultPrevented || key.isComposing || key.keyCode === 229 || field.value || field.disabled || field.readOnly) return;
+      key.defaultPrevented || key.isComposing || this.value || this.disabled || this.readOnly) return;
   key.preventDefault();
   key.stopPropagation();
-  field.setRangeText(field.placeholder, 0, 0, 'end');
-  field.dispatchEvent(new Event('input', { bubbles: true }));
+  this.setRangeText(this.placeholder, 0, 0, 'end');
+  this.dispatchEvent(new Event('input', { bubbles: true }));
 }
 
 export function setTitleHint(field: TitleField, hint: string, defaultText: string) {
@@ -43,7 +42,7 @@ interface EditorActions {
 function saveShortcuts(modal: Modal, save: (keepOpen: boolean) => void) {
   for (const key of ['s', 'Enter']) {
     modal.scope.register(['Mod'], key, event => {
-      if (!event.isComposing && event.keyCode !== 229 && !event.repeat) save(key === 's');
+      if (!event.isComposing && event.key !== 'Process' && !event.repeat) save(key === 's');
       return false;
     });
   }

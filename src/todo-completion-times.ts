@@ -32,7 +32,7 @@ export class TodoCompletionTimes {
     }
     if (!before) {
       try {
-        const saved = app.loadLocalStorage?.(storageKey);
+        const saved: unknown = app.loadLocalStorage?.(storageKey);
         if (saved && typeof saved === 'object') {
           for (const [id, time] of Object.entries(saved)) {
             if (typeof time === 'number' && Number.isSafeInteger(time) && time > 0 && time <= Date.now() + 1000) {

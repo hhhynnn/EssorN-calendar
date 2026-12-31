@@ -190,7 +190,7 @@ export class TimelineLabelsDialog extends Modal {
       update();
     };
     if (!fresh) update();
-    const choices = palettes.map(p => ({ id: p.id as LabelDraft['palette'], name: paletteName(p), light: p.light.stripe, dark: p.dark.stripe }));
+    const choices: { id: LabelDraft['palette']; name: string; light: string; dark: string }[] = palettes.map(p => ({ id: p.id, name: paletteName(p), light: p.light.stripe, dark: p.dark.stripe }));
     if (row.original && draftLabel(row.original).palette === 'custom') {
       choices.push({ id: 'custom', name: t('Original', '原颜色'), light: row.original.color, dark: 'color-mix(in srgb, ' + row.original.color + ' 70%, white)' });
     }

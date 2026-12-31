@@ -16,7 +16,7 @@
   font: 13px/1.45 var(--font-interface); color: var(--ep-ink); background: var(--ep-paper);
   border: 1px solid var(--ep-edge); border-radius: 10px; user-select: none; overflow: hidden;
 }
-.ea-drawer [hidden], .et-pins[hidden], .ea-ghost[hidden] { display: none !important; }
+
 .ea-head, .ea-search, .ea-source, .ea-item, .ea-drawer button {
   display: flex; align-items: center; gap: 7px;
 }
@@ -63,7 +63,7 @@
 .ea-source .svg-icon { width: 12px; height: 12px; }
 .ea-empty { color: var(--ep-muted); text-align: center; margin: 24px auto; }
 .ea-grip { color: var(--ep-muted); opacity: .54; }
-.ea-item:has(.ea-revert):hover .ea-grip { opacity: 0; }
+.ea-item.ea-can-revert:hover .ea-grip { opacity: 0; }
 .ea-ghost, .ea-tip {
   position: fixed; z-index: var(--layer-popover, 50); pointer-events: none; overflow: hidden;
   white-space: nowrap; text-overflow: ellipsis; box-sizing: border-box;
@@ -80,10 +80,10 @@
 .ecn-parallel-content .ea-in-range { background-color: var(--ep-sky); box-shadow: inset 0 -2px var(--ep-band-edge); }
 .ecn-parallel-content .ea-extension { outline: 1.5px dashed var(--ep-accent); outline-offset: -2px; }
 .ecn-parallel-content .ea-target { box-shadow: inset 0 0 0 2px var(--ep-accent); background-color: var(--ep-sky); }
-.ecn-parallel-content.ea-dragging * { cursor: grabbing !important; }
+.ecn-parallel-content.ea-dragging * { cursor: grabbing; }
 .ecn-parallel-content.ea-dragging .ep-hover { display: none; }
-.em-cell:has(.ea-cap-more) { position: relative; }
-.em-cell:has(.ea-cap-more) .em-lunar { visibility: hidden; }
+.em-cell.ea-has-more { position: relative; }
+.em-cell.ea-has-more .em-lunar { visibility: hidden; }
 .em-cell button.em-more.ea-cap-more { position: absolute; right: 4px; top: 2px; width: auto; padding: 0 3px; }
 .ea-open .ep-tools button.ea-button:focus:not(:focus-visible) { outline: none; }
 .ecn-parallel-content .ea-revert {
@@ -107,7 +107,7 @@
 .et-pins-body.has-items .et-pins-next { display: none; }
 .ea-dragging .et-pins-body.has-items .et-pins-next { display: flex; }
 .et-pins-body, .et-scroll { overflow-anchor: none; }
-.et-track:has(.ea-reflow), .em-cell:has(.em-line.ea-reflow) { overflow: visible; }
+.et-track.ea-reflowing, .em-cell.ea-reflowing { overflow: visible; }
 .ea-reflow:not(.ep-day) { z-index: 2; }
 .ea-tail { text-align: center; background: light-dark(#ecf2ffdc,#324677e8); }
 .ea-tail.ea-tail-dropped { border-style: solid; }
@@ -117,9 +117,9 @@
   font: 600 12px/1.4 var(--font-interface); font-variant-numeric: tabular-nums;
   text-align: right; pointer-events: none;
 }
-.ecn-parallel-content .ep-tools:has(.ea-week-range) > :not(.ep-period,.ea-week-range) { display: none; }
+.ecn-parallel-content .ep-tools.ea-show-range > :not(.ep-period,.ea-week-range) { display: none; }
 @container ecn-planner (width < 480px) {
-  .ep-tools:has(.ea-week-range) .ep-period { display: none; }
+  .ep-tools.ea-show-range .ep-period { display: none; }
   .ea-week-range { padding: 4px 6px; font-size: 11px; }
 }
 .ecn-parallel button.ep-bar.ea-related { opacity: 1; z-index: 2; }
@@ -134,8 +134,8 @@
 .et-pins-handle::after { content:''; display:block; width:32px; height:3px; border-radius:2px; margin:4px auto; background:var(--ep-band-edge); }
 .et-pins-handle:hover::after { background: var(--ep-accent); }
 .et-timeline .et-modes button:disabled { opacity: .45; cursor: default; }
-.ecn-motion-exit { pointer-events: none !important; position: absolute; inset: 0; overflow: hidden; z-index: 1; }
-.ecn-motion-exit > * { position: absolute !important; margin: 0 !important; pointer-events: none !important; }
+.ecn-motion-exit { pointer-events: none; position: absolute; inset: 0; overflow: hidden; z-index: 1; }
+.ecn-parallel-content .ecn-motion-exit > * { position: absolute; margin: 0; pointer-events: none; }
 .em-grid, .et-scroll, .ecn-todo-list { position: relative; }
 .ea-drawer[hidden] { opacity: 0; pointer-events: none; }
 @media (prefers-reduced-motion: no-preference) {
@@ -165,3 +165,5 @@
 .ea-tip.is-invalid { color: var(--text-error); border-color: var(--text-error); }
 .et-pins-next .et-side { white-space: nowrap; text-overflow: ellipsis; }
 .ea-item:focus-visible { outline: 2px solid var(--ep-accent); outline-offset: -2px; }
+
+.ecn-parallel-content .ea-drawer [hidden], .et-pins[hidden], .ea-ghost[hidden] { display: none; }

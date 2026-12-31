@@ -171,6 +171,7 @@ export class MovePreview {
       this.target = day;
       day.header?.addClass('ep-move-target');
       day.plane.addClass('ecn-move-target');
+      day.plane.parentElement?.addClass('ep-move-target');
     }
     const guide = this.guide ??= this.axis.createDiv({ cls: 'ecn-move-guide', attr: { 'aria-hidden': 'true' } });
     this.position(guide, { start: Math.min(range.start, this.hours.end), end: Math.max(range.end, this.hours.start) });
@@ -184,6 +185,7 @@ export class MovePreview {
     this.guide = undefined;
     this.target?.header?.removeClass('ep-move-target');
     this.target?.plane.removeClass('ecn-move-target');
+    this.target?.plane.parentElement?.removeClass('ep-move-target');
     this.target = undefined;
   }
 

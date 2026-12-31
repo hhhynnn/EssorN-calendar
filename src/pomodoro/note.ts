@@ -3,11 +3,11 @@ import { chinese } from '../labels.ts';
 import { focusNoteLines, type FocusLine } from './journal.ts';
 
 export function focusElement(doc: Document, line: FocusLine, plain: boolean) {
-  const el = doc.createElement('span');
+  const el = doc.createSpan();
   el.className = 'ecn-focus-line';
   if (plain) el.classList.add('ecn-focus-plain');
   const add = (part: string, text: string) => {
-    const span = doc.createElement('span');
+    const span = doc.createSpan();
     span.className = 'ecn-focus-' + part;
     span.textContent = text;
     el.appendChild(span);

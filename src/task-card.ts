@@ -45,6 +45,7 @@ export function drawChildProgress(card: HTMLElement, task: Task, open?: () => vo
   const { done, total } = calendarChecklist(task);
   if (!total) return;
   const label = (open ? t('Edit subtasks', '编辑子任务') : t('Subtasks', '子任务')) + ' · ' + done + '/' + total;
+  card.addClass('ecn-has-progress');
   const chip = card.createSpan({ cls: 'ecn-child-progress', attr: {
     role: open ? 'button' : 'img', 'aria-label': label,
   } });

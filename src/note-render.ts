@@ -30,7 +30,7 @@ function content(el: HTMLElement, icon: string, label: string) {
 export function noteButton(doc: Document, part: NotePart, folded: boolean, completed: string,
   run: (anchor: HTMLButtonElement) => void) {
   const { kind, label, detail } = part;
-  const btn = doc.createElement('button');
+  const btn = doc.createEl('button');
   btn.type = 'button';
   btn.className = 'ecn-note-chip ecn-note-' + kind;
   const icon = kind === 'document' ? 'file-text' : kind === 'children' ? 'chevron-down' :
@@ -142,7 +142,7 @@ function readingDescriptions(check: HTMLInputElement, task: Task) {
     const offset = text.data.indexOf('\n', node.previousSibling?.nodeName === 'BR' ? 1 : 0);
     if (offset < 0 || !text.data.slice(offset + 1).trim()) continue;
     if (lines[breaks.length].marker === undefined || !/^\n[ \t]*\/\//.test(text.data.slice(offset))) continue;
-    text.splitText(offset).before(doc.createElement('br'));
+    text.splitText(offset).before(doc.createEl('br'));
   }
   lines.forEach(({marker}, i) => {
     const br = breaks[i];
@@ -152,7 +152,7 @@ function readingDescriptions(check: HTMLInputElement, task: Task) {
     const prefix = /^\s*\/\/[ \t]?/.exec(text.data);
     if (!prefix) return;
     text.deleteData(0, prefix[0].length);
-    const line = doc.createElement('span');
+    const line = doc.createSpan();
     line.className = 'ecn-desc-read';
     line.createSpan({ cls: 'ecn-desc-marker', text: '//' });
     const body = line.createSpan({ cls: 'ecn-desc-body' });

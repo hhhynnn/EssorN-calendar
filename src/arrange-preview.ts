@@ -46,6 +46,7 @@ export class ParentHighlight {
       finish.onfinish = finish.oncancel = () => tail.remove();
     } else tail?.remove();
     this.tail = undefined;
+    this.summary?.parentElement?.removeClass('ea-show-range');
     this.summary?.remove();
     this.summary = undefined;
     if (this.text) this.text.setText(this.original!);
@@ -92,6 +93,7 @@ export class ParentHighlight {
       const label = (earlier || later ? span(old) + '  →  ' : '') + span(next) + ' · ' +
         t(days + (days === 1 ? ' day' : ' days'), days + ' 天') + ' · ' + detail;
       this.summary ??= root.querySelector<HTMLElement>('.ep-tools')!.createDiv({cls:'ea-week-range',attr:{'aria-hidden':'true'}});
+      this.summary.parentElement?.addClass('ea-show-range');
       if (this.summary.textContent !== label) this.summary.setText(label);
     }
     if (!earlier && !later) return '';

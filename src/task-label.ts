@@ -98,7 +98,7 @@ export function taskLabelPicker(parent: HTMLElement, labels: readonly TimelineLa
     return item;
   }
   const custom = options.createEl('button', { cls: 'ecn-tag-custom', attr: { type: 'button' } });
-  setIcon(custom.createSpan(), 'plus');
+  setIcon(custom.createSpan({cls:'ecn-inline-icon'}), 'plus');
   custom.createSpan({ text: t('Custom', '自定义') });
   function render() {
     options.empty();
@@ -135,7 +135,7 @@ export function taskLabelPicker(parent: HTMLElement, labels: readonly TimelineLa
   }
   if (editor && heading) {
     const settings = heading.createEl('button', { attr: { type: 'button' }, cls: 'ecn-l-link ecn-manage-labels' });
-    setIcon(settings.createSpan(), 'sliders-horizontal');
+    setIcon(settings.createSpan({cls:'ecn-inline-icon'}), 'sliders-horizontal');
     settings.createSpan({ text: t('Edit labels', '编辑标签') });
     settings.onclick = () => {
       if (!finish()) { input?.focus(); return; }

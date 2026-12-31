@@ -55,7 +55,10 @@ const orderNames = {
 
 function control(parent: HTMLElement, title: string, action: () => void, icon?: string, text = false) {
   const button = parent.createEl('button', { type: 'button', attr: { title, 'aria-label': title } });
-  if (icon) setIcon(button, icon);
+  if (icon) {
+    button.addClass('et-icon-button');
+    setIcon(button, icon);
+  }
   if (!icon || text) button.createSpan({ text: title });
   button.addEventListener('click', action);
   return button;

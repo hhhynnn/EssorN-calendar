@@ -8,6 +8,7 @@ import { taskDocuments } from './task-documents.ts';
 export function documentCount(parent: HTMLElement, task: Task) {
   const count = taskDocuments(task).length;
   if (!count) return;
+  parent.addClass('ecn-has-documents');
   const badge = parent.createSpan({ cls: 'ecn-doc-count', attr: {
     'aria-label': t('Linked documents', '关联文档') + ' · ' + count,
   } });

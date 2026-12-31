@@ -1,4 +1,4 @@
-import { MarkdownView, TFile, TFolder, getFrontMatterInfo, moment, normalizePath, parseFrontMatterTags, parseYaml } from 'obsidian';
+import { MarkdownView, TFile, TFolder, getFrontMatterInfo, moment as obsidianMoment, normalizePath, parseFrontMatterTags, parseYaml } from 'obsidian';
 import type { App, Vault, WorkspaceLeaf } from 'obsidian';
 import { ArrangementHistory, extendAllDay, groupChanges, writeSchedule, restoreSchedules, type Allocation, type ScheduleChange, type ScheduleEdit } from './arrange-tasks.ts';
 import { chinese, language, t } from './labels.ts';
@@ -19,6 +19,8 @@ import { TodoCompletionTimes } from './todo-completion-times.ts';
 import { displayTitle } from './task-title.ts';
 import { journalPeriods, labelAliases, normalizeTaskPrefix, weekdays, type TimelineLabel } from './settings.ts';
 import type { JournalFields, JournalPeriod, MonthSettings, Settings, WeeklyNoteSettings } from './settings.ts';
+
+const moment: typeof import('moment') = obsidianMoment;
 
 export interface JournalConfig extends JournalFields { month?: MonthOptions }
 interface JournalFoldManager {
@@ -661,7 +663,19 @@ export class TaskStore {
   private focusRefs(day: DateKey): FocusRefs {
     const cached = this.focusLinks.get(day);
     if (cached) return cached;
-    try { return this.app.loadLocalStorage?.('essorn-calendar:focus-links:v1:' + day) ?? {}; }
+    try {
+      const saved: unknown = this.app.loadLocalStorage?.('essorn-calendar:focus-links:v1:' + day);
+      const refs: FocusRefs = {};
+      if (!saved || typeof saved !== 'object') return refs;
+      for (const [key, value] of Object.entries(saved)) {
+        if (!value || typeof value !== 'object') continue;
+        const { id, start, end, path, line } = value as Partial<FocusRefs[number]>;
+        if (typeof id !== 'string' || typeof start !== 'number' || typeof end !== 'number') continue;
+        refs[Number(key)] = { id, start, end, path: typeof path === 'string' ? path : undefined,
+          line: typeof line === 'number' ? line : undefined };
+      }
+      return refs;
+    }
     catch { return {}; }
   }
 

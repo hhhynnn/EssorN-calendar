@@ -108,6 +108,7 @@ export function captureMotion(root: HTMLElement, skip = false) {
         continue;
       }
       node.classList.add('ea-reflow');
+      if (node.matches('.em-line,.et-bar')) node.parentElement?.addClass('ea-reflowing');
       moving.push(node);
       node.animate([{
         translate: dx + 'px ' + dy + 'px', scale: sx + ' ' + sy,
@@ -117,7 +118,10 @@ export function captureMotion(root: HTMLElement, skip = false) {
     // Background Obsidian windows can defer animation finish events until
     // they regain focus. Do not leave elevated cards or visible exit clones.
     if (moving.length) root.win.setTimeout(() => {
-      for (const node of moving) node.classList.remove('ea-reflow');
+      for (const node of moving) {
+        node.classList.remove('ea-reflow');
+        node.parentElement?.removeClass('ea-reflowing');
+      }
     }, Number(options.duration) + 32);
     // Keep disappearing cards in their original clipping context for the fade.
     // Never leave interactive duplicates in the live schedule or hit testing.

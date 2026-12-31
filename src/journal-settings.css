@@ -111,7 +111,7 @@
 .ecn-j-dialog p.ecn-j-sub { margin: 4px 0 16px; font-size: var(--font-ui-small); }
 .ecn-j-dialog .ecn-j-table { margin: 15px auto 10px; }
 .ecn-j-option { padding: 6px 10px; }
-.ecn-j-option:has(:checked) { background: var(--j-soft); }
+.ecn-j-option.is-selected { background: var(--j-soft); }
 .ecn-j-option label { cursor: pointer; padding: 4px 0; min-width: 30%; flex: none; }
 .ecn-j-option input[type=checkbox] { margin: 0; }
 .ecn-j-dialog .ecn-j-option input[type=text] {

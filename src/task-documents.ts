@@ -19,7 +19,7 @@ export function addDocument(task: Task, path: string) {
   if (!path || /[\r\n]/.test(path)) throw new Error('Invalid document path.');
   if (taskDocuments(task).includes(path)) return task.raw;
   // Brackets and heading delimiters cannot be used literally inside a wiki link.
-  const link = /[\[\]#|^]|%%/.test(path)
+  const link = /[[\]#|^]|%%/.test(path)
     ? '[📄](' + path.split('/').map(part => encodeURIComponent(part).replace(/\(/g, '%28').replace(/\)/g, '%29')).join('/') + ')'
     : '[[' + path + ']]';
   const at = task.raw.length - task.tail.length;
