@@ -1,6 +1,6 @@
 # EssorN Calendar
 
-[简体中文](README.md) · [Download](https://github.com/hhhynnn/EssorN-calendar/releases/latest) · [Community directory](https://community.obsidian.md/plugins/essorn-calendar) · [Release notes](docs/releases/1.7.1.md) · [Installation](#get-started) · [Week](#week-view) · [Month](#month-view) · [All-day timeline](#all-day-timeline) · [Sidebar](#timeline-gestures) · [Editor](#task-editor)
+[简体中文](README.md) · [Download](https://github.com/hhhynnn/EssorN-calendar/releases/latest) · [Community directory](https://community.obsidian.md/plugins/essorn-calendar) · [Release notes](docs/releases/1.7.2.md) · [Installation](#get-started) · [Week](#week-view) · [Month](#month-view) · [All-day timeline](#all-day-timeline) · [Sidebar](#timeline-gestures) · [Editor](#task-editor)
 
 EssorN Calendar shows **Week view**, **Month view** and **All-day timeline** in one workspace tab. A Pomodoro timer, a daily task timeline and a smaller month calendar live in Obsidian’s right sidebar. The plugin reads Markdown checkboxes from your vault. New tasks go into your daily notes, where you can also edit them by hand.
 
@@ -10,6 +10,10 @@ EssorN Calendar shows **Week view**, **Month view** and **All-day timeline** in 
 </picture>
 
 *These screenshots show a fictional community book festival in the Chinese interface. The five-day preparation task has a Tuesday subtask scheduled for 14:00–15:00.*
+
+## Fixes in 1.7.2
+
+- When a timeline card shows subtask progress, the duration and trailing icons stay next to the progress indicator.
 
 ## Fixes in 1.7.1
 

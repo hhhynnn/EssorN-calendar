@@ -3487,7 +3487,9 @@ button.ecn-task-menu-item:is(:hover, :focus-visible) { background: var(--backgro
 .ecn-parallel.et-timeline .et-bar :is(.et-before, .et-after) svg { width: 12px; height: 12px; }
 .et-timeline .et-after, .et-timeline .et-length { margin-left: auto; }
 .et-timeline .et-length { color: var(--ecn-sub); font-size: 11.5px; font-weight: 470; }
-.et-timeline .et-length + .et-after { margin-left: 0; }
+.et-timeline .et-bar:has(.ecn-child-progress) .et-length,
+.et-timeline .et-length + .et-after,
+.et-timeline .ecn-child-progress + .et-after { margin-left: 0; }
 .et-timeline .et-grip { position: absolute; inset-block: 0; width: 8px; cursor: ew-resize; z-index: 1; }
 .et-timeline .et-grip[data-edge=start] { left: 0; }
 .et-timeline .et-grip[data-edge=end] { right: 0; }
