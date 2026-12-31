@@ -1,10 +1,10 @@
 # EssorN Calendar
 
-[English](README.md) · [下载](https://github.com/hhhynnn/EssorN-calendar/releases/latest) · [社区插件](https://community.obsidian.md/plugins/essorn-calendar) · [更新说明](docs/releases/1.7.4.md) · [入门](#安装与入门) · [速查](#操作速查) · [常见问题](#常见问题)
+[English](README.en.md) · [下载](https://github.com/hhhynnn/EssorN-calendar/releases/latest) · [社区插件](https://community.obsidian.md/plugins/essorn-calendar) · [更新说明](docs/releases/1.7.4.md) · [入门](#安装与入门) · [速查](#操作速查) · [常见问题](#常见问题)
 
 **把 Obsidian 笔记里的 Markdown 复选框排进日历。** 在月视图里定日期，在周视图里留出时间，在右侧时间线里执行当天计划。拖动改期、勾选完成或编辑标题，改动都会写回原笔记。插件在本地处理任务，可以离线使用，无需账号。
 
-EssorN Calendar turns Markdown checklists into a calendar in Obsidian. Press Space after a task title to set a time or label. Plan your week, drag tasks to reschedule them, and track focus sessions in your daily notes. Changes stay in your vault and work offline. [Read the English guide](README.md).
+EssorN Calendar turns Markdown checklists into a calendar in Obsidian. Press Space after a task title to set a time or label. Plan your week, drag tasks to reschedule them, and track focus sessions in your daily notes. Changes stay in your vault and work offline. [Read the English guide](README.en.md).
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/hhhynnn/EssorN-calendar/main/docs/screenshots/week-dark.png">
