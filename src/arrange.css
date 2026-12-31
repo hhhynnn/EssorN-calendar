@@ -110,6 +110,7 @@
 .et-track:has(.ea-reflow), .em-cell:has(.em-line.ea-reflow) { overflow: visible; }
 .ea-reflow:not(.ep-day) { z-index: 2; }
 .ea-tail { text-align: center; background: light-dark(#ecf2ffdc,#324677e8); }
+.ea-tail.ea-tail-dropped { border-style: solid; }
 .ea-week-range {
   margin-left: auto; padding: 6px 10px; border-radius: 7px;
   background: light-dark(#edf2ff,#303e60); color: light-dark(#3554b2,#d4e0ff);

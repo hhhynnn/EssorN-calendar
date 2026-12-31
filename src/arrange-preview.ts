@@ -41,7 +41,7 @@ export class ParentHighlight {
     this.marked = [];
     const tail = this.tail;
     if (tail && dropped && motionEnabled(tail)) {
-      tail.style.borderStyle = 'solid';
+      tail.addClass('ea-tail-dropped');
       const finish = tail.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 180, easing: 'ease-out' });
       finish.onfinish = finish.oncancel = () => tail.remove();
     } else tail?.remove();
