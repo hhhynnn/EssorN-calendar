@@ -1,0 +1,41 @@
+styles.css
+  s_0bcbb7e4978c78::t_1187cf5b013622 3490-3492
+README.en.md
+  s_a017ea45da964f::t_9b9bb41d4a3a5b 3,14-17
+README.md
+  s_a017ea45da964f::t_0b072393585431 3,16-19
+docs/releases/1.7.2.md
+  s_a017ea45da964f::t_7e327617629dbf 1-5
+manifest.json
+  s_a017ea45da964f::t_3f26de471e0064 4
+package-lock.json
+  s_a017ea45da964f::t_24f8c5546caace 3,9
+package.json
+  s_a017ea45da964f::t_ed117021c8c48f 3
+versions.json
+  s_a017ea45da964f::t_143560fd05528f 15-16
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.6.22",
+  "base_commit_sha": "06e6c6e2ca8ead41917c4f7d2fd34425a31ff0c9",
+  "prompts": {},
+  "sessions": {
+    "s_0bcbb7e4978c78": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a29b61-7f03-7b13-b6d7-3dd58eba9db1",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "hhhynnn <74031205+hhhynnn@users.noreply.github.com>"
+    },
+    "s_a017ea45da964f": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2c9b5-a698-7103-bb81-4216d8d9fead",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "hhhynnn <74031205+hhhynnn@users.noreply.github.com>"
+    }
+  }
+}
